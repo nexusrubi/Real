@@ -3,7 +3,7 @@ use std::{path::{Path, PathBuf}, sync::Mutex};
 
 pub const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Pick { Open, Import, Image, Song }
+pub enum Pick { Open, Import, Image, Song, Reference }
 pub const SONGS: [&str; 8] = ["mp3", "m4a", "mp4", "mov", "aac", "wav", "flac", "ogg"];
 static PICKED: Mutex<Vec<(Pick, PathBuf)>> = Mutex::new(vec![]);
 
@@ -20,6 +20,7 @@ mod os {
             Pick::Open => if let Some(f) = d.add_filter("Real project", &["real"]).pick_file() { chosen(p, f) },
             Pick::Import => for f in d.add_filter("3D models", &crate::io::IMPORT_EXT).pick_files().unwrap_or_default() { chosen(p, f) },
             Pick::Song => for f in d.add_filter("Songs and videos", &SONGS).pick_files().unwrap_or_default() { chosen(p, f) },
+            Pick::Reference => for f in d.add_filter("Pictures and videos", &["png", "jpg", "jpeg", "webp", "bmp", "mp4", "mov", "m4v"]).pick_files().unwrap_or_default() { chosen(p, f) },
             Pick::Image => if let Some(f) = d.add_filter("Image", &["png", "jpg", "jpeg", "webp", "bmp", "tga"]).pick_file() { chosen(p, f) },
         }
     }
@@ -41,7 +42,7 @@ mod os {
     static DIRS: OnceLock<[PathBuf; 3]> = OnceLock::new();
     pub fn set_dirs(d: [PathBuf; 3]) { for p in &d { let _ = std::fs::create_dir_all(p); } let _ = DIRS.set(d); }
     pub fn dir(i: usize) -> &'static Path { &DIRS.get().expect("folders are set at startup")[i] }
-    pub fn pick(p: Pick) { crate::mobile::ask(match p { Pick::Open => "open", Pick::Import => "import", Pick::Image => "image", Pick::Song => "song" }.into()); }
+    pub fn pick(p: Pick) { crate::mobile::ask(match p { Pick::Open => "open", Pick::Import => "import", Pick::Image => "image", Pick::Song => "song", Pick::Reference => "reference" }.into()); }
     /// Written to scratch first; `written` then lets the person choose where it goes.
     pub fn target(name: &str, ext: &str) -> Option<PathBuf> { Some(dir(2).join(format!("{name}.{ext}"))) }
     pub fn written(p: &Path) { crate::mobile::ask(format!("give:{}", p.display())); }
@@ -56,5 +57,17 @@ mod os {
     }
 }
 pub use os::*;
+/// A place for a passing file.
+pub fn scratch(name: &str) -> Option<PathBuf> {
+    #[cfg(any(target_os = "android", target_os = "ios"))] let d = dir(2).to_path_buf();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))] let d = std::env::temp_dir().join("real");
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d.join(name))
+}
+/// Pictures of a video in a format only the phone itself can read.
+pub fn stills(p: &Path, most: usize, fps: f32, side: u32) -> Option<crate::video::Clip> {
+    #[cfg(any(target_os = "android", target_os = "ios"))] { crate::mobile::stills(p, most, fps, side) }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))] { let _ = (p, most, fps, side); None }
+}
 /// Where added songs are kept.
 pub fn songs() -> Option<PathBuf> { settings().and_then(|f| Some(f.parent()?.join("songs"))) }

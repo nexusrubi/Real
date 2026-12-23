@@ -13,7 +13,7 @@ cargo rustc --release --lib --crate-type staticlib --target $t
 rm -rf "$app"; mkdir -p "$app"
 xcrun --sdk $sdk clang -arch $arch $min -fobjc-arc -fmodules -O2 -Wno-deprecated-declarations ios/main.m "target/$t/release/libreal.a" -o "$app/Real" \
   -framework UIKit -framework GLKit -framework OpenGLES -framework QuartzCore -framework AVFoundation -framework AudioToolbox -framework CoreAudio \
-  -framework UniformTypeIdentifiers -framework Security -framework CoreFoundation -framework Foundation -lc++ -liconv
+  -framework PhotosUI -framework CoreMedia -framework CoreGraphics -framework UniformTypeIdentifiers -framework Security -framework CoreFoundation -framework Foundation -lc++ -liconv
 strip -x "$app/Real" 2>/dev/null || true
 cp ios/Info.plist "$app/"
 plutil -insert DTPlatformName -string $sdk -insert CFBundleSupportedPlatforms -json "[\"$([ $sdk = iphoneos ] && echo iPhoneOS || echo iPhoneSimulator)\"]" "$app/Info.plist" 2>/dev/null || \

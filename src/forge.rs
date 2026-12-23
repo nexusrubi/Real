@@ -128,7 +128,7 @@ pub fn curve(p: &[Vec3], closed: bool, n: usize) -> Vec<Vec3> {
     if !closed { l.push(p[k - 1]); }
     even(&l, closed, n)
 }
-fn even(p: &[Vec3], closed: bool, n: usize) -> Vec<Vec3> {
+pub fn even(p: &[Vec3], closed: bool, n: usize) -> Vec<Vec3> {
     let mut l = p.to_vec();
     if closed && !p.is_empty() { l.push(p[0]); }
     let mut s = vec![0.0f32];

@@ -3,7 +3,8 @@ use std::{net::{TcpStream, ToSocketAddrs}, sync::{mpsc::*, Arc, Mutex}, time::{D
 use tungstenite::{client::IntoClientRequest, http::HeaderValue, Error, Message};
 
 pub struct Ask { pub id: String, pub tool: String, pub args: serde_json::Value, /// Which AI is asking, as it calls itself.
-    pub from: String, pub at: Instant }
+    pub from: String, pub at: Instant, /// A file that came with it.
+    pub blob: Vec<u8> }
 /// Where Real connects unless the user runs a Worker of their own.
 pub const HOST: &str = "real-mcp.dev";
 /// The everyday name of an AI, from the name its connector gives. It is only a claim, so the private link is what keeps others out.
@@ -79,6 +80,8 @@ fn session(host: &str, key: &str, asks: &Sender<Ask>, out: &Receiver<String>, st
     sock.set_read_timeout(Some(Duration::from_millis(60))).map_err(|e| e.to_string())?;
     *st.lock().unwrap() = State::On;
     ctx.request_repaint();
+    // Files arrive in pieces ahead of the request they belong to.
+    let mut parts: (String, Vec<u8>) = Default::default();
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());
     loop {
         match ws.read() {
@@ -86,7 +89,12 @@ fn session(host: &str, key: &str, asks: &Sender<Ask>, out: &Receiver<String>, st
                 heard = Instant::now();
                 if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&t) {
                     let s = |k: &str| v[k].as_str().map(String::from);
-                    if let (Some(id), Some(tool)) = (s("id"), s("tool")) { if asks.send(Ask { id, tool, from: who(v["from"].as_str().unwrap_or("")), args: v["args"].take(), at: Instant::now() }).is_err() { return Ok(()); } ctx.request_repaint(); }
+                    if let (Some(id), Some(p)) = (s("id"), v["part"].as_str()) {
+                        use base64::Engine;
+                        if parts.0 != id { parts = (id, vec![]); }
+                        if let Ok(b) = base64::engine::general_purpose::STANDARD.decode(p) { if parts.1.len() + b.len() <= 60_000_000 { parts.1.extend(b); } }
+                    } else if let (Some(id), Some(tool)) = (s("id"), s("tool")) {
+                        let blob = if parts.0 == id { std::mem::take(&mut parts).1 } else { vec![] }; if asks.send(Ask { id, tool, from: who(v["from"].as_str().unwrap_or("")), args: v["args"].take(), at: Instant::now(), blob }).is_err() { return Ok(()); } ctx.request_repaint(); }
                 }
             }
             Ok(Message::Close(_)) => return Err("The Worker closed the connection. Trying again".into()),

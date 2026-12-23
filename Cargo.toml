@@ -23,6 +23,8 @@ rbx_types = "2"
 tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 getrandom = "0.3"
+openh264 = "0.9.10"
+rhai = { version = "1", default-features = false, features = ["std", "sync", "no_module", "no_custom_syntax", "no_time"] }
 ttf-parser = "0.25"
 earcutr = "0.4"
 base64 = "0.22"

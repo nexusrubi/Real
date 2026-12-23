@@ -7,7 +7,7 @@ use symphonia::core::{audio::SampleBuffer, codecs::Decoder, formats::{FormatOpti
 pub enum Fx { Tick, Click, Toggle, Open, Done, Error, Boot }
 pub const RATE: u32 = 44_100;
 
-enum Msg { Fx(Fx), Music(bool), Theme(Arc<Vec<f32>>), Songs(Vec<PathBuf>) }
+enum Msg { Fx(Fx), Music(bool), Theme(Arc<Vec<f32>>), /** A sound from the project, over the others. */ Tone(Arc<Vec<f32>>), Hush, Songs(Vec<PathBuf>) }
 /// What the menu is playing: a count that goes up each time something starts, and which added song it is, if one.
 pub type Playing = (u32, Option<usize>);
 pub struct Sound { tx: Sender<Msg>, last: (f64, Fx), music: bool, now: Arc<Mutex<Playing>> }
@@ -83,6 +83,7 @@ impl Sound {
             // No audio device: end quietly, and later sends are ignored.
             let Ok((_out, h)) = rodio::OutputStream::try_default() else { return };
             let bank: Vec<(Fx, Vec<f32>)> = [Tick, Click, Toggle, Open, Done, Error, Boot].map(|f| (f, synth(f))).into();
+            let mut tones: Vec<rodio::Sink> = vec![];
             let (mut sink, mut vol, mut on): (Option<rodio::Sink>, f32, bool) = (None, 0.0, false);
             let (mut theme, mut asked): (Option<Arc<Vec<f32>>>, bool) = (None, false);
             let (mut songs, mut at): (Vec<PathBuf>, usize) = (vec![], 0);
@@ -94,6 +95,8 @@ impl Sound {
                 match m {
                     Ok(Msg::Fx(f)) => { let _ = h.play_raw(rodio::buffer::SamplesBuffer::new(1, RATE, bank.iter().find(|b| b.0 == f).unwrap().1.clone())); }
                     Ok(Msg::Music(x)) => { on = x; if let Some(s) = sink.as_ref().filter(|_| on) { s.play(); tell(songs.get(at).map(|_| at)); } }
+                    Ok(Msg::Tone(s)) => { tones.retain(|t| !t.empty()); if tones.len() < 24 { if let Ok(k) = rodio::Sink::try_new(&h) { k.append(rodio::buffer::SamplesBuffer::new(2, RATE, s.to_vec())); tones.push(k); } } }
+                    Ok(Msg::Hush) => tones.clear(),
                     Ok(Msg::Theme(s)) => theme = Some(s),
                     Ok(Msg::Songs(l)) => if l != songs { let same = l.get(at) == songs.get(at) && !songs.is_empty(); songs = l; if !same { sink = None; at = 0; } },
                     Err(RecvTimeoutError::Timeout) => {}
@@ -123,6 +126,8 @@ impl Sound {
     pub fn music(&mut self, on: bool) { if on != self.music { self.music = on; let _ = self.tx.send(Msg::Music(on)); } }
     /// Songs to play in place of the theme.
     pub fn songs(&self, l: Vec<PathBuf>) { let _ = self.tx.send(Msg::Songs(l)); }
+    pub fn tone(&self, s: Arc<Vec<f32>>) { let _ = self.tx.send(Msg::Tone(s)); }
+    pub fn hush(&self) { let _ = self.tx.send(Msg::Hush); }
     pub fn playing(&self) -> Playing { *self.now.lock().unwrap() }
     pub fn play(&mut self, f: Fx, now: f64) {
         // Dragging a slider reports a change every frame; keep that to a light patter.

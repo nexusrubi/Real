@@ -83,7 +83,14 @@ impl Object {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
-pub struct Scene { pub objects: Vec<Object>, #[serde(default)] pub sky: crate::light::Sky, #[serde(default)] pub clip: crate::anim::Clip }
+pub struct Scene {
+    pub objects: Vec<Object>, #[serde(default)] pub sky: crate::light::Sky, #[serde(default)] pub clip: crate::anim::Clip,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub sounds: Vec<Arc<crate::sfx::Sound>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub refs: Vec<Arc<Ref>>,
+}
+/// A picture or video to work from, pinned in the studio.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Ref { pub name: String, pub frames: Vec<Arc<Tex>>, /** Seconds between pictures, or 0 for a still. */ pub every: f32 }
 impl Scene {
     pub fn get(&self, id: u64) -> Option<&Object> { self.objects.iter().find(|o| o.id == id) }
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Object> { self.objects.iter_mut().find(|o| o.id == id) }
@@ -127,6 +134,7 @@ impl Scene {
         let mut s: Scene = serde_json::from_reader(std::io::BufReader::new(flate2::read::GzDecoder::new(f))).map_err(|e| format!("Not a Real project: {e}"))?;
         s.sky.limit();
         s.clip.length = s.clip.length.clamp(1, crate::anim::MAX);
+        for x in &mut s.sounds { Arc::make_mut(x).limit(); }
         for o in &mut s.objects {
             if let Some(e) = &mut o.fx { Arc::make_mut(e).limit(); }
             if let Some(l) = &mut o.lamp { l.limit(); }

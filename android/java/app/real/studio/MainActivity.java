@@ -17,7 +17,7 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 public final class MainActivity extends Activity {
-    private static final int OPEN = 1, IMPORT = 2, IMAGE = 3, GIVE = 4, SONG = 5;
+    private static final int OPEN = 1, IMPORT = 2, IMAGE = 3, GIVE = 4, SONG = 5, REFERENCE = 77;
     private Screen screen;
     private File projects, scratch;
     /** Finished file waiting for a place to go. */
@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
                 case "import": pick(IMPORT, "*/*", true); break;
                 case "image": pick(IMAGE, "image/*", false); break;
                 case "song": pick(SONG, "*/*", true); break;
+                case "reference": pick(REFERENCE, "*/*", true); break;
                 case "give":
                     giving = v;
                     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, new File(v).getName()), GIVE);
@@ -75,7 +76,7 @@ public final class MainActivity extends Activity {
         } catch (ActivityNotFoundException e) { say("This phone has no app for that"); }
     }
     private void pick(int code, String type, boolean many) {
-        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many).putExtra(Intent.EXTRA_MIME_TYPES, code == SONG ? new String[] {"audio/*", "video/*"} : new String[] {type}), code);
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many).putExtra(Intent.EXTRA_MIME_TYPES, code == SONG ? new String[] {"audio/*", "video/*"} : code == REFERENCE ? new String[] {"image/*", "video/*"} : new String[] {type}), code);
     }
     private void say(String s) { runOnUiThread(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show()); }
 
@@ -106,7 +107,7 @@ public final class MainActivity extends Activity {
         for (int i = 2; code == OPEN && to.exists(); i++) to = new File(projects, name.substring(0, name.length() - 5) + " " + i + ".real");
         try (InputStream in = getContentResolver().openInputStream(u); OutputStream out = new FileOutputStream(to)) { copy(in, out); }
         final String path = to.getPath();
-        screen.send(() -> Core.picked(code == OPEN ? "open" : code == IMAGE ? "image" : code == SONG ? "song" : "import", path));
+        screen.send(() -> Core.picked(code == OPEN ? "open" : code == IMAGE ? "image" : code == SONG ? "song" : code == REFERENCE ? "reference" : "import", path));
     }
     private static void copy(InputStream in, OutputStream out) throws IOException {
         byte[] b = new byte[1 << 16];

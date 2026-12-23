@@ -1,5 +1,5 @@
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod agent; mod anim; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod tex; mod forge; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
+mod agent; mod anim; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
 
@@ -99,6 +99,7 @@ struct App {
     sheet: Option<Sheet>,
     time: timeline::Timeline,
     sun_open: bool,
+    media: media::Media,
     sun_drag: bool,
     find: String,
     fps: Fps,
@@ -158,13 +159,13 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Default::default(), refused: (String::new(), -99.0) };
+        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, media: Default::default(), sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Default::default(), refused: (String::new(), -99.0) };
         a.send_songs();
         a
     }
     /// Carry on in a new drawing context.
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn rebind(mut self, ctx: &Context) -> Self { self.logo = Self::look(ctx); self.rd = None; self.step = 0; self.link = None; self.shot = None; self }
+    fn rebind(mut self, ctx: &Context) -> Self { self.logo = Self::look(ctx); self.rd = None; self.step = 0; self.link = None; self.shot = None; self.media.forget(); self }
     /// Whether to keep working for the AI once the app is off the screen.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     fn stays(&self) -> bool { self.set.link_on && !self.set.link_rest && !self.set.link_ok.is_empty() && self.stage != Stage::Loading }
@@ -344,6 +345,10 @@ impl App {
             C::Music => self.music_open = true,
             C::Link => self.link_open = !self.link_open,
             C::Lighting => self.sun_open = !self.sun_open,
+            C::Record => self.media.film_open = !self.media.film_open,
+            C::Sfx => self.media.sounds_open = !self.media.sounds_open,
+            C::AddRef => files::pick(Pick::Reference),
+            C::Refs => self.media.hide_refs = !self.media.hide_refs,
             C::Keys => self.keys = !self.keys,
             C::UvWin => self.uv = !self.uv,
             C::Panel => self.side = !self.side,
@@ -428,7 +433,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary(ui, "Export").clicked() { act = Some(C::Export); }
                     ui.add_space(6.0);
-                    for (g, c, t) in [(ph::SIDEBAR_SIMPLE, C::Panel, "Side panel (N)"), (ph::SUN_HORIZON, C::Lighting, "Lighting"), (ph::PLUGS_CONNECTED, C::Link, "Connect an AI"), (ph::MAGNIFYING_GLASS, C::Search, "Search commands (F3)"), (ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, c == C::Link && self.link.as_ref().is_some_and(|l| l.state() == link::State::On), 32.0, t).clicked() { act = Some(c); } }
+                    for (g, c, t) in [(ph::SIDEBAR_SIMPLE, C::Panel, "Side panel (N)"), (ph::SUN_HORIZON, C::Lighting, "Lighting"), (ph::VIDEO_CAMERA, C::Record, "Record a video"), (ph::SPEAKER_HIGH, C::Sfx, "Sound effects"), (ph::PLUGS_CONNECTED, C::Link, "Connect an AI"), (ph::MAGNIFYING_GLASS, C::Search, "Search commands (F3)"), (ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, c == C::Link && self.link.as_ref().is_some_and(|l| l.state() == link::State::On), 32.0, t).clicked() { act = Some(c); } }
                     // Mode switch sits centred when there is room for it.
                     let w = 345.0;
                     let x = (full.center().x - w / 2.0).max(used + 14.0);
@@ -440,6 +445,7 @@ impl App {
         });
         self.status(ctx); }
         self.ed.tick_anim(ctx.input(|i| i.stable_dt).min(0.1));
+        if !(self.ed.anim && self.ed.play) && !std::mem::take(&mut self.ed.going).is_empty() { self.sound.hush(); }
         if self.ed.anim && (!phone || side || self.sheet.is_none()) && !(side && typing) { self.time.show(ctx, &mut self.ed, phone); }
         if self.ed.vfx && (!phone || self.sheet.is_none()) && !(side && typing) { self.clock(ctx, phone); }
         let edge = |m: Margin| egui::Frame::new().fill(PANEL).inner_margin(m);
@@ -464,6 +470,7 @@ impl App {
             if act.is_some() || r.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(Key::Escape)) { self.add_at = None; }
         }
         self.sun_window(ctx);
+        self.media.windows(ctx, &mut self.ed, self.view_rect, phone);
         self.sheets(ctx, now, &mut act);
         if let Some(c) = act {
             self.fx = Some(match c { C::Search | C::AddMenu | C::Export | C::Link | C::Keys => Fx::Open, C::Tab | C::Sculpt | C::ObjMode => Fx::Toggle, _ => Fx::Click });
@@ -557,7 +564,7 @@ impl App {
         }); });
     }
     /// Is this toggle on?
-    fn live(&self, c: C) -> bool { match c { C::Fps => !self.set.hide_fps, C::Sound => !self.set.mute, C::Music => !self.set.no_music, C::Panel => self.side, C::Grid => self.ed.grid, C::Wire => self.ed.wire, C::Xray => self.ed.xray, C::Ortho => self.ed.cam.ortho, C::Vfx => self.ed.vfx, C::Anim => self.ed.anim, C::Base => self.ed.scene.sky.base, C::Shadows => self.ed.scene.sky.shadows, C::Lighting => self.sun_open, C::Snap => self.ed.snap, C::Prop => self.ed.prop_edit, C::ShadeW => self.ed.shading == render::Shading::Wire, C::ShadeS => self.ed.shading == render::Shading::Solid, C::ShadeM => self.ed.shading == render::Shading::Material, _ => false } }
+    fn live(&self, c: C) -> bool { match c { C::Fps => !self.set.hide_fps, C::Sound => !self.set.mute, C::Music => !self.set.no_music, C::Panel => self.side, C::Refs => !self.media.hide_refs, C::Grid => self.ed.grid, C::Wire => self.ed.wire, C::Xray => self.ed.xray, C::Ortho => self.ed.cam.ortho, C::Vfx => self.ed.vfx, C::Anim => self.ed.anim, C::Base => self.ed.scene.sky.base, C::Shadows => self.ed.scene.sky.shadows, C::Lighting => self.sun_open, C::Snap => self.ed.snap, C::Prop => self.ed.prop_edit, C::ShadeW => self.ed.shading == render::Shading::Wire, C::ShadeS => self.ed.shading == render::Shading::Solid, C::ShadeM => self.ed.shading == render::Shading::Material, _ => false } }
 
     /// Phone chrome: modes on top; tools, five big buttons and a pull-up sheet within thumb reach.
     fn phone_bars(&mut self, ctx: &Context, act: &mut Option<C>) {
@@ -856,14 +863,26 @@ impl App {
                 continue;
             }
             if self.stage == Stage::Menu { self.start(Start::Empty, now); }
+            if q.tool == "record_video" && q.args["check"] == true { match self.media.check() { Ok((t, i)) => self.reply(&q.id, true, t, i), Err(e) => self.reply(&q.id, false, e, None) } continue; }
+            if q.tool == "record_video" && self.media.filming() { self.reply(&q.id, false, "Another video is being filmed. Call again with check set to true to see it.".into(), None); continue; }
+            if q.tool == "add_reference" && (!q.blob.is_empty() || q.args["data"].is_string()) {
+                let name = q.args["name"].as_str().unwrap_or("Reference").chars().filter(|c| !c.is_control()).take(60).collect();
+                let (b, d) = (q.blob, q.args["data"].as_str().map(String::from));
+                self.media.reference(ctx, Some(q.id), name, move || if b.is_empty() { use base64::Engine; let d = d.unwrap_or_default(); base64::engine::general_purpose::STANDARD.decode(d.rsplit(',').next().unwrap_or("").trim()).map_err(|_| "data must be the file in base64".into()) } else { Ok(b) });
+                continue;
+            }
             let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::run(&mut self.ed, &q.tool, &q.args) };
             match r {
-                Ok(agent::Out::Text(s)) => { if q.tool != "get_scene" { self.away.done += 1; self.away.save = Some(std::time::SystemTime::now()); } if q.tool == "build" { self.ed.say("AI changed the scene"); } self.reply(&q.id, true, s, None); }
+                Ok(agent::Out::Text(s)) => { if !["get_scene", "check_model", "library"].contains(&q.tool.as_str()) { self.away.done += 1; self.away.save = Some(std::time::SystemTime::now()); } if q.tool == "build" || q.tool == "script" { self.ed.say("AI changed the scene"); } self.reply(&q.id, true, s, None); }
                 Ok(agent::Out::Shot) if self.shot.is_none() => self.shot = Some(Shot { id: q.id, at: now + 0.7, asked: false }),
                 Ok(agent::Out::Shot) => self.reply(&q.id, false, "Another picture is being taken. Try again.".into(), None),
+                Ok(agent::Out::Pic(t, i)) => self.reply(&q.id, true, t, Some(i)),
+                Ok(agent::Out::Later(rx)) => self.media.wait(q.id, rx, true),
                 Err(e) => self.reply(&q.id, false, e, None),
             }
         }
+        for (id, ok, t, i) in self.media.poll(ctx, &mut self.ed) { self.reply(&id, ok, t, i); }
+        for c in std::mem::take(&mut self.ed.cues) { if !self.set.mute && !self.away.on { self.sound.tone(c); } }
         let Some(s) = &mut self.shot else { return };
         if !s.asked && now >= s.at { s.asked = true; s.at = now; ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default())); }
         let img = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
@@ -984,7 +1003,7 @@ impl App {
         if ctx.input(|i| i.viewport().title.as_deref() != Some(&title)) && self.stage == Stage::Editor { ctx.send_viewport_cmd(ViewportCommand::Title(title)); }
         if std::mem::take(&mut self.home) { self.leave(After::Menu, ctx, now); }
         for k in [Pick::Open, Pick::Import] { while let Some(p) = files::take(k) { self.pending.push(p); } }
-        for p in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>()) { self.pending.push(p); }
+        for p in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>()) { if media::dropped(&p) { media::pinned(p) } else { self.pending.push(p) } }
         if self.stage != Stage::Loading { for p in std::mem::take(&mut self.pending) { if p.extension().is_some_and(|e| files::SONGS.iter().any(|s| e.eq_ignore_ascii_case(s))) { self.add_song(&p); self.music_open = true; } else if p.extension().is_some_and(|e| e == "real") { self.leave(After::Open(p), ctx, now); } else { if self.stage != Stage::Editor { self.start(Start::Empty, now); } self.import(p, ctx); } } }
         let mut done = vec![];
         self.jobs.retain(|(n, r)| match r.try_recv() { Ok(x) => { done.push((n.clone(), x)); false } Err(TryRecvError::Empty) => true, Err(_) => false });

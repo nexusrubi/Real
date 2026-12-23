@@ -70,7 +70,7 @@ fn key(k: i32) {
         for pressed in [true, false] { a.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }); }
     })
 }
-fn picked(kind: &str, p: PathBuf) { files::chosen(match kind { "open" => Pick::Open, "image" => Pick::Image, "song" => Pick::Song, _ => Pick::Import }, p); }
+fn picked(kind: &str, p: PathBuf) { files::chosen(match kind { "open" => Pick::Open, "image" => Pick::Image, "song" => Pick::Song, "reference" => Pick::Reference, _ => Pick::Import }, p); }
 fn pause() { with(|a| a.app.pause()) }
 /// Called a few times a second while off the screen. False when the shell may let the app sleep.
 fn work() -> bool { with(|a| { let now = a.t0.elapsed().as_secs_f64(); a.app.work(&a.ctx, now) }) }
@@ -101,6 +101,37 @@ fn frame() -> i32 {
         wait + if a.ctx.wants_keyboard_input() { 1024 } else { 0 } + if a.app.stays() { 2048 } else { 0 }
     })
 }
+/// Has the phone read a video Real can't, such as one filmed on an iPhone. It leaves numbered pictures and returns the seconds between them.
+pub fn stills(p: &std::path::Path, most: usize, fps: f32, side: u32) -> Option<crate::video::Clip> {
+    let d = files::scratch(&format!("stills-{}", crate::scene::new_id()))?;
+    std::fs::create_dir_all(&d).ok()?;
+    let every = os_stills(&p.display().to_string(), &d.display().to_string(), most as i32, fps, side as i32);
+    let frames: Vec<_> = (0..most).map_while(|i| Some(image::load_from_memory(&std::fs::read(d.join(format!("{i}.jpg"))).ok()?).ok()?.to_rgb8())).collect();
+    let _ = std::fs::remove_dir_all(&d);
+    (every > 0.0 && !frames.is_empty()).then_some(crate::video::Clip { frames, every })
+}
+#[cfg(target_os = "ios")]
+fn os_stills(p: &str, d: &str, most: i32, fps: f32, side: i32) -> f32 {
+    use std::ffi::{c_char, CString};
+    extern "C" { fn real_stills(path: *const c_char, dir: *const c_char, most: i32, fps: f32, side: i32) -> f32; }
+    let (Ok(p), Ok(d)) = (CString::new(p), CString::new(d)) else { return 0.0 };
+    unsafe { real_stills(p.as_ptr(), d.as_ptr(), most, fps, side) }
+}
+#[cfg(target_os = "android")]
+fn os_stills(p: &str, d: &str, most: i32, fps: f32, side: i32) -> f32 {
+    use jni::objects::{JClass, JValue};
+    let Some(core) = android::CORE.get() else { return 0.0 };
+    let r = (|| {
+        let vm = unsafe { jni::JavaVM::from_raw(ndk_context::android_context().vm().cast()) }.ok()?;
+        let mut env = vm.attach_current_thread().ok()?;
+        let (p, d) = (env.new_string(p).ok()?, env.new_string(d).ok()?);
+        let c: &JClass = core.as_obj().into();
+        let v = env.call_static_method(c, "stills", "(Ljava/lang/String;Ljava/lang/String;IFI)F", &[(&p).into(), (&d).into(), JValue::Int(most), JValue::Float(fps), JValue::Int(side)]);
+        if env.exception_check().unwrap_or(true) { let _ = env.exception_clear(); return None; }
+        v.ok()?.f().ok()
+    })();
+    r.unwrap_or(0.0)
+}
 fn next_ask() -> Option<String> { let mut l = ASKS.lock().unwrap(); if l.is_empty() { None } else { Some(l.remove(0)) } }
 
 #[cfg(target_os = "android")]
@@ -113,12 +144,15 @@ mod android {
     #[link(name = "GLESv3")] extern "C" {}
     extern "C" { fn dlsym(h: *mut c_void, n: *const c_char) -> *const c_void; }
     fn log(s: &str) { let s = CString::new(s.replace('\0', " ")).unwrap(); unsafe { __android_log_write(6, c"Real".as_ptr(), s.as_ptr()); } }
+    /// Kept because a thread of our own can't look up the app's classes.
+    pub static CORE: std::sync::OnceLock<jni::objects::GlobalRef> = std::sync::OnceLock::new();
     fn st(env: &mut JNIEnv, s: &JString) -> String { env.get_string(s).map(|s| s.into()).unwrap_or_default() }
 
-    #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_init(mut env: JNIEnv, _: JClass, ctx: JObject, set: JString, docs: JString, tmp: JString) {
+    #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_init(mut env: JNIEnv, me: JClass, ctx: JObject, set: JString, docs: JString, tmp: JString) {
         static ONCE: std::sync::Once = std::sync::Once::new();
         let d = [&set, &docs, &tmp].map(|s| PathBuf::from(st(&mut env, s)));
         ONCE.call_once(|| {
+            if let Ok(c) = env.new_global_ref(&me) { let _ = CORE.set(c); }
             std::panic::set_hook(Box::new(|i| log(&i.to_string())));
             files::set_dirs(d);
             // The sound library looks these up. The reference is kept for the life of the process.

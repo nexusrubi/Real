@@ -128,6 +128,11 @@ pub struct Editor {
     pub play: bool,
     /// Where the playhead is, in frames.
     pub at: f32,
+    /// Sounds waiting to be played, and those already worked out.
+    pub cues: Vec<Arc<Vec<f32>>>,
+    /// Endless sounds that are playing now.
+    pub going: std::collections::HashSet<String>,
+    tones: Vec<(Arc<crate::sfx::Sound>, Arc<Vec<f32>>)>,
     cache: HashMap<u64, Cached>,
     ver: u64,
     ov: Option<(Arc<Mesh>, u64, Arc<Overlay>)>,
@@ -138,7 +143,7 @@ impl Editor {
         Editor {
             sel: scene.objects.last().map(|o| o.id).into_iter().collect(), scene, mode: Mode::Object, smode: SelMode::Vert, esel: Sel::default(), undo: vec![], redo: vec![], last: None, modal: None, tool: Tool::Move,
             cam: Camera::default(), shading: Shading::Solid, xray: false, wire: false, grid: true, checker: false, snap: false, snap_vert: false, snap_step: 0.25, pivot: Pivot::Median, local: false, prop_edit: false, prop_r: 1.0, cursor: Vec3::ZERO,
-            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cache: HashMap::new(), ver: 1, ov: None,
+            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cues: vec![], going: Default::default(), tones: vec![], cache: HashMap::new(), ver: 1, ov: None,
         }
     }
     pub fn say(&mut self, s: impl Into<String>) { self.toast.push((s.into(), false, self.now)); }
@@ -843,6 +848,16 @@ impl Editor {
     pub fn stats(&self) -> (usize, usize, usize) {
         let l: Vec<&Object> = if self.sel.is_empty() { self.scene.objects.iter().filter(|o| o.visible).collect() } else { self.sel.iter().filter_map(|i| self.scene.get(*i)).collect() };
         l.iter().map(|o| self.cache.get(&o.id).map(|c| &c.eval).unwrap_or(&o.mesh)).fold((0, 0, 0), |a, m| (a.0 + m.pos.len(), a.1 + m.faces.len(), a.2 + m.tri_count()))
+    }
+    /// The sound itself, worked out once and kept.
+    pub fn tone(&mut self, s: &Arc<crate::sfx::Sound>) -> Arc<Vec<f32>> {
+        // Where it plays doesn't change how it sounds.
+        let same = |a: &crate::sfx::Sound| a.layers == s.layers && (a.length, a.volume, a.looped, a.room, a.space, a.seed) == (s.length, s.volume, s.looped, s.room, s.space, s.seed);
+        if let Some(t) = self.tones.iter().find(|t| same(&t.0)) { return t.1.clone(); }
+        if self.tones.len() > 40 { self.tones.remove(0); }
+        let t = Arc::new(s.render());
+        self.tones.push((s.clone(), t.clone()));
+        t
     }
     pub fn frame(&mut self) -> Frame {
         let edit_id = (self.mode != Mode::Object).then(|| self.sel.last().copied()).flatten();

@@ -2,6 +2,7 @@
 #define GLES_SILENCE_DEPRECATION
 #import <AVFoundation/AVFoundation.h>
 #import <GLKit/GLKit.h>
+#import <PhotosUI/PhotosUI.h>
 #import <OpenGLES/ES3/gl.h>
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
@@ -53,7 +54,7 @@ bool real_ask(char *buf, size_t len);
 - (void)touchesCancelled:(NSSet *)l withEvent:(UIEvent *)e { [self send:l phase:3]; }
 @end
 
-@interface Main : UIViewController <GLKViewDelegate, UIDocumentPickerDelegate>
+@interface Main : UIViewController <GLKViewDelegate, UIDocumentPickerDelegate, PHPickerViewControllerDelegate>
 @property(nonatomic, strong) Screen *screen;
 @property(nonatomic, strong) CADisplayLink *link;
 @property(nonatomic) CFTimeInterval next;
@@ -163,11 +164,45 @@ bool real_ask(char *buf, size_t len);
     static char buf[65536];
     while (real_ask(buf, sizeof buf)) { NSString *q = [NSString stringWithUTF8String:buf]; if (q) dispatch_async(dispatch_get_main_queue(), ^{ [self ask:q]; }); }
 }
+// Pictures and videos to work from come from Photos, already turned into formats Real reads.
+- (void)picker:(PHPickerViewController *)p didFinishPicking:(NSArray<PHPickerResult *> *)l {
+    [p dismissViewControllerAnimated:YES completion:nil];
+    for (PHPickerResult *r in l) {
+        NSItemProvider *i = r.itemProvider;
+        BOOL film = [i hasItemConformingToTypeIdentifier:UTTypeMovie.identifier];
+        NSString *type = (film ? UTTypeMovie : UTTypeImage).identifier, *name = i.suggestedName ?: (film ? @"Video" : @"Picture");
+        [i loadFileRepresentationForTypeIdentifier:type completionHandler:^(NSURL *u, NSError *e) {
+            // The file is gone once this returns, so copy it now.
+            NSString *end = film ? (u.pathExtension.length ? u.pathExtension : @"mov") : @"jpg";
+            NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString], *to = [dir stringByAppendingPathComponent:[[name stringByReplacingOccurrencesOfString:@"/" withString:@"_"] stringByAppendingPathExtension:end]];
+            [NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+            BOOL ok = u && (film ? [NSFileManager.defaultManager copyItemAtPath:u.path toPath:to error:nil] : [UIImageJPEGRepresentation([self upright:[UIImage imageWithContentsOfFile:u.path]], 0.9) writeToFile:to atomically:YES]);
+            dispatch_async(dispatch_get_main_queue(), ^{ if (ok) real_picked("reference", to.UTF8String); self.screen.dirty = YES; });
+        }];
+    }
+}
+/// The picture as it is seen, without a turn left to apply, and no bigger than needed.
+- (UIImage *)upright:(UIImage *)i {
+    if (!i) return nil;
+    CGFloat k = MIN(1, 1600 / MAX(MAX(i.size.width, i.size.height), 1));
+    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat]; f.scale = 1; f.opaque = YES;
+    CGSize z = CGSizeMake(MAX(1, round(i.size.width * k)), MAX(1, round(i.size.height * k)));
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:z format:f] imageWithActions:^(UIGraphicsImageRendererContext *c) { [i drawInRect:CGRectMake(0, 0, z.width, z.height)]; }];
+}
 - (void)ask:(NSString *)q {
     NSRange c = [q rangeOfString:@":"];
     NSString *what = c.length ? [q substringToIndex:c.location] : q, *v = c.length ? [q substringFromIndex:c.location + 1] : @"";
     if ([what isEqualToString:@"copy"]) UIPasteboard.generalPasteboard.string = v;
     else if ([what isEqualToString:@"url"]) { NSURL *u = [NSURL URLWithString:v]; if (u) [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil]; }
+    else if ([what isEqualToString:@"reference"]) {
+        PHPickerConfiguration *g = [PHPickerConfiguration new];
+        g.selectionLimit = 6;
+        g.filter = [PHPickerFilter anyFilterMatchingSubfilters:@[PHPickerFilter.imagesFilter, PHPickerFilter.videosFilter]];
+        g.preferredAssetRepresentationMode = PHPickerConfigurationAssetRepresentationModeCompatible;
+        PHPickerViewController *p = [[PHPickerViewController alloc] initWithConfiguration:g];
+        p.delegate = self;
+        [self presentViewController:p animated:YES completion:nil];
+    }
     else if ([@[@"open", @"import", @"image", @"song", @"give"] containsObject:what]) {
         self.kind = what;
         UIDocumentPickerViewController *p = [what isEqualToString:@"give"]
@@ -205,6 +240,30 @@ bool real_ask(char *buf, size_t len);
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
 - (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
 @end
+
+/// Pictures out of a video in a format only the system reads. Leaves 0.jpg, 1.jpg and so on in dir and returns the seconds between them, or 0.
+float real_stills(const char *path, const char *dir, int most, float fps, int side) {
+    @autoreleasepool {
+        AVURLAsset *a = [AVURLAsset assetWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]]];
+        double secs = CMTimeGetSeconds(a.duration);
+        if (!(secs > 0) || ![a tracksWithMediaType:AVMediaTypeVideo].count) return 0;
+        double every = MAX(1.0 / fps, secs / most);
+        AVAssetImageGenerator *g = [[AVAssetImageGenerator alloc] initWithAsset:a];
+        g.appliesPreferredTrackTransform = YES;
+        g.maximumSize = CGSizeMake(side, side);
+        g.requestedTimeToleranceBefore = g.requestedTimeToleranceAfter = CMTimeMakeWithSeconds(every / 2, 600);
+        int n = 0;
+        for (int i = 0; i < most && i * every < secs; i++) @autoreleasepool {
+            CGImageRef c = [g copyCGImageAtTime:CMTimeMakeWithSeconds(i * every, 600) actualTime:NULL error:NULL];
+            if (!c) break;
+            NSData *d = UIImageJPEGRepresentation([UIImage imageWithCGImage:c], 0.85);
+            CGImageRelease(c);
+            if (![d writeToFile:[NSString stringWithFormat:@"%s/%d.jpg", dir, n] atomically:NO]) break;
+            n++;
+        }
+        return n ? every : 0;
+    }
+}
 
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;

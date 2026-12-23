@@ -109,6 +109,22 @@ fn puff(look: i32, uv: Vec2, seed: f32) -> (f32, f32) {
     }
 }
 
+/// Softens the stair steps along edges and leaves the rest sharp.
+fn smooth(p: &[Vec3], w: usize, h: usize) -> Vec<Vec3> {
+    split(h, |rows| rows.flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
+        let c = p[y * w + x];
+        if x == 0 || y == 0 || x + 1 == w || y + 1 == h { return c; }
+        let l = |c: Vec3| c.dot(Vec3::new(0.3, 0.59, 0.11));
+        let (n, s, e, o) = (p[(y - 1) * w + x], p[(y + 1) * w + x], p[y * w + x + 1], p[y * w + x - 1]);
+        let (ln, ls, le, lo, lc) = (l(n), l(s), l(e), l(o), l(c));
+        let r = ln.max(ls).max(le).max(lo).max(lc) - ln.min(ls).min(le).min(lo).min(lc);
+        if r < 0.06 { return c; }
+        // Blend across the edge, toward the side that differs most.
+        let (a, b) = if (ln - ls).abs() >= (le - lo).abs() { if (ln - lc).abs() > (ls - lc).abs() { (n, (e + o) * 0.5) } else { (s, (e + o) * 0.5) } } else if (le - lc).abs() > (lo - lc).abs() { (e, (n + s) * 0.5) } else { (o, (n + s) * 0.5) };
+        c * 0.62 + a * 0.26 + b * 0.12
+    }).collect())
+}
+
 /// Split the rows of a picture among the processor's cores.
 fn split<T: Send>(rows: usize, f: impl Fn(Range<usize>) -> Vec<T> + Sync) -> Vec<T> {
     let n = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
@@ -116,7 +132,11 @@ fn split<T: Send>(rows: usize, f: impl Fn(Range<usize>) -> Vec<T> + Sync) -> Vec
 }
 fn mat(o: &DrawObj, i: u16) -> Material { o.mats.get(i as usize).or(o.mats.last()).cloned().unwrap_or_default() }
 
-pub fn picture(f: &Frame, w: usize, h: usize) -> egui::ColorImage {
+pub fn picture(f: &Frame, w: usize, h: usize) -> egui::ColorImage { picture_at(f, w, h, true) }
+/// Pictures opened for drawing, kept while they are in use.
+static OPEN: std::sync::Mutex<Vec<(u64, Option<std::sync::Arc<image::RgbaImage>>)>> = std::sync::Mutex::new(vec![]);
+/// `fine` smooths edges by drawing at twice the size. Without it, a cheaper pass softens only the steps.
+pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage {
     let day = f.sky.day();
     // The scene as the sun sees it.
     let mut b: Option<(Vec3, Vec3)> = None;
@@ -138,10 +158,18 @@ pub fn picture(f: &Frame, w: usize, h: usize) -> egui::ColorImage {
             z
         });
     }
-    let mut tex: HashMap<u64, Option<image::RgbaImage>> = HashMap::new();
-    for t in f.objs.iter().flat_map(|o| &o.mats).filter_map(|m| m.tex.as_ref()) { tex.entry(t.id).or_insert_with(|| image::load_from_memory(&t.bytes).ok().map(|i| i.to_rgba8())); }
+    let mut tex: HashMap<u64, Option<std::sync::Arc<image::RgbaImage>>> = HashMap::new();
+    for t in f.objs.iter().flat_map(|o| &o.mats).filter_map(|m| m.tex.as_ref()) { tex.entry(t.id).or_insert_with(|| {
+        let mut l = OPEN.lock().unwrap();
+        if let Some(x) = l.iter().find(|x| x.0 == t.id) { return x.1.clone(); }
+        if l.len() > 24 { l.remove(0); }
+        let i = image::load_from_memory(&t.bytes).ok().map(|i| std::sync::Arc::new(i.to_rgba8()));
+        l.push((t.id, i.clone()));
+        i
+    }); }
     // Twice the size each way, then averaged, for smooth edges.
-    let (bw, bh) = (w * 2, h * 2);
+    let z = if fine { 2 } else { 1 };
+    let (bw, bh) = (w * z, h * z);
     let vp = f.cam.view_proj(w as f32 / h as f32);
     let (eye, fwd) = (f.cam.eye(), f.cam.forward());
     let far = |o: &DrawObj| (o.model.transform_point3((o.bb.0 + o.bb.1) * 0.5) - eye).dot(fwd);
@@ -215,6 +243,8 @@ pub fn picture(f: &Frame, w: usize, h: usize) -> egui::ColorImage {
         }
         col
     });
+    let rgb = |c: Vec3| egui::Color32::from_rgb((c.x * 255.0) as u8, (c.y * 255.0) as u8, (c.z * 255.0) as u8);
+    if !fine { return egui::ColorImage { size: [w, h], pixels: smooth(&px, w, h).into_iter().map(rgb).collect() }; }
     let pixels = (0..w * h).map(|i| { let (x, y) = (i % w * 2, i / w * 2); let c = (px[y * bw + x] + px[y * bw + x + 1] + px[(y + 1) * bw + x] + px[(y + 1) * bw + x + 1]) * 63.75; egui::Color32::from_rgb(c.x as u8, c.y as u8, c.z as u8) }).collect();
     egui::ColorImage { size: [w, h], pixels }
 }
