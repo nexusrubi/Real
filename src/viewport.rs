@@ -1,6 +1,7 @@
 //! The 3D view: input, gizmos, joystick and overlays.
 use crate::{cmds::*, editor::*, ops, render::*, theme::*};
-use eframe::{egui::{self, *}, egui_glow};
+use egui::{self, *};
+use egui_glow::glow::HasContext;
 use egui_phosphor::regular as ph;
 use glam::{Vec2 as V2, Vec3 as V3};
 use std::sync::{Arc, Mutex};
@@ -46,7 +47,7 @@ impl View {
             let rd = rd.clone();
             ui.painter().add(egui::PaintCallback { rect: r, callback: Arc::new(egui_glow::CallbackFn::new(move |info, p| {
                 let v = info.viewport_in_pixels();
-                rd.lock().unwrap().paint(p.gl(), &f, [v.left_px, v.from_bottom_px, v.width_px, v.height_px], p.intermediate_fbo());
+                rd.lock().unwrap().paint(p.gl(), &f, [v.left_px, v.from_bottom_px, v.width_px, v.height_px], p.intermediate_fbo().or_else(|| unsafe { p.gl().get_parameter_framebuffer(egui_glow::glow::DRAW_FRAMEBUFFER_BINDING) }));
             })) });
         }
         self.overlays(ui, ed, &resp, r);

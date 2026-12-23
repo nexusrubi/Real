@@ -1,0 +1,165 @@
+// Thin shell around the Rust side (src/mobile.rs): screen, touches, keyboard and file pickers.
+#define GLES_SILENCE_DEPRECATION
+#import <AVFoundation/AVFoundation.h>
+#import <GLKit/GLKit.h>
+#import <OpenGLES/ES3/gl.h>
+#import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+void real_init(const char *settings, const char *projects, const char *scratch);
+void real_start(void);
+void real_resize(float w, float h, float scale, float left, float top, float right, float bottom);
+void real_touch(int phase, uint64_t id, float x, float y);
+void real_text(const char *s);
+void real_key(int k);
+void real_picked(const char *kind, const char *path);
+void real_pause(void);
+int real_frame(void);
+bool real_ask(char *buf, size_t len);
+
+@interface Screen : GLKView <UIKeyInput>
+@property(nonatomic) BOOL typing, dirty;
+@property(nonatomic) CGFloat keyboard;
+@end
+@implementation Screen
+- (UITextAutocorrectionType)autocorrectionType { return UITextAutocorrectionTypeNo; }
+- (UITextAutocapitalizationType)autocapitalizationType { return UITextAutocapitalizationTypeNone; }
+- (UITextSpellCheckingType)spellCheckingType { return UITextSpellCheckingTypeNo; }
+- (UITextSmartQuotesType)smartQuotesType { return UITextSmartQuotesTypeNo; }
+- (UITextSmartDashesType)smartDashesType { return UITextSmartDashesTypeNo; }
+- (UIKeyboardAppearance)keyboardAppearance { return UIKeyboardAppearanceDark; }
+- (UIReturnKeyType)returnKeyType { return UIReturnKeyDone; }
+- (BOOL)canBecomeFirstResponder { return self.typing; }
+- (BOOL)hasText { return YES; }
+- (void)insertText:(NSString *)s { if ([s isEqualToString:@"\n"]) real_key(1); else real_text(s.UTF8String); self.dirty = YES; }
+- (void)deleteBackward { real_key(0); self.dirty = YES; }
+- (void)send:(NSSet<UITouch *> *)l phase:(int)p {
+    CGFloat s = self.contentScaleFactor;
+    for (UITouch *t in l) { CGPoint q = [t locationInView:self]; real_touch(p, (uint64_t)(uintptr_t)t, q.x * s, q.y * s); }
+    self.dirty = YES;
+}
+- (void)touchesBegan:(NSSet *)l withEvent:(UIEvent *)e { [self send:l phase:0]; }
+- (void)touchesMoved:(NSSet *)l withEvent:(UIEvent *)e { [self send:l phase:1]; }
+- (void)touchesEnded:(NSSet *)l withEvent:(UIEvent *)e { [self send:l phase:2]; }
+- (void)touchesCancelled:(NSSet *)l withEvent:(UIEvent *)e { [self send:l phase:3]; }
+@end
+
+@interface Main : UIViewController <GLKViewDelegate, UIDocumentPickerDelegate>
+@property(nonatomic, strong) Screen *screen;
+@property(nonatomic, strong) CADisplayLink *link;
+@property(nonatomic) CFTimeInterval next;
+@property(nonatomic, copy) NSString *kind;
+@end
+@implementation Main
+- (void)loadView {
+    EAGLContext *c = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+    self.screen = [[Screen alloc] initWithFrame:UIScreen.mainScreen.bounds context:c];
+    self.screen.multipleTouchEnabled = YES;
+    self.screen.delegate = self;
+    self.screen.enableSetNeedsDisplay = NO;
+    self.screen.backgroundColor = UIColor.blackColor;
+    self.view = self.screen;
+    [EAGLContext setCurrentContext:c];
+    [self.screen bindDrawable];
+    real_start();
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
+    [self.link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    NSNotificationCenter *n = NSNotificationCenter.defaultCenter;
+    [n addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    // Drawing in the background ends the app, so stop before it leaves the screen.
+    [n addObserver:self selector:@selector(leave) name:UIApplicationWillResignActiveNotification object:nil];
+    [n addObserver:self selector:@selector(back) name:UIApplicationDidBecomeActiveNotification object:nil];
+}
+- (void)leave { self.link.paused = YES; [EAGLContext setCurrentContext:self.screen.context]; real_pause(); glFinish(); }
+- (void)back { self.link.paused = NO; self.screen.dirty = YES; }
+- (void)keyboard:(NSNotification *)n {
+    CGRect k = [self.view convertRect:[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil];
+    self.screen.keyboard = MAX(0, CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(k));
+    [self size];
+}
+- (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; [self size]; }
+- (void)viewSafeAreaInsetsDidChange { [super viewSafeAreaInsetsDidChange]; [self size]; }
+- (void)size {
+    CGFloat s = self.screen.contentScaleFactor;
+    CGSize z = self.view.bounds.size;
+    UIEdgeInsets e = self.view.safeAreaInsets;
+    real_resize(z.width * s, z.height * s, s, e.left * s, e.top * s, e.right * s, MAX(e.bottom, self.screen.keyboard) * s);
+    self.screen.dirty = YES;
+}
+- (void)tick { if (self.screen.dirty || CACurrentMediaTime() >= self.next) { self.screen.dirty = NO; [self.screen display]; } }
+- (void)glkView:(GLKView *)v drawInRect:(CGRect)r {
+    int f = real_frame();
+    self.next = CACurrentMediaTime() + (f & 1023) / 1000.0;
+    BOOL want = (f & 1024) != 0;
+    if (want != self.screen.typing) {
+        self.screen.typing = want;
+        dispatch_async(dispatch_get_main_queue(), ^{ if (want) [self.screen becomeFirstResponder]; else [self.screen resignFirstResponder]; });
+    }
+    static char buf[65536];
+    while (real_ask(buf, sizeof buf)) { NSString *q = [NSString stringWithUTF8String:buf]; if (q) dispatch_async(dispatch_get_main_queue(), ^{ [self ask:q]; }); }
+}
+- (void)ask:(NSString *)q {
+    NSRange c = [q rangeOfString:@":"];
+    NSString *what = c.length ? [q substringToIndex:c.location] : q, *v = c.length ? [q substringFromIndex:c.location + 1] : @"";
+    if ([what isEqualToString:@"copy"]) UIPasteboard.generalPasteboard.string = v;
+    else if ([what isEqualToString:@"url"]) { NSURL *u = [NSURL URLWithString:v]; if (u) [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil]; }
+    else if ([@[@"open", @"import", @"image", @"give"] containsObject:what]) {
+        self.kind = what;
+        UIDocumentPickerViewController *p = [what isEqualToString:@"give"]
+            ? [[UIDocumentPickerViewController alloc] initForExportingURLs:@[[NSURL fileURLWithPath:v]] asCopy:YES]
+            : [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[[what isEqualToString:@"image"] ? UTTypeImage : UTTypeItem] asCopy:YES];
+        p.allowsMultipleSelection = [what isEqualToString:@"import"];
+        p.delegate = self;
+        [self presentViewController:p animated:YES completion:nil];
+    }
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)p didPickDocumentsAtURLs:(NSArray<NSURL *> *)l {
+    if ([self.kind isEqualToString:@"give"]) return;
+    NSFileManager *m = NSFileManager.defaultManager;
+    for (NSURL *u in l) {
+        NSString *path = u.path;
+        if ([self.kind isEqualToString:@"open"]) {
+            if (![u.pathExtension.lowercaseString isEqualToString:@"real"]) {
+                UIAlertController *a = [UIAlertController alertControllerWithTitle:nil message:@"Pick a .real project. Use Import for other models." preferredStyle:UIAlertControllerStyleAlert];
+                [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+                dispatch_async(dispatch_get_main_queue(), ^{ [self presentViewController:a animated:YES completion:nil]; });
+                continue;
+            }
+            // Keep the project with the others, under a name that isn't taken.
+            NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject, *stem = u.lastPathComponent.stringByDeletingPathExtension;
+            NSString *to = [docs stringByAppendingPathComponent:[stem stringByAppendingString:@".real"]];
+            for (int i = 2; [m fileExistsAtPath:to]; i++) to = [docs stringByAppendingPathComponent:[NSString stringWithFormat:@"%@ %d.real", stem, i]];
+            if (![m copyItemAtPath:path toPath:to error:nil]) continue;
+            path = to;
+        }
+        real_picked(self.kind.UTF8String, path.UTF8String);
+    }
+    self.screen.dirty = YES;
+}
+- (BOOL)prefersHomeIndicatorAutoHidden { return NO; }
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
+- (UIStatusBarStyle)preferredStatusBarStyle { return UIStatusBarStyleLightContent; }
+@end
+
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@property(nonatomic, strong) UIWindow *window;
+@end
+@implementation AppDelegate
+- (BOOL)application:(UIApplication *)a didFinishLaunchingWithOptions:(NSDictionary *)o {
+    // Mixes with other music and follows the mute switch.
+    [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryAmbient error:nil];
+    [AVAudioSession.sharedInstance setActive:YES error:nil];
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *sup = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"real"];
+    real_init(sup.UTF8String, docs.UTF8String, [NSTemporaryDirectory() stringByAppendingPathComponent:@"real"].UTF8String);
+    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    self.window.rootViewController = [Main new];
+    [self.window makeKeyAndVisible];
+    return YES;
+}
+@end
+
+int main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class)); } }

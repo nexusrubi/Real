@@ -1,5 +1,5 @@
 //! Look and feel: black docked surfaces, hairlines, cut corners, and one warm colour for whatever is live.
-use eframe::egui::*;
+use egui::*;
 pub const BG: Color32 = Color32::from_rgb(0, 0, 0);
 pub const PANEL: Color32 = Color32::from_rgb(0, 0, 0);
 pub const RAISED: Color32 = Color32::from_rgb(0, 0, 0);

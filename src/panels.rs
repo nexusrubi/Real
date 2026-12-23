@@ -1,6 +1,6 @@
 //! Side panel: outliner, properties, and the "adjust last operation" card.
 use crate::{cmds::*, editor::*, modifiers::*, prims::*, scene::*, sculpt::Brush, theme::*};
-use eframe::egui::{self, *};
+use egui::{self, *};
 use egui_phosphor::regular as ph;
 use glam::Vec3;
 
@@ -238,7 +238,9 @@ impl Panels {
         if slide(ui, "Metallic", &mut m.metallic, 0.0..=1.0) | slide(ui, "Roughness", &mut m.roughness, 0.0..=1.0) | slide(ui, "Glow", &mut m.emission, 0.0..=3.0) | slide(ui, "Opacity", &mut m.color[3], 0.05..=1.0) { ch = Some("Material"); }
         row(ui, "Texture", |ui| {
             if let Some(t) = &m.tex { ui.add(Label::new(&t.name).truncate()); if btn(ui, "Remove").clicked() { m.tex = None; ch = Some("Remove Texture"); } }
-            else if btn(ui, "Load image…").clicked() { if let Some(p) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "webp", "bmp", "tga"]).pick_file() { match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| image::load_from_memory(&b).map(|_| b).map_err(|e| e.to_string())) { Ok(bytes) => { m.tex = Some(std::sync::Arc::new(Tex { name: p.file_name().unwrap_or_default().to_string_lossy().into(), bytes, id: new_id() })); m.color = [1., 1., 1., m.color[3]]; ch = Some("Texture"); } Err(e) => ed.err(format!("Couldn't load that image: {e}")) } } }
+            else {
+                if btn(ui, "Load image…").clicked() { crate::files::pick(crate::files::Pick::Image); }
+                if let Some(p) = crate::files::take(crate::files::Pick::Image) { match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| image::load_from_memory(&b).map(|_| b).map_err(|e| e.to_string())) { Ok(bytes) => { m.tex = Some(std::sync::Arc::new(Tex { name: p.file_name().unwrap_or_default().to_string_lossy().into(), bytes, id: new_id() })); m.color = [1., 1., 1., m.color[3]]; ch = Some("Texture"); } Err(e) => ed.err(format!("Couldn't load that image: {e}")) } } }
         });
         head(ui, "Presets");
         ui.horizontal_wrapped(|ui| for (n, me, ro, gl, al) in [("Plastic", 0.0, 0.45, 0.0, 1.0), ("Metal", 1.0, 0.25, 0.0, 1.0), ("Rubber", 0.0, 0.95, 0.0, 1.0), ("Glass", 0.0, 0.05, 0.0, 0.3), ("Neon", 0.0, 0.5, 1.5, 1.0)] { if btn(ui, n).clicked() { (m.metallic, m.roughness, m.emission, m.color[3]) = (me, ro, gl, al); ch = Some("Material Preset"); } });

@@ -17,6 +17,15 @@ cargo run --release
 The first build takes a few minutes. You need [Rust](https://rustup.rs) and a graphics driver with OpenGL 3.3.
 On Linux, also install: `sudo apt install libasound2-dev libxkbcommon-x11-0`
 
+## Phones and Windows
+
+Every push to `main` builds the APK, the IPA and the Windows program. Open the [Actions tab](https://github.com/nexusrubi/real/actions), pick the latest run and download them at the bottom.
+
+- **Android 8 or newer:** open the APK and allow installing from that app. To build it yourself, see `android/build.sh`.
+- **iPhone and iPad, iOS 14 or newer:** the IPA is not signed, so install it with a sideloading tool that signs it with your Apple ID. To build it yourself on a Mac, run `ios/build.sh`.
+
+On a phone, projects save inside the app. Use Save As to put a copy somewhere else.
+
 ## What it does
 
 - **Shapes:** 19 primitives plus 3D text, with settings you can still change after placing them
@@ -42,7 +51,7 @@ The FPS counter, interface sounds and menu music can be turned off in the View m
 
 ## Phone layout
 
-Windows narrower than 700 points switch to a layout made for touch. Try it on a computer with `cargo run --release -- --phone`. There is no APK or IPA yet.
+Windows narrower than 700 points switch to a layout made for touch. Try it on a computer with `cargo run --release -- --phone`.
 
 ## Roblox
 

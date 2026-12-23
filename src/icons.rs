@@ -1,6 +1,6 @@
 //! Every icon is a small 3D model, lit and drawn once at startup into one texture.
 use crate::{mesh::Mesh, modifiers::*, prims::*, scene::*, theme::*};
-use eframe::egui::{epaint, pos2, vec2, Color32, ColorImage, Context, Id, Painter, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions};
+use egui::{epaint, pos2, vec2, Color32, ColorImage, Context, Id, Painter, Pos2, Rect, TextureFilter, TextureHandle, TextureOptions};
 use egui_phosphor::regular as ph;
 use glam::{Mat3, Quat, Vec2, Vec3};
 use std::{collections::HashMap, sync::Arc};
@@ -191,7 +191,7 @@ pub fn paint(p: &Painter, c: Pos2, g: &str, size: f32, a: f32, tilt: f32) -> boo
     let uv = Rect::from_min_size(pos2((i % ROW) as f32 * w, (i / ROW) as f32 * h), vec2(w, h));
     let mut m = epaint::Mesh::with_texture(t.tex.id());
     m.add_rect_with_uv(Rect::from_center_size(c, vec2(size, size) * 1.28), uv, fade(Color32::WHITE, a));
-    if tilt != 0.0 { m.rotate(eframe::egui::emath::Rot2::from_angle(tilt), c); }
+    if tilt != 0.0 { m.rotate(egui::emath::Rot2::from_angle(tilt), c); }
     p.add(m);
     true
 }

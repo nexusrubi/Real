@@ -349,7 +349,7 @@ fn describe(ed: &Editor) -> String {
     json!({ "object_count": ed.scene.objects.len(), "objects": l }).to_string()
 }
 
-pub fn jpeg(i: &eframe::egui::ColorImage) -> R<String> {
+pub fn jpeg(i: &egui::ColorImage) -> R<String> {
     let rgb: Vec<u8> = i.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
     let im = image::RgbImage::from_raw(i.size[0] as u32, i.size[1] as u32, rgb).filter(|i| i.width() > 0 && i.height() > 0).ok_or("The view has no size")?;
     let im = image::DynamicImage::ImageRgb8(im);

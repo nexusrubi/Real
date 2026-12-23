@@ -1,0 +1,75 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "assets/**", "android/**", "ios/**", "Cargo.*", ".github/workflows/build.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Build
+        run: |
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          ls "$ANDROID_HOME/platforms/android-35" "$ANDROID_HOME/build-tools/35.0.0" >/dev/null 2>&1 || (yes || true) | $sdkmanager "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          export ANDROID_JAR=$ANDROID_HOME/platforms/android-35/android.jar BUILD_TOOLS=$ANDROID_HOME/build-tools/35.0.0 NDK=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}
+          ABIS=arm64-v8a android/build.sh && cp target/real.apk target/phone.apk
+          ABIS=x86_64 android/build.sh
+          mkdir -p target/out && cp target/phone.apk target/out/Real.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: Real-Android, path: target/out/Real.apk }
+      - name: Try it on an emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          (yes || true) | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64" >/dev/null
+          echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 >target/emulator.txt 2>&1 &
+          export PATH=$ANDROID_HOME/platform-tools:$PATH
+          timeout 400 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          sleep 8
+          android/try.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: try-android, path: target/try }
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - run: ios/build.sh
+      - run: mkdir -p target/out && cp target/real.ipa target/out/Real.ipa
+      - uses: actions/upload-artifact@v4
+        with: { name: Real-iOS, path: target/out/Real.ipa }
+      - run: ios/build.sh sim
+      - name: Try it on a simulator
+        run: |
+          mkdir -p target/try
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for l in json.load(sys.stdin)['devices'].values() for d in l if d['name'].startswith('iPhone 16')))")
+          xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" target/sim/Real.app
+          xcrun simctl launch --stdout="$PWD/target/try/out.txt" --stderr="$PWD/target/try/err.txt" "$id" app.real.studio
+          sleep 15; xcrun simctl io "$id" screenshot target/try/1-menu.png
+          sleep 5; xcrun simctl spawn "$id" launchctl list | grep app.real.studio
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: try-ios, path: target/try }
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update
+      - run: cargo test --release
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with: { name: Real-Windows, path: target/release/real.exe }

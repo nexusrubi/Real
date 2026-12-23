@@ -1,6 +1,6 @@
 //! OpenGL viewport renderer. Runs inside an egui paint callback.
 use crate::{camera::Camera, mesh::*, scene::*};
-use eframe::glow::{self, HasContext};
+use egui_glow::glow::{self, HasContext};
 use glam::{Mat4, Vec3};
 use std::{collections::HashMap, sync::Arc};
 

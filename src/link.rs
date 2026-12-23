@@ -22,7 +22,7 @@ pub fn base(host: &str) -> Result<String, String> {
 }
 
 impl Link {
-    pub fn start(host: &str, key: &str, ctx: eframe::egui::Context) -> Link {
+    pub fn start(host: &str, key: &str, ctx: egui::Context) -> Link {
         let ((atx, asks), (out, orx)) = (channel(), channel::<String>());
         let state = Arc::new(Mutex::new(State::Connecting));
         let (st, host, key) = (state.clone(), host.to_string(), key.to_string());
@@ -47,7 +47,7 @@ impl Link {
 }
 
 /// One connection, from opening to loss. `Ok` means the app closed it.
-fn session(host: &str, key: &str, asks: &Sender<Ask>, out: &Receiver<String>, st: &Mutex<State>, ctx: &eframe::egui::Context) -> Result<(), String> {
+fn session(host: &str, key: &str, asks: &Sender<Ask>, out: &Receiver<String>, st: &Mutex<State>, ctx: &egui::Context) -> Result<(), String> {
     let lost = |_| "Lost the connection. Trying again".to_string();
     let base = base(host)?;
     let mut rq = format!("{base}/app").into_client_request().map_err(|_| "That address isn't valid")?;

@@ -1,6 +1,6 @@
 //! Loading screen and main menu.
 use crate::theme::*;
-use eframe::egui::*;
+use egui::*;
 use egui_phosphor::regular as ph;
 
 /// The logo as a soft cloth: strands stream in from the tail and keep drifting, the head holds still.
@@ -156,7 +156,7 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
     let rows = [(ph::PLUS, "New project", MenuAct::New(Start::Cube)), (ph::FOLDER_OPEN, "Open project", MenuAct::Open), (ph::DOWNLOAD_SIMPLE, "Import a model", MenuAct::Import), (ph::POWER, "Quit", MenuAct::Quit)];
     for (i, (g, s, a)) in rows.into_iter().enumerate() {
         let e = enter(2.0 + i as f32);
-        if narrow && a == MenuAct::Quit { continue; }
+        if (narrow || crate::files::MOBILE) && a == MenuAct::Quit { continue; }
         let h = if narrow { 46.0 } else { 46.0 * short };
         let col = tint(g);
         let w = if narrow { r.width() - pad * 2.0 } else { 310.0 };

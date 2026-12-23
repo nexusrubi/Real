@@ -9,6 +9,7 @@ fn up(p: Vec3) -> Vec3 { Vec3::new(p.x, p.z, -p.y) }
 /// Y-up to Z-up.
 fn to_z() -> Mat4 { Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) }
 
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 pub const IMPORT_EXT: [&str; 9] = ["glb", "gltf", "fbx", "obj", "stl", "rbxm", "rbxmx", "real", "zip"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]

@@ -1,6 +1,6 @@
 //! One table drives the menus, the shortcuts and the command search.
 use crate::{editor::*, modifiers::*, ops, ops::{MergeAt, SelMode}, prims::*, render::Shading};
-use eframe::egui::{Key, KeyboardShortcut, Modifiers};
+use egui::{Key, KeyboardShortcut, Modifiers};
 use egui_phosphor::regular as ph;
 use glam::Vec2;
 
