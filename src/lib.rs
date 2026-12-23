@@ -90,6 +90,7 @@ struct App {
     shot: Option<Shot>,
     view_rect: Rect,
     sheet: Option<Sheet>,
+    find: String,
     fps: Fps,
     fx: Option<Fx>,
     add_at: Option<egui::Pos2>,
@@ -118,6 +119,9 @@ fn is_phone(ctx: &Context) -> bool { let s = ctx.screen_rect().size(); s.x < 700
 fn is_side(ctx: &Context) -> bool { let s = ctx.screen_rect().size(); s.y < 480.0 && s.x < 980.0 && s.x > s.y && s.x > 480.0 }
 #[derive(Clone, Copy, PartialEq)]
 enum Sheet { Menu(&'static str), Props }
+/// Every command there is, by group.
+const ALL: &str = "All tools";
+const GROUPS: [&str; 10] = ["Add", "Effects", "Object", "Modifiers", "Mesh", "Vertex & Edge", "Face & UV", "Select", "View", "File"];
 
 fn starter(s: Start) -> Scene {
     let mut sc = Scene::default();
@@ -140,7 +144,7 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), refused: (String::new(), -99.0) };
+        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), refused: (String::new(), -99.0) };
         a.send_songs();
         a
     }
@@ -149,7 +153,7 @@ impl App {
     fn rebind(mut self, ctx: &Context) -> Self { self.logo = Self::look(ctx); self.rd = None; self.step = 0; self.link = None; self.shot = None; self }
     /// The app is leaving the screen and may never come back, so keep the work.
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn pause(&mut self) { self.sound.music(false); if self.ed.dirty && self.stage == Stage::Editor && self.ed.modal.is_none() { self.save(false); } }
+    fn pause(&mut self) { self.sound.music(false); /* The system freezes the app next. Hanging up lets the server hold requests until it is back. */ self.link = None; if self.ed.dirty && self.stage == Stage::Editor && self.ed.modal.is_none() { self.save(false); } }
     /// The phone's back button. False if there is nothing left to go back from.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn back(&mut self) -> bool {
@@ -269,6 +273,12 @@ impl App {
         match a { After::Menu => { self.ed.dirty = false; self.go(Stage::Menu, now) } After::New(s) => self.start(s, now), After::Open(p) => self.open(&p, now), After::Quit => { self.quit_ok = true; ctx.send_viewport_cmd(ViewportCommand::Close); } }
     }
     fn run(&mut self, c: C, ctx: &Context, now: f64) {
+        // Picked from the full list while in another mode: go where it works first.
+        let fits = cmds::table().iter().filter(|x| x.c == c).fold(0, |a, x| a | x.modes);
+        if fits != 0 && fits & cmds::bit(self.ed.mode) == 0 {
+            self.ed.set_mode(if fits & cmds::OBJ != 0 { Mode::Object } else if fits & cmds::EDT != 0 { Mode::Edit } else { Mode::Sculpt });
+            if fits & cmds::bit(self.ed.mode) == 0 { return; }
+        }
         if cmds::run(&mut self.ed, c, self.view.mouse) { return; }
         match c {
             C::New => self.leave(After::New(Start::Cube), ctx, now),
@@ -435,14 +445,20 @@ impl App {
         }));
     }
     /// Commands as big tiles, for fingers.
-    fn grid(&self, ui: &mut Ui, m: &str, out: &mut Option<C>) {
+    fn grid(&mut self, ui: &mut Ui, m: &str, out: &mut Option<C>) {
+        let all = m == ALL;
+        if all { ui.add(TextEdit::singleline(&mut self.find).hint_text("Find a tool").desired_width(f32::INFINITY).margin(vec2(10.0, 7.0))); ui.add_space(4.0); }
+        let q = if all { self.find.to_lowercase() } else { String::new() };
         let w = ui.available_width();
         let n = (w / 84.0).floor().max(3.0);
-        ScrollArea::vertical().id_salt(m).auto_shrink([false, false]).show(ui, |ui| ui.horizontal_wrapped(|ui| {
+        ScrollArea::vertical().id_salt(m).auto_shrink([false, false]).show(ui, |ui| for m in if all { &GROUPS[..] } else { std::slice::from_ref(&m) } { if all {
+            if !cmds::table().iter().any(|x| x.menu == *m && x.name.to_lowercase().contains(&q)) { continue; }
+            ui.add_space(6.0); ui.label(RichText::new(*m).font(bold(13.5)));
+        } ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             let size = vec2(((w - 6.0) / n - 4.0).floor(), 74.0);
-            for x in cmds::table().iter().filter(|x| x.menu == m && x.c != C::Keys && x.c != C::Panel && x.c != C::AddMenu) {
-                let en = x.modes & cmds::bit(self.ed.mode) != 0;
+            for x in cmds::table().iter().filter(|x| x.menu == *m && !matches!(x.c, C::Keys | C::Panel | C::AddMenu | C::Search) && x.name.to_lowercase().contains(&q)) {
+                let en = all || x.modes & cmds::bit(self.ed.mode) != 0;
                 let (r, s) = ui.allocate_exact_size(size, if en { Sense::click() } else { Sense::hover() });
                 if !ui.is_rect_visible(r) { continue; }
                 let live = self.live(x.c);
@@ -457,7 +473,7 @@ impl App {
                 s.widget_info(|| WidgetInfo::labeled(WidgetType::Button, en, &x.name));
                 if s.clicked() { *out = Some(x.c); }
             }
-        }));
+        }); });
     }
     /// Is this toggle on?
     fn live(&self, c: C) -> bool { match c { C::Fps => !self.set.hide_fps, C::Sound => !self.set.mute, C::Music => !self.set.no_music, C::Panel => self.side, C::Grid => self.ed.grid, C::Wire => self.ed.wire, C::Xray => self.ed.xray, C::Ortho => self.ed.cam.ortho, C::Vfx => self.ed.vfx, C::Snap => self.ed.snap, C::Prop => self.ed.prop_edit, C::ShadeW => self.ed.shading == render::Shading::Wire, C::ShadeS => self.ed.shading == render::Shading::Solid, C::ShadeM => self.ed.shading == render::Shading::Material, _ => false } }
@@ -474,12 +490,19 @@ impl App {
             if s.clicked() { *act = Some(C::Menu); }
             ui.add_space(6.0);
             self.modes(ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| for (g, c, t) in [(ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, false, 38.0, t).clicked() { *act = Some(c); } });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for (g, c, t) in [(ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, false, 38.0, t).clicked() { *act = Some(c); } }
+                if !side { return; }
+                for (g, c, t) in [(ph::EXPORT, C::Export, "Export"), (ph::DOWNLOAD_SIMPLE, C::Import, "Import"), (ph::FLOPPY_DISK, C::Save, "Save")] { if icon(ui, g, false, 38.0, t).clicked() { *act = Some(c); } }
+                ui.add_space(6.0);
+                let on = self.link.as_ref().is_some_and(|l| l.state() == link::State::On);
+                if primary(ui, if on { "AI connected" } else { "Connect AI" }).clicked() { *act = Some(C::Link); }
+            });
         })); }
         let (vfx, tools) = (self.ed.vfx, match self.ed.mode { Mode::Edit => "Mesh", _ => "Object" });
         let mut nav = |ui: &mut Ui| {
             let r = ui.max_rect();
-            let l = [(ph::PLUS, "Add", Sheet::Menu(if vfx { "Effects" } else { "Add" })), (ph::WRENCH, "Tools", Sheet::Menu(tools)), (ph::SLIDERS_HORIZONTAL, "Properties", Sheet::Props), (ph::EYE, "View", Sheet::Menu("View")), (ph::FOLDER_OPEN, "File", Sheet::Menu("File"))];
+            let l = [(ph::PLUS, "Add", Sheet::Menu(if vfx { "Effects" } else { "Add" })), (ph::WRENCH, "Tools", Sheet::Menu(tools)), (ph::SLIDERS_HORIZONTAL, "Properties", Sheet::Props), (ph::EYE, "View", Sheet::Menu("View")), (ph::FOLDER_OPEN, "File", Sheet::Menu("File")), (ph::SQUARES_FOUR, "All", Sheet::Menu(ALL))];
             let k = l.len() as f32;
             let z = if side { vec2(r.width(), r.height() / k) } else { vec2(r.width() / k, r.height()) };
             for (i, (g, n, s)) in l.into_iter().enumerate() {
@@ -507,7 +530,7 @@ impl App {
             let mut body = |ui: &mut Ui| match s {
                 Sheet::Props => { ui.add_space(8.0); if let Some(c) = self.panels.show(ui, &mut self.ed, true) { *act = Some(c); } }
                 Sheet::Menu(m) => {
-                    let l: &[&'static str] = match (m, self.ed.mode) { ("File" | "Edit", _) => &["File", "Edit"], ("View" | "Select", _) => &["View", "Select"], ("Add" | "Effects", _) => &["Add", "Effects"], (_, Mode::Edit) => &["Mesh", "Vertex & Edge", "Face & UV"], _ => &["Object", "Modifiers"] };
+                    let l: &[&'static str] = match (m, self.ed.mode) { (ALL, _) => &[ALL], ("File" | "Edit", _) => &["File", "Edit"], ("View" | "Select", _) => &["View", "Select"], ("Add" | "Effects", _) => &["Add", "Effects"], (_, Mode::Edit) => &["Mesh", "Vertex & Edge", "Face & UV"], _ => &["Object", "Modifiers"] };
                     ui.add_space(8.0);
                     if l.len() > 1 { let v: Vec<_> = l.iter().map(|x| (*x, *x)).collect(); if let Some(x) = tabs(ui, "sheet", m, &v) { self.sheet = Some(Sheet::Menu(x)); } ui.add_space(4.0); }
                     self.grid(ui, m, act);
@@ -516,7 +539,7 @@ impl App {
             let full = ctx.screen_rect().size();
             if side { SidePanel::right("sheet side").exact_width((full.x * 0.42).clamp(260.0, 360.0)).resizable(false).frame(bar(12)).show(ctx, |ui| body(ui)); }
             else { TopBottomPanel::bottom("sheet").exact_height(full.y * 0.42 * k).frame(bar(12)).show(ctx, |ui| body(ui)); }
-            if act.is_some() && !matches!(s, Sheet::Props | Sheet::Menu("View")) { self.sheet = None; }
+            if act.is_some() && !matches!(s, Sheet::Props | Sheet::Menu("View" | ALL)) { self.sheet = None; }
         }
     }
 
@@ -809,7 +832,9 @@ impl App {
         Window::new(RichText::new("Connect an AI").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).vscroll(is_side(ctx)).max_height(ctx.screen_rect().height() - if is_side(ctx) { 60.0 } else { 0.0 }).open(&mut open).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 40.0).min(460.0));
             ui.add_space(4.0);
-            ui.add(Label::new(RichText::new("Copy your link and add it to ChatGPT, Claude or Gemini as a custom connector. Real asks you to approve each AI before it can do anything.").color(DIM)).wrap());
+            for (n, s) in ["Tap Copy link.", "In ChatGPT, Claude or Gemini, open the settings, find Connectors or Apps, and add a custom one. Paste the link there.", if MOBILE { "Ask the AI to build something, then switch back here right away. It can only work while Real is on the screen." } else { "Ask the AI to build something." }, "Tap Approve when Real asks."].iter().enumerate() {
+                ui.horizontal_top(|ui| { ui.label(RichText::new(format!("{}", n + 1)).font(bold(14.0)).color(Color32::WHITE)); ui.add(Label::new(RichText::new(*s).color(DIM)).wrap()); });
+            }
             ui.add_space(10.0);
             let base = link::base(&self.set.link_host);
             ui.horizontal(|ui| {
@@ -895,6 +920,7 @@ impl App {
                     Some(MenuAct::Open) => self.run(C::Open, ctx, now),
                     Some(MenuAct::Import) => self.run(C::Import, ctx, now),
                     Some(MenuAct::Recent(p)) => self.open(Path::new(&p), now),
+                    Some(MenuAct::Link) => self.link_open = true,
                     Some(MenuAct::Music) => self.music_open ^= true,
                     Some(MenuAct::Quit) => self.after(After::Quit, ctx, now),
                     None => {}

@@ -449,7 +449,9 @@ impl Editor {
         if self.mode == m { return; }
         if self.modal.is_some() { self.confirm(); }
         if m != Mode::Object {
-            let Some(o) = self.active() else { return self.err("Select an object first") };
+            // With nothing picked, the obvious choice is the newest shape in view.
+            if self.active().is_none() { self.sel = self.scene.objects.iter().rev().find(|o| o.visible && !o.locked && o.fx.is_none()).map(|o| o.id).into_iter().collect(); }
+            let Some(o) = self.active() else { return self.err("Add a shape first") };
             if o.fx.is_some() { return self.err("That's an effect. Its settings are in the VFX tab"); }
             if o.locked { return self.err("That object is locked"); }
             let id = o.id;

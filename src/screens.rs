@@ -118,7 +118,7 @@ pub fn loading(ui: &mut Ui, tex: TextureId, t: f32, done: f32, what: &str) -> bo
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum MenuAct { New(Start), Open, Import, Recent(String), Music, Quit }
+pub enum MenuAct { New(Start), Open, Import, Recent(String), Link, Music, Quit }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Start { Cube, Empty, Sculpt, Vfx }
 
@@ -141,7 +141,7 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
     logo(&p, tex, Rect::from_min_size(pos2(x - ls * 0.11, top), Vec2::splat(ls)), ease(t / 0.9), t, fade(Color32::WHITE, ease(t / 0.5)));
     p.text(pos2(x - 3.0, top + ls + 50.0 * short), Align2::LEFT_CENTER, "Real", wide(70.0 * short), fade(Color32::WHITE, enter(1.0)));
     let mut y = top + ls + 118.0 * short;
-    let rows = [(ph::PLUS, "New project", MenuAct::New(Start::Cube)), (ph::FOLDER_OPEN, "Open project", MenuAct::Open), (ph::DOWNLOAD_SIMPLE, "Import a model", MenuAct::Import), (ph::POWER, "Quit", MenuAct::Quit)];
+    let rows = [(ph::PLUS, "New project", MenuAct::New(Start::Cube)), (ph::FOLDER_OPEN, "Open project", MenuAct::Open), (ph::DOWNLOAD_SIMPLE, "Import a model", MenuAct::Import), (ph::PLUGS_CONNECTED, "Connect an AI", MenuAct::Link), (ph::POWER, "Quit", MenuAct::Quit)];
     for (i, (g, s, a)) in rows.into_iter().enumerate() {
         let e = enter(2.0 + i as f32);
         if (narrow || crate::files::MOBILE) && a == MenuAct::Quit { continue; }

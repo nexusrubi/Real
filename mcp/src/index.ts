@@ -11,6 +11,9 @@ const KEY = /^[0-9a-f]{40}$/;
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_BODY = 2_000_000;
 const WAIT = 30_000;
+// A phone freezes Real while another app is in front, such as the one the AI is in. Give people time to switch back.
+const BACK = 25_000;
+const RECENT = 60 * 60_000;
 
 export default {
   async fetch(req, env): Promise<Response> {
@@ -26,6 +29,7 @@ export default {
 
 export class Room extends DurableObject<Env> {
   private waiting = new Map<string, (r: Reply) => void>();
+  private arrivals = new Set<() => void>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -40,6 +44,7 @@ export class Room extends DurableObject<Env> {
       for (const old of this.ctx.getWebSockets()) old.close(4000, "Real connected from another window");
       const { 0: client, 1: server } = new WebSocketPair();
       this.ctx.acceptWebSocket(server);
+      for (const go of [...this.arrivals]) go();
       return new Response(null, { status: 101, webSocket: client });
     }
     if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
@@ -65,7 +70,7 @@ export class Room extends DurableObject<Env> {
         const v = m.params?.protocolVersion;
         // Real shows its Approve notification now, but the answer can take a while, so the AI isn't kept waiting for it here.
         this.tell({ id: crypto.randomUUID(), tool: "connect", args: {}, from: named(m) });
-        return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "real", title: "Real", version: "1.0.1" }, instructions: INSTRUCTIONS });
+        return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "real", title: "Real", version: "1.0.2" }, instructions: INSTRUCTIONS });
       }
       case "ping": return ok({});
       case "tools/list": return ok({ tools: TOOLS });
@@ -83,9 +88,15 @@ export class Room extends DurableObject<Env> {
 
   private app() { return this.ctx.getWebSockets().filter((w) => w.readyState === WebSocket.OPEN).at(-1); }
   private tell(m: object) { try { this.app()?.send(JSON.stringify(m)); } catch { /* it asks again at the first tool call */ } }
-  private ask(tool: string, args: unknown, from: string): Promise<Reply> {
+  private async ask(tool: string, args: unknown, from: string): Promise<Reply> {
+    if (!this.app() && Date.now() - ((await this.ctx.storage.get<number>("left")) ?? 0) < RECENT) await new Promise<void>((done) => {
+      const end = () => { clearTimeout(t); this.arrivals.delete(end); done(); };
+      const t = setTimeout(end, BACK);
+      this.arrivals.add(end);
+      if (this.app()) end();
+    });
     const ws = this.app();
-    if (!ws) return Promise.resolve({ ok: false, text: "Real isn't connected. Ask the user to open Real and turn on View > Connect an AI." });
+    if (!ws) return { ok: false, text: "Real isn't connected. Ask the user to open Real, tap Connect AI and turn it on. On a phone, Real only works while it is on the screen, so ask them to switch to it right after sending their message." };
     const id = crypto.randomUUID();
     return new Promise((done) => {
       const end = (r: Reply) => { clearTimeout(t); this.waiting.delete(id); done(r); };
@@ -101,6 +112,7 @@ export class Room extends DurableObject<Env> {
   }
   webSocketClose(ws: WebSocket) {
     if (this.ctx.getWebSockets().some((w) => w !== ws && w.readyState === WebSocket.OPEN)) return;
+    void this.ctx.storage.put("left", Date.now());
     for (const end of [...this.waiting.values()]) end({ ok: false, text: "Real was closed or lost its connection." });
   }
   webSocketError(ws: WebSocket) { this.webSocketClose(ws); }

@@ -16,7 +16,10 @@ fn with<R: Default>(f: impl FnOnce(&mut Host) -> R) -> R { HOST.with(|h| h.borro
 /// The drawing surface is new. Also called when the system threw the old one away, which keeps the open project.
 fn start(load: impl FnMut(&str) -> *const c_void) {
     let gl = Arc::new(unsafe { glow::Context::from_loader_function(load) });
-    let painter = match egui_glow::Painter::new(gl.clone(), "", None, true) { Ok(p) => p, Err(e) => panic!("Graphics setup failed: {e}") };
+    // The library asks for low precision, which phone chips take at its word: letters then come out sliced, because
+    // half a number's worth of digits can't point at one letter in a wide sheet of them.
+    let painter = egui_glow::Painter::new(gl.clone(), "#define mediump highp\n", None, true).or_else(|_| egui_glow::Painter::new(gl.clone(), "", None, true));
+    let painter = match painter { Ok(p) => p, Err(e) => panic!("Graphics setup failed: {e}") };
     let ctx = Context::default();
     HOST.with(|h| {
         let mut h = h.borrow_mut();
@@ -62,7 +65,7 @@ fn frame() -> i32 {
     with(|a| {
         let s = a.scale;
         let rect = Rect::from_min_max(pos2(a.inset[0], a.inset[1]) / s, pos2(a.size[0] - a.inset[2], a.size[1] - a.inset[3]) / s);
-        let mut raw = RawInput { screen_rect: Some(rect), time: Some(a.t0.elapsed().as_secs_f64()), max_texture_side: Some(a.painter.max_texture_side()), focused: true, events: std::mem::take(&mut a.events), ..Default::default() };
+        let mut raw = RawInput { screen_rect: Some(rect), time: Some(a.t0.elapsed().as_secs_f64()), max_texture_side: Some(a.painter.max_texture_side().min(2048)), focused: true, events: std::mem::take(&mut a.events), ..Default::default() };
         let v = raw.viewports.entry(ViewportId::ROOT).or_default();
         v.native_pixels_per_point = Some(s);
         v.focused = Some(true);
