@@ -20,7 +20,7 @@ Pasting the code into the dashboard editor doesn't work, because that leaves out
 
 From a computer with [Node.js](https://nodejs.org) 22 or newer, you can use `cd mcp && npm install && npx wrangler login && npm run deploy` instead.
 
-Either way you get an address like `real-mcp.yourname.workers.dev`. Opening it should say that the server is running. Then:
+Either way you get an address like `real-mcp.yourname.workers.dev`. Opening it should show the Real website, which is in the `site` folder. Then:
 
 1. In Real, choose **View > Connect an AI**, press **Disconnect** if it is online, and put that address under **Server**.
 2. Press **Copy link**. This also turns the connection on.

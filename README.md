@@ -21,7 +21,9 @@ On Linux, also install: `sudo apt install libasound2-dev libxkbcommon-x11-0`
 
 ## Phones and Windows
 
-Every push to `main` builds the APK, the IPA and the Windows program. Open the [Actions tab](https://github.com/nexusrubi/real/actions), pick the latest run and download them at the bottom.
+Download them from [real-mcp.dev](https://real-mcp.dev).
+
+Every push to `main` builds all three. To release a new version, change the number in `Cargo.toml`, `android/AndroidManifest.xml` (raise `versionCode` too), `ios/Info.plist` and `site/index.html`. The release is made once every build passes. Set the `KEYSTORE_B64` repository secret so Android can update over the older version.
 
 - **Android 8 or newer:** open the APK and allow installing from that app. To build it yourself, see `android/build.sh`.
 - **iPhone and iPad, iOS 14 or newer:** the IPA is not signed, so install it with a sideloading tool that signs it with your Apple ID. To build it yourself on a Mac, run `ios/build.sh`.

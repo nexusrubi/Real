@@ -17,7 +17,6 @@ export default {
     const path = new URL(req.url).pathname;
     // Pasting this code into the dashboard leaves out its storage, and nothing works without it.
     if (!env.ROOMS) return new Response("This Worker is missing its ROOMS binding. Deploy it from the GitHub repository, which adds it for you. The steps are in mcp/README.md.\n", { status: 500 });
-    if (path === "/") return new Response("Real MCP server is running. Open Real and choose View > Connect an AI to get your private link.\n");
     const viaLink = path.match(/^\/mcp\/([^/]+)\/?$/);
     const key = viaLink ? viaLink[1] : path === "/app" ? (req.headers.get("Authorization") ?? "").replace(/^Bearer /, "") : "";
     if (!KEY.test(key)) return new Response("Not found\n", { status: 404 });
