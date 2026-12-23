@@ -71,7 +71,7 @@ impl Fps {
 struct Shot { id: String, at: f64, asked: bool }
 /// Work done for an AI while the app is off the screen. Times are of the clock on the wall, which runs on in the phone's sleep.
 #[derive(Default)]
-struct Away { on: bool, done: usize, asked: Option<std::time::SystemTime>, seen: Option<std::time::SystemTime>, save: Option<std::time::SystemTime> }
+struct Away { on: bool, /** When it left, and when it last noted that it is still alive. */ left: Option<std::time::SystemTime>, beat: Option<std::time::SystemTime>, /** The project to go back to if the phone closed the app. */ lost: Option<String>, done: usize, asked: Option<std::time::SystemTime>, seen: Option<std::time::SystemTime>, save: Option<std::time::SystemTime> }
 fn passed(t: Option<std::time::SystemTime>) -> f32 { t.and_then(|t| t.elapsed().ok()).map_or(0.0, |d| d.as_secs_f32()) }
 /// Seconds without a request before the app lets the phone rest.
 const REST: f32 = 3600.0;
@@ -159,7 +159,7 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, media: Default::default(), sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Default::default(), refused: (String::new(), -99.0) };
+        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, media: Default::default(), sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Away { lost: if MOBILE { Self::lost() } else { None }, ..Default::default() }, refused: (String::new(), -99.0) };
         a.send_songs();
         a
     }
@@ -168,16 +168,17 @@ impl App {
     fn rebind(mut self, ctx: &Context) -> Self { self.logo = Self::look(ctx); self.rd = None; self.step = 0; self.link = None; self.shot = None; self.media.forget(); self }
     /// Whether to keep working for the AI once the app is off the screen.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
-    fn stays(&self) -> bool { self.set.link_on && !self.set.link_rest && !self.set.link_ok.is_empty() && self.stage != Stage::Loading }
+    fn stays(&self) -> bool { self.set.link_on && !self.set.link_rest && self.stage != Stage::Loading }
     /// Runs a few times a second while the app is off the screen. Nothing here may touch the graphics chip. False once there is no reason to go on.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     fn work(&mut self, ctx: &Context, now: f64) -> bool {
         let t = Some(std::time::SystemTime::now());
-        if !std::mem::replace(&mut self.away.on, true) { self.away = Away { on: true, asked: t, seen: t, ..Default::default() }; }
+        if !std::mem::replace(&mut self.away.on, true) { self.away = Away { on: true, left: self.away.left, asked: t, seen: t, beat: t, ..Default::default() }; }
         // The phone may have put the app to sleep anyway. The old connection is dead then, though nothing says so.
         if passed(self.away.seen) > 20.0 { self.link = None; }
         self.away.seen = t;
-        if !self.stays() || passed(self.away.asked) > REST { self.link = None; return false; }
+        if !self.stays() || passed(self.away.asked) > if self.set.link_ok.is_empty() { REST / 4.0 } else { REST } { self.link = None; return false; }
+        if passed(self.away.beat) > 5.0 { self.away.beat = t; self.mark(); }
         self.ed.now = now;
         self.agent(ctx, now);
         if let Some(s) = self.shot.take() {
@@ -192,8 +193,25 @@ impl App {
         if MOBILE && self.ed.dirty && self.stage == Stage::Editor && self.away.save.is_some() && passed(self.away.save) > 3.0 { self.away.save = None; self.save(false); }
         true
     }
+    /// Notes what is open and that the app is still alive, to pick up from if the phone ends it.
+    fn mark(&self) {
+        let Some(f) = files::settings().map(|f| f.with_file_name("away.txt")) else { return };
+        let p = self.ed.path.as_ref().filter(|_| self.stage == Stage::Editor).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let _ = std::fs::write(f, format!("{}\n{}\n{p}", passed(self.away.left) as u64, self.stays()));
+    }
+    /// Reads that note after a fresh start, once.
+    fn lost() -> Option<String> {
+        let f = files::settings()?.with_file_name("away.txt");
+        let s = std::fs::read_to_string(&f).ok()?;
+        let _ = std::fs::remove_file(f);
+        let mut l = s.lines();
+        let (secs, stays) = (l.next()?.parse::<u64>().ok()?, l.next()? == "true");
+        files::report(&format!("Real {} was closed about {secs} s after it left the screen. Building in the background: {}", env!("CARGO_PKG_VERSION"), if stays { "on" } else { "off" }));
+        Some(l.next().unwrap_or("").into())
+    }
     /// The app is on the screen again.
     fn welcome(&mut self) {
+        if self.away.left.take().is_some() { if let Some(f) = files::settings() { let _ = std::fs::remove_file(f.with_file_name("away.txt")); } }
         if !std::mem::take(&mut self.away.on) { return; }
         if passed(self.away.seen) > 20.0 { self.link = None; }
         self.ed.toast.clear();
@@ -202,7 +220,7 @@ impl App {
     }
     /// The app is leaving the screen and may never come back, so keep the work.
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn pause(&mut self) { self.sound.music(false); if self.ed.modal.is_some() { self.ed.confirm(); } if !self.stays() { /* The system freezes the app next. Hanging up lets the server hold requests until it is back. */ self.link = None; } if self.ed.dirty && self.stage == Stage::Editor && self.ed.modal.is_none() { self.save(false); } }
+    fn pause(&mut self) { self.sound.music(false); self.away.left = Some(std::time::SystemTime::now()); if self.ed.modal.is_some() { self.ed.confirm(); } if !self.stays() { /* The system freezes the app next. Hanging up lets the server hold requests until it is back. */ self.link = None; } if self.ed.dirty && self.stage == Stage::Editor && self.ed.modal.is_none() { self.save(false); } self.mark(); }
     /// The phone's back button. False if there is nothing left to go back from.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn back(&mut self) -> bool {
@@ -959,6 +977,7 @@ impl App {
                 if ui.checkbox(&mut on, "Build in the background").changed() { self.set.link_rest = !on; self.set.save(); }
                 ui.add(Label::new(RichText::new("Uses some battery. Stops after an hour without a request.").color(DIM)).wrap());
             }
+            if MOBILE { if let Some(r) = files::settings().and_then(|f| std::fs::read_to_string(f.with_file_name("report.txt")).ok()) { if btn(ui, "Copy problem report").clicked() { ctx.copy_text(r); self.ed.say("Report copied"); } } }
             if !self.set.link_ok.is_empty() {
                 ui.add_space(8.0);
                 ui.separator();
@@ -1021,7 +1040,12 @@ impl App {
                 let what = if !ready { "Preparing graphics" } else if t < screens::LOAD_TIME { "Setting up your workspace" } else { "Ready" };
                 let mut fin = false;
                 full.show(ctx, |ui| fin = screens::loading(ui, self.logo.id(), t, if ready { 1.0 } else { 0.4 }, what));
-                if fin || skip { self.go(Stage::Menu, now); }
+                if fin || skip {
+                    self.go(Stage::Menu, now);
+                    if let Some(n) = self.away.lost.take() {
+                        if let Some(p) = self.set.recent.iter().map(PathBuf::from).find(|p| !n.is_empty() && p.file_name().is_some_and(|x| *x == *n)) { self.open(&p, now); self.ed.say("Real was closed while you were away. Your project is back"); }
+                    }
+                }
             }
             Stage::Menu => {
                 let mut a = None;

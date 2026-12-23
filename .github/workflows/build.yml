@@ -104,10 +104,15 @@ jobs:
           xcrun simctl launch "$id" com.apple.Preferences; sleep 5
           ok=0; mcp/try.sh build target/ai.json target/try || ok=1
           xcrun simctl launch "$id" app.real.studio; sleep 8; pic 7-built
+          # Leave, have the system end the app, and open it: the project must be back.
+          xcrun simctl launch "$id" com.apple.Preferences; sleep 5
+          cat "$set/away.txt"; xcrun simctl terminate "$id" app.real.studio; sleep 2
+          xcrun simctl launch "$id" app.real.studio; sleep 15; pic 8-reopened; cat "$set/report.txt"
+          grep -q "was closed about" "$set/report.txt" || { echo "No note of being closed"; ok=1; }
           head -c 6000 target/try/err.txt
           [ $ok = 0 ] || exit 1
           # A black screen squeezes down to almost nothing.
-          for n in 2-editor 4-back 6-closed 7-built; do [ "$(stat -f %z "target/try/$n.jpg")" -gt 25000 ] || { echo "$n is black"; exit 1; }; done
+          for n in 2-editor 4-back 6-closed 7-built 8-reopened; do [ "$(stat -f %z "target/try/$n.jpg")" -gt 25000 ] || { echo "$n is black"; exit 1; }; done
           xcrun simctl spawn "$id" launchctl list | grep app.real.studio
       - uses: actions/upload-artifact@v4
         if: always()

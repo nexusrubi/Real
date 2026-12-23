@@ -15,6 +15,8 @@ fn with<R: Default>(f: impl FnOnce(&mut Host) -> R) -> R { HOST.with(|h| h.borro
 
 /// The drawing surface is new. Also called when the system threw the old one away, which keeps the open project.
 fn start(load: impl FnMut(&str) -> *const c_void) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::panic::set_hook(Box::new(|p| { eprintln!("{p}"); files::report(&format!("Stopped by a mistake in Real: {p}")); })));
     let gl = Arc::new(unsafe { glow::Context::from_loader_function(load) });
     // The library asks for low precision, which phone chips take at its word: letters then come out sliced, because
     // half a number's worth of digits can't point at one letter in a wide sheet of them.
@@ -73,7 +75,10 @@ fn key(k: i32) {
 fn picked(kind: &str, p: PathBuf) { files::chosen(match kind { "open" => Pick::Open, "image" => Pick::Image, "song" => Pick::Song, "reference" => Pick::Reference, _ => Pick::Import }, p); }
 fn pause() { with(|a| a.app.pause()) }
 /// Called a few times a second while off the screen. False when the shell may let the app sleep.
-fn work() -> bool { with(|a| { let now = a.t0.elapsed().as_secs_f64(); a.app.work(&a.ctx, now) }) }
+fn work() -> bool {
+    // A mistake while building must not take the open project down with it. The hook above has already noted it.
+    std::panic::catch_unwind(|| with(|a| { let now = a.t0.elapsed().as_secs_f64(); a.app.work(&a.ctx, now) })).unwrap_or(true)
+}
 
 /// Draws a frame. Returns milliseconds until the next one is due, plus 1024 while a text field wants the keyboard, plus 2048 while an AI may go on building off the screen.
 fn frame() -> i32 {
@@ -188,6 +193,7 @@ mod ios {
     #[no_mangle] pub unsafe extern "C" fn real_text(s: *const c_char) { text(st(s)); }
     #[no_mangle] pub extern "C" fn real_key(k: i32) { key(k); }
     #[no_mangle] pub unsafe extern "C" fn real_picked(kind: *const c_char, p: *const c_char) { picked(&st(kind), st(p).into()); }
+    #[no_mangle] pub unsafe extern "C" fn real_report(s: *const c_char) { files::report(&CStr::from_ptr(s).to_string_lossy()); }
     #[no_mangle] pub extern "C" fn real_pause() { pause(); }
     #[no_mangle] pub extern "C" fn real_work() -> bool { work() }
     #[no_mangle] pub extern "C" fn real_frame() -> i32 { frame() }

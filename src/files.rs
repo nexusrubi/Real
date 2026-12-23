@@ -57,6 +57,14 @@ mod os {
     }
 }
 pub use os::*;
+/// Keeps a few lines about something that went wrong, for the user to pass on.
+pub fn report(s: &str) {
+    let Some(f) = settings().map(|f| f.with_file_name("report.txt")) else { return };
+    let old = std::fs::read_to_string(&f).unwrap_or_default();
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let all = format!("[{t}] {s}\n{old}");
+    let _ = std::fs::write(f, all.chars().take(16_000).collect::<String>());
+}
 /// A place for a passing file.
 pub fn scratch(name: &str) -> Option<PathBuf> {
     #[cfg(any(target_os = "android", target_os = "ios"))] let d = dir(2).to_path_buf();

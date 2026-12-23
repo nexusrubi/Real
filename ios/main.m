@@ -2,6 +2,7 @@
 #define GLES_SILENCE_DEPRECATION
 #import <AVFoundation/AVFoundation.h>
 #import <GLKit/GLKit.h>
+#import <MetricKit/MetricKit.h>
 #import <PhotosUI/PhotosUI.h>
 #import <OpenGLES/ES3/gl.h>
 #import <UIKit/UIKit.h>
@@ -26,6 +27,7 @@ void real_pause(void);
 bool real_work(void);
 int real_frame(void);
 bool real_ask(char *buf, size_t len);
+void real_report(const char *s);
 
 @interface Screen : GLKView <UIKeyInput>
 @property(nonatomic) BOOL typing, dirty;
@@ -62,6 +64,7 @@ bool real_ask(char *buf, size_t len);
 @property(nonatomic) BOOL stay;
 @property(nonatomic, strong) NSTimer *work;
 @property(nonatomic, strong) AVAudioPlayer *hush;
+@property(nonatomic) UIBackgroundTaskIdentifier grace;
 @end
 @implementation Main
 - (void)loadView {
@@ -84,13 +87,19 @@ bool real_ask(char *buf, size_t len);
     [n addObserver:self selector:@selector(keyboard:) name:UIKeyboardWillChangeFrameNotification object:nil];
     // Drawing in the background ends the app, so stop before it leaves the screen.
     [n addObserver:self selector:@selector(leave) name:UIApplicationWillResignActiveNotification object:nil];
+    [n addObserver:self selector:@selector(gone) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [n addObserver:self selector:@selector(back) name:UIApplicationDidBecomeActiveNotification object:nil];
     [n addObserver:self selector:@selector(cut:) name:AVAudioSessionInterruptionNotification object:nil];
 }
 - (void)leave { NOTE(@"leave"); self.link.paused = YES; [EAGLContext setCurrentContext:self.screen.context]; real_pause(); glFinish(); if (self.stay) [self awake]; }
+// Off the screen now. The last moment drawing is allowed, so give the picture's memory back and finish.
+- (void)gone { NOTE(@"gone"); [EAGLContext setCurrentContext:self.screen.context]; [self.screen deleteDrawable]; glFinish(); }
+- (void)ungrace { if (self.grace == UIBackgroundTaskInvalid) return; UIBackgroundTaskIdentifier g = self.grace; self.grace = UIBackgroundTaskInvalid; [UIApplication.sharedApplication endBackgroundTask:g]; }
 // An app off the screen is put to sleep unless it plays something, so play silence while an AI may be building.
 - (void)awake {
     if (self.work) return;
+    // Half a minute that is ours whatever the sound does.
+    self.grace = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"build" expirationHandler:^{ [self ungrace]; }];
     if (!self.hush) {
         NSMutableData *d = [NSMutableData data];
         uint32_t n = 16000, h[] = { 0x46464952, 36 + n, 0x45564157, 0x20746d66, 16, 0x00010001, 8000, 16000, 0x00100002, 0x61746164, n };
@@ -107,11 +116,16 @@ bool real_ask(char *buf, size_t len);
     self.work = [NSTimer timerWithTimeInterval:0.25 target:self selector:@selector(working) userInfo:nil repeats:YES];
     [NSRunLoop.mainRunLoop addTimer:self.work forMode:NSRunLoopCommonModes];
 }
-- (void)working { if (!real_work()) [self rest]; }
+- (void)working {
+    // Another app's sound may have stopped ours, and without it the system puts the app to sleep.
+    if (!self.hush.playing) { [AVAudioSession.sharedInstance setActive:YES error:nil]; [self.hush play]; }
+    if (!real_work()) [self rest];
+}
 - (void)rest {
     if (!self.work) return;
     [self.work invalidate];
     self.work = nil;
+    [self ungrace];
     [self.hush pause];
     [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryAmbient error:nil];
     [AVAudioSession.sharedInstance setActive:YES error:nil];
@@ -151,7 +165,7 @@ bool real_ask(char *buf, size_t len);
     real_resize(z.width * s, z.height * s, s, e.left * s, e.top * s, e.right * s, MAX(e.bottom, self.screen.keyboard) * s);
     self.screen.dirty = YES;
 }
-- (void)tick { if (!self.view.window) return; if (self.screen.dirty || CACurrentMediaTime() >= self.next) { self.screen.dirty = NO; [self.screen display]; } }
+- (void)tick { if (!self.view.window || UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return; if (self.screen.dirty || CACurrentMediaTime() >= self.next) { self.screen.dirty = NO; [self.screen display]; } }
 - (void)glkView:(GLKView *)v drawInRect:(CGRect)r {
     int f = real_frame();
     self.next = CACurrentMediaTime() + (f & 1023) / 1000.0;
@@ -265,10 +279,21 @@ float real_stills(const char *path, const char *dir, int most, float fps, int si
     }
 }
 
-@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@interface AppDelegate : UIResponder <UIApplicationDelegate, MXMetricManagerSubscriber>
 @property(nonatomic, strong) UIWindow *window;
 @end
 @implementation AppDelegate
+// Why the system ended the app, told by the system the next time it opens.
+- (void)didReceiveDiagnosticPayloads:(NSArray<MXDiagnosticPayload *> *)l {
+    for (MXDiagnosticPayload *p in l) for (MXCrashDiagnostic *c in p.crashDiagnostics) {
+        NSString *stack = [[NSString alloc] initWithData:c.callStackTree.JSONRepresentation encoding:NSUTF8StringEncoding] ?: @"";
+        NSString *s = [NSString stringWithFormat:@"Ended %@ on iOS %@: %@, exception %@ code %@ signal %@\n%@", p.timeStampEnd, c.metaData.osVersion, c.terminationReason, c.exceptionType, c.exceptionCode, c.signal, [stack substringToIndex:MIN(stack.length, 6000)]];
+        real_report(s.UTF8String);
+    }
+}
+- (void)didReceiveMetricPayloads:(NSArray<MXMetricPayload *> *)l {
+    for (MXMetricPayload *p in l) if (p.applicationExitMetrics) real_report([NSString stringWithFormat:@"Exits by %@: %@", p.timeStampEnd, [[NSString alloc] initWithData:p.applicationExitMetrics.JSONRepresentation encoding:NSUTF8StringEncoding]].UTF8String);
+}
 - (BOOL)application:(UIApplication *)a didFinishLaunchingWithOptions:(NSDictionary *)o {
     // Mixes with other music and follows the mute switch.
     [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryAmbient error:nil];
@@ -276,6 +301,7 @@ float real_stills(const char *path, const char *dir, int most, float fps, int si
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *sup = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"real"];
     real_init(sup.UTF8String, docs.UTF8String, [NSTemporaryDirectory() stringByAppendingPathComponent:@"real"].UTF8String);
+    [MXMetricManager.sharedManager addSubscriber:self];
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [Main new];
     [self.window makeKeyAndVisible];
