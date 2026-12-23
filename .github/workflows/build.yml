@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: actions/cache@v4
+        with: { path: "~/.cargo/registry\ntarget/*/release", key: "${{ runner.os }}-${{ github.job }}-${{ hashFiles('Cargo.lock') }}" }
       - name: Build
         run: |
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
@@ -27,16 +29,28 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: Real-Android, path: target/out/Real.apk }
       - name: Try it on an emulator
+        env: { ANDROID_AVD_HOME: /home/runner/avd }
         run: |
+          mkdir -p target/try "$ANDROID_AVD_HOME"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           (yes || true) | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64" >/dev/null
           echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n t -k "system-images;android-34;google_apis;x86_64" -d pixel_6
-          $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 >target/emulator.txt 2>&1 &
+          $ANDROID_HOME/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 >target/try/emulator.txt 2>&1 &
+          emu=$!
           export PATH=$ANDROID_HOME/platform-tools:$PATH
-          timeout 400 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          for i in $(seq 90); do
+            kill -0 $emu 2>/dev/null || { cat target/try/emulator.txt; exit 1; }
+            [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            sleep 3
+          done
+          [ "$i" -lt 90 ] || { tail -40 target/try/emulator.txt; exit 1; }
           sleep 8
-          android/try.sh
+          ok=0; android/try.sh || ok=1
+          # Small copies in the log, for reading without a download.
+          sudo apt-get install -yq imagemagick >/dev/null 2>&1 || true
+          montage target/try/*.png -tile 5x -resize 300x -geometry +4+4 -background '#444' -quality 60 target/try/all.jpg && { echo PICTURE; base64 -w 200 target/try/all.jpg; echo END; }
+          exit $ok
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: try-android, path: target/try }
@@ -46,6 +60,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: actions/cache@v4
+        with: { path: "~/.cargo/registry\ntarget/*/release", key: "${{ runner.os }}-${{ github.job }}-${{ hashFiles('Cargo.lock') }}" }
       - run: ios/build.sh
       - run: mkdir -p target/out && cp target/real.ipa target/out/Real.ipa
       - uses: actions/upload-artifact@v4
@@ -59,7 +75,9 @@ jobs:
           xcrun simctl install "$id" target/sim/Real.app
           xcrun simctl launch --stdout="$PWD/target/try/out.txt" --stderr="$PWD/target/try/err.txt" "$id" app.real.studio
           sleep 15; xcrun simctl io "$id" screenshot target/try/1-menu.png
-          sleep 5; xcrun simctl spawn "$id" launchctl list | grep app.real.studio
+          sips -Z 900 -s format jpeg -s formatOptions 60 target/try/1-menu.png --out target/try/s.jpg >/dev/null; echo PICTURE; base64 -b 200 -i target/try/s.jpg; echo END
+          head -c 3000 target/try/err.txt
+          xcrun simctl spawn "$id" launchctl list | grep app.real.studio
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: try-ios, path: target/try }

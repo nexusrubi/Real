@@ -17,7 +17,6 @@ tap 495 955 3; pic 6-properties
 tap 500 560 3; pic 7-typing
 adb shell input text 5; adb shell input keyevent ENTER; sleep 2; pic 8-typed
 adb shell input keyevent HOME; sleep 3
-adb shell run-as app.real.studio ls files/projects 2>&1 | tee $o/projects.txt
 adb shell am start -n app.real.studio/.MainActivity; sleep 4; pic 9-back
 adb logcat -d > $o/log.txt; grep -E " Real |FATAL|F DEBUG|AndroidRuntime" $o/log.txt | head -60
 adb shell pidof app.real.studio || { echo "Real is not running"; exit 1; }
