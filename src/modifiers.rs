@@ -381,21 +381,28 @@ pub fn remesh(m: &Mesh, res: u32) -> Mesh {
         let s = g.clone();
         for i in ax..g.len() - ax { g[i] = s[i] * 0.5 + (s[i - ax] + s[i + ax]) * 0.25; }
     } }
+    let mut out = nets(&g, [nx, ny, nz], o, h, 0.5);
+    ops::uv_box(&mut out, None, 1.0 / size);
+    out
+}
+/// A skin of quads around everything above `iso` in a grid of values.
+pub fn nets(g: &[f32], [nx, ny, nz]: [usize; 3], o: Vec3, h: f32, iso: f32) -> Mesh {
+    let id = |x: usize, y: usize, z: usize| x + nx * (y + ny * z);
     let mut out = Mesh::default();
     let mut cell = vec![u32::MAX; g.len()];
     let co: Vec<(usize, usize, usize)> = (0..8).map(|i| (i & 1, i >> 1 & 1, i >> 2)).collect();
     for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 {
-        let v: Vec<f32> = co.iter().map(|c| g[id(x + c.0, y + c.1, z + c.2)] - 0.5).collect();
+        let v: Vec<f32> = co.iter().map(|c| g[id(x + c.0, y + c.1, z + c.2)] - iso).collect();
         if v.iter().all(|a| *a > 0.) || v.iter().all(|a| *a <= 0.) { continue; }
         let (mut s, mut n) = (Vec3::ZERO, 0.0);
         for i in 0..8 { for b in [1, 2, 4] { let j = i | b; if j != i && (v[i] > 0.) != (v[j] > 0.) { let t = v[i] / (v[i] - v[j]); let p = |k: usize| Vec3::new(co[k].0 as f32, co[k].1 as f32, co[k].2 as f32); s += p(i).lerp(p(j), t); n += 1.0; } } }
         cell[id(x, y, z)] = out.add(o + (Vec3::new(x as f32, y as f32, z as f32) + s / n) * h);
     } } }
     for z in 1..nz - 1 { for y in 1..ny - 1 { for x in 1..nx - 1 {
-        let a = g[id(x, y, z)] > 0.5;
+        let a = g[id(x, y, z)] > iso;
         for (st, u, w) in [(1, nx, nx * ny), (nx, nx * ny, 1), (nx * ny, 1, nx)] {
             let i = id(x, y, z);
-            if a == (g[i + st] > 0.5) { continue; }
+            if a == (g[i + st] > iso) { continue; }
             let q = [cell[i - u - w], cell[i - w], cell[i], cell[i - u]];
             if q.contains(&u32::MAX) { continue; }
             let mut f = Face::new(&q);
@@ -404,7 +411,6 @@ pub fn remesh(m: &Mesh, res: u32) -> Mesh {
             out.faces.push(f);
         }
     } } }
-    ops::uv_box(&mut out, None, 1.0 / size);
     out
 }
 
