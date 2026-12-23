@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod camera; mod cmds; mod csg; mod editor; mod io; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sculpt; mod sketchfab; mod sound; mod theme; mod viewport;
+mod agent; mod camera; mod cmds; mod csg; mod editor; mod io; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sculpt; mod sketchfab; mod sound; mod theme; mod viewport;
 
 use cmds::C;
 use eframe::egui::{self, *};
@@ -16,7 +16,7 @@ use sound::{Fx, Sound};
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Settings { recent: Vec<String>, sketchfab_token: String, hide_fps: bool, mute: bool }
+struct Settings { recent: Vec<String>, sketchfab_token: String, hide_fps: bool, mute: bool, link_host: String, link_key: String, link_on: bool }
 impl Settings {
     fn file() -> Option<PathBuf> { dirs::config_dir().map(|d| d.join("real").join("settings.json")) }
     fn load() -> Self { Self::file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
@@ -64,6 +64,9 @@ impl Fps {
     }
 }
 
+/// A picture Claude asked for: taken once the camera has settled.
+struct Shot { id: String, at: f64, asked: bool }
+
 struct App {
     stage: Stage,
     t0: f64,
@@ -81,6 +84,10 @@ struct App {
     search: Option<(String, usize)>,
     keys: bool,
     sound: Sound,
+    link: Option<link::Link>,
+    link_open: bool,
+    shot: Option<Shot>,
+    view_rect: Rect,
     fps: Fps,
     fx: Option<Fx>,
     add_at: Option<egui::Pos2>,
@@ -110,7 +117,7 @@ impl App {
         let im = image::load_from_memory(include_bytes!("../assets/logo.png")).unwrap().to_rgba8();
         let logo = cc.egui_ctx.load_texture("logo", ColorImage::from_rgba_unmultiplied([im.width() as usize, im.height() as usize], &im), TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR });
         let set = Settings::load();
-        App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, sf: Sf { token: set.sketchfab_token.clone(), ..Default::default() }, set, jobs: vec![], sfx: channel(), search: None, keys: false, sound: Sound::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files }
+        App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, sf: Sf { token: set.sketchfab_token.clone(), ..Default::default() }, set, jobs: vec![], sfx: channel(), search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files }
     }
     fn go(&mut self, s: Stage, now: f64) { self.stage = s; self.t0 = now; }
     fn start(&mut self, s: Start, now: f64) {
@@ -157,6 +164,7 @@ impl App {
             C::AddMenu => self.add_at = Some(ctx.pointer_hover_pos().unwrap_or(ctx.screen_rect().center())),
             C::Fps => { self.set.hide_fps ^= true; self.set.save(); }
             C::Sound => { self.set.mute ^= true; self.set.save(); let s = if self.set.mute { "Sounds off" } else { "Sounds on" }; self.ed.say(s); }
+            C::Link => self.link_open = !self.link_open,
             C::Keys => self.keys = !self.keys,
             C::UvWin => self.uv = !self.uv,
             C::Panel => self.side = !self.side,
@@ -241,7 +249,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary(ui, "Export").clicked() { act = Some(C::Export); }
                     ui.add_space(6.0);
-                    for (g, c, t) in [(ph::SIDEBAR_SIMPLE, C::Panel, "Side panel (N)"), (ph::GLOBE_HEMISPHERE_WEST, C::Sketchfab, "Browse Sketchfab"), (ph::MAGNIFYING_GLASS, C::Search, "Search commands (F3)"), (ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, c == C::Sketchfab && self.sf.open, 32.0, t).clicked() { act = Some(c); } }
+                    for (g, c, t) in [(ph::SIDEBAR_SIMPLE, C::Panel, "Side panel (N)"), (ph::PLUGS_CONNECTED, C::Link, "Connect Claude"), (ph::GLOBE_HEMISPHERE_WEST, C::Sketchfab, "Browse Sketchfab"), (ph::MAGNIFYING_GLASS, C::Search, "Search commands (F3)"), (ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, (c == C::Sketchfab && self.sf.open) || (c == C::Link && self.link.as_ref().is_some_and(|l| l.state() == link::State::On)), 32.0, t).clicked() { act = Some(c); } }
                     // Mode switch sits centred when there is room for it.
                     let w = 204.0;
                     let x = (full.center().x - w / 2.0).max(used + 14.0);
@@ -258,6 +266,7 @@ impl App {
         SidePanel::left("rail").exact_width(46.0).resizable(false).frame(edge(Margin { left: 5, right: 5, top: 8, bottom: 8 })).show(ctx, |ui| if let Some(c) = self.view.rail(ui, &mut self.ed) { act = Some(c); });
         CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ctx, |ui| {
             let r = ui.available_rect_before_wrap();
+            self.view_rect = r;
             let free = !typing && self.search.is_none();
             if let Some(c) = self.view.show(ui, &mut self.ed, &self.rd, free) { act = Some(c); }
             self.chrome(ctx, r, now);
@@ -270,7 +279,7 @@ impl App {
         }
         self.sheets(ctx, now, &mut act);
         if let Some(c) = act {
-            self.fx = Some(match c { C::Search | C::AddMenu | C::Export | C::Sketchfab | C::Keys => Fx::Open, C::Tab | C::Sculpt | C::ObjMode => Fx::Toggle, _ => Fx::Click });
+            self.fx = Some(match c { C::Search | C::AddMenu | C::Export | C::Sketchfab | C::Link | C::Keys => Fx::Open, C::Tab | C::Sculpt | C::ObjMode => Fx::Toggle, _ => Fx::Click });
             self.run(c, ctx, now);
         }
     }
@@ -490,6 +499,70 @@ impl App {
         self.sketchfab(ctx, now);
     }
 
+    /// Requests from Claude, relayed by the user's Cloudflare Worker.
+    fn agent(&mut self, ctx: &Context, now: f64) {
+        if self.set.link_on && self.link.is_none() && !self.set.link_host.is_empty() { self.link = Some(link::Link::start(&self.set.link_host, &self.set.link_key, ctx.clone())); }
+        if !self.set.link_on { self.link = None; }
+        if self.stage == Stage::Loading { return; }
+        while let Some(q) = self.link.as_ref().and_then(|l| l.next()) {
+            if self.stage == Stage::Menu { self.start(Start::Empty, now); }
+            let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::run(&mut self.ed, &q.tool, &q.args) };
+            match r {
+                Ok(agent::Out::Text(s)) => { if q.tool == "build" { self.ed.say("Claude changed the scene"); } self.reply(&q.id, true, s, None); }
+                Ok(agent::Out::Shot) if self.shot.is_none() => self.shot = Some(Shot { id: q.id, at: now + 0.7, asked: false }),
+                Ok(agent::Out::Shot) => self.reply(&q.id, false, "Another picture is being taken. Try again.".into(), None),
+                Err(e) => self.reply(&q.id, false, e, None),
+            }
+        }
+        let Some(s) = &mut self.shot else { return };
+        if !s.asked && now >= s.at { s.asked = true; s.at = now; ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default())); }
+        let img = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+        let id = s.id.clone();
+        if let Some(i) = img.filter(|_| s.asked) {
+            let i = i.region(&self.view_rect, Some(ctx.pixels_per_point()));
+            let r = agent::jpeg(&i);
+            self.shot = None;
+            match r { Ok(b) => self.reply(&id, true, "The 3D view in Real.".into(), Some(b)), Err(e) => self.reply(&id, false, e, None) }
+        } else if s.asked && now - s.at > 10.0 { self.shot = None; self.reply(&id, false, "Couldn't take a picture of the view.".into(), None); }
+        ctx.request_repaint();
+    }
+    fn reply(&self, id: &str, ok: bool, text: String, image: Option<String>) { if let Some(l) = &self.link { l.reply(serde_json::json!({ "id": id, "ok": ok, "text": text, "image": image }).to_string()); } }
+
+    fn link_window(&mut self, ctx: &Context) {
+        if !self.link_open { return; }
+        let mut open = true;
+        if self.set.link_key.is_empty() { self.set.link_key = link::new_key(); }
+        Window::new(RichText::new("Connect Claude").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.add_space(4.0);
+            ui.add(Label::new(RichText::new("Let Claude see and build in the project you have open, through your own Cloudflare Worker. The mcp folder in Real's source has the setup steps.").color(DIM)).wrap());
+            ui.add_space(8.0);
+            ui.label("Worker address");
+            let e = ui.add_enabled(!self.set.link_on, TextEdit::singleline(&mut self.set.link_host).hint_text("real-mcp.yourname.workers.dev").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+            if e.lost_focus() { self.set.save(); }
+            ui.add_space(4.0);
+            let base = link::base(&self.set.link_host);
+            ui.horizontal(|ui| {
+                if self.set.link_on { if btn(ui, "Disconnect").clicked() { self.set.link_on = false; self.set.save(); } } else if ui.add_enabled_ui(base.is_ok(), |ui| primary(ui, "Connect")).inner.clicked() { self.set.link_on = true; self.link = None; self.set.save(); }
+                let (c, s) = match (self.set.link_on, self.link.as_ref().map(|l| l.state())) { (false, _) => (DIM, match &base { Err(e) if !self.set.link_host.trim().is_empty() => e.clone(), _ => "Off".into() }), (_, Some(link::State::On)) => (AXIS[1], "Connected".into()), (_, Some(link::State::Failed(e))) => (HOT, e), _ => (DIM, "Connecting".into()) };
+                let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 4.0, c);
+                ui.add(Label::new(s).wrap());
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label("Private link for Claude");
+            ui.add(Label::new(RichText::new("Add it in Claude under Settings, Connectors, Add custom connector. Anyone with this link can see and change your open project, so keep it to yourself.").color(DIM)).wrap());
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled_ui(base.is_ok(), |ui| btn(ui, "Copy link")).inner.clicked() { if let Ok(b) = &base { ctx.copy_text(format!("{}/mcp/{}", b.replacen("ws", "http", 1), self.set.link_key)); self.ed.say("Link copied"); } }
+                if btn(ui, "Make a new link").on_hover_text("The old link stops working").clicked() { self.set.link_key = link::new_key(); self.link = None; self.set.save(); }
+            });
+            ui.add_space(4.0);
+        });
+        self.link_open = open && !ctx.input(|i| i.key_pressed(Key::Escape));
+    }
+
     fn sketchfab(&mut self, ctx: &Context, now: f64) {
         while let Ok(m) = self.sfx.1.try_recv() {
             use sketchfab::Msg::*;
@@ -613,6 +686,8 @@ impl eframe::App for App {
                 if a > 0.0 { ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("fade"))).rect_filled(ctx.screen_rect(), 0.0, Color32::from_black_alpha((a * 255.0) as u8)); ctx.request_repaint(); }
             }
         }
+        self.agent(ctx, now);
+        if self.stage == Stage::Editor { self.link_window(ctx); }
         self.sounds(ctx, now, toasts);
     }
 }

@@ -146,6 +146,17 @@ impl Editor {
         self.last = None;
         self.dirty = true;
     }
+    /// Run several changes as one undo step. If any fails, nothing changes.
+    pub fn atomic<T>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        let before = self.snapshot();
+        let (undo, redo, last, toasts, dirty) = (std::mem::take(&mut self.undo), std::mem::take(&mut self.redo), self.last.take(), self.toast.len(), self.dirty);
+        self.set_mode(Mode::Object);
+        let r = f(self);
+        self.toast.truncate(toasts);
+        self.undo = undo;
+        if r.is_ok() { self.commit(name, before); } else { self.restore(before); (self.redo, self.last, self.dirty) = (redo, last, dirty); }
+        r
+    }
     pub fn push(&mut self, name: &str) { let s = self.snapshot(); self.commit(name, s); }
     pub fn undo(&mut self) {
         if self.modal.is_some() { return self.cancel(); }

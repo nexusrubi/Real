@@ -21,6 +21,9 @@ rbx_xml = "1"
 rbx_dom_weak = "3"
 rbx_types = "2"
 rfd = "0.15"
+tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+getrandom = "0.3"
 ureq = { version = "2", features = ["json"] }
 ttf-parser = "0.25"
 earcutr = "0.4"

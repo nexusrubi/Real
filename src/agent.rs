@@ -1,0 +1,320 @@
+//! The commands Claude can use, checked and applied to the open project. None of them touch files.
+use crate::{editor::*, mesh::Mesh, modifiers::*, ops, prims::*, scene::*};
+use base64::Engine;
+use glam::Vec3;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+pub enum Out { Text(String), Shot }
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Step {
+    op: String, object: Option<String>, name: Option<String>,
+    shape: Option<Prim>, segments: Option<u32>, rings: Option<u32>, inner: Option<f32>,
+    text: Option<String>, vertices: Vec<Vec3>, faces: Vec<Vec<u32>>,
+    position: Option<Vec3>, rotation: Option<Vec3>, size: Option<Vec3>,
+    color: Option<String>, metallic: Option<f32>, roughness: Option<f32>, glow: Option<f32>, opacity: Option<f32>, smooth: Option<bool>, visible: Option<bool>,
+    side: Option<String>, action: Option<String>, amount: Option<f32>,
+    modifier: Option<String>, settings: Option<serde_json::Map<String, Value>>,
+    with: Option<String>, how: Option<String>,
+}
+type R<T> = Result<T, String>;
+
+pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
+    match tool {
+        "get_scene" => Ok(Out::Text(describe(ed))),
+        "undo" => { ed.undo(); Ok(Out::Text(ed.toast.last().map(|t| t.0.clone()).unwrap_or_default())) }
+        "screenshot" => {
+            use std::f32::consts::{FRAC_PI_2 as Q, PI};
+            let v = match args["view"].as_str().unwrap_or("current") { "current" => None, "corner" => Some((-0.9, 0.5)), "front" => Some((-Q, 0.0)), "back" => Some((Q, 0.0)), "right" => Some((0.0, 0.0)), "left" => Some((PI, 0.0)), "top" => Some((-Q, 1.5607)), x => return Err(format!("There is no view called {x}")) };
+            if let Some((y, p)) = v { ed.cam.view(y, p); ed.frame_all(); }
+            Ok(Out::Shot)
+        }
+        "build" => {
+            let l = args["steps"].as_array().ok_or("build needs a list of steps")?;
+            if l.is_empty() || l.len() > 200 { return Err("Give between 1 and 200 steps".into()); }
+            let steps: Vec<Step> = l.iter().enumerate().map(|(i, v)| Step::deserialize(v).map_err(|e| format!("Step {}: {e}. Nothing was changed.", i + 1))).collect::<R<_>>()?;
+            let n = steps.len();
+            let empty = ed.scene.objects.is_empty();
+            let done = ed.atomic("Claude Build", |ed| {
+                let (mut names, mut ids) = (vec![], vec![]);
+                for (i, s) in steps.into_iter().enumerate() {
+                    let what = s.op.clone();
+                    let id = step(ed, s).map_err(|e| format!("Step {} ({what}): {e}. Nothing was changed.", i + 1))?;
+                    if let Some(id) = id { ids.retain(|x| *x != id); ids.push(id); }
+                }
+                ids.retain(|i| ed.scene.get(*i).is_some());
+                for i in &ids { names.push(ed.scene.get(*i).unwrap().name.clone()); }
+                ed.sel = ids;
+                Ok(names)
+            })?;
+            if empty { ed.frame_all(); }
+            Ok(Out::Text(format!("Did {n} step{}. Objects changed: {}", if n == 1 { "" } else { "s" }, if done.is_empty() { "none left".into() } else { done.join(", ") })))
+        }
+        _ => Err(format!("This version of Real doesn't know {tool}. Update the app.")),
+    }
+}
+
+fn find(ed: &Editor, n: &Option<String>) -> R<u64> {
+    let n = n.as_deref().ok_or("name the object")?;
+    ed.scene.objects.iter().find(|o| o.name == n).or_else(|| ed.scene.objects.iter().find(|o| o.name.eq_ignore_ascii_case(n))).map(|o| o.id).ok_or_else(|| {
+        let l: Vec<_> = ed.scene.objects.iter().take(40).map(|o| o.name.as_str()).collect();
+        format!("there is no object called \"{n}\". The scene has: {}", if l.is_empty() { "nothing".into() } else { l.join(", ") })
+    })
+}
+fn sane(v: Vec3, what: &str) -> R<Vec3> { if v.is_finite() && v.abs().max_element() <= 1e5 { Ok(v) } else { Err(format!("{what} is out of range")) } }
+fn unit(v: f32, what: &str) -> R<f32> { if (0.0..=1.0).contains(&v) { Ok(v) } else { Err(format!("{what} must be from 0 to 1")) } }
+fn color(s: &str) -> R<[f32; 3]> {
+    let h = s.trim_start_matches('#');
+    let n = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6 && h.is_ascii()).ok_or("color must look like #C0392B")?;
+    Ok([16, 8, 0].map(|k| ((n >> k) & 255) as f32 / 255.0))
+}
+
+/// Everything about placing and painting that several steps share.
+fn dress(ed: &mut Editor, id: u64, s: &Step, rename: bool) -> R<()> {
+    let name = s.name.as_deref().map(str::trim).filter(|n| rename && !n.is_empty()).map(|n| n.chars().take(80).collect::<String>());
+    let name = name.map(|n| if ed.scene.get(id).unwrap().name == n { n } else { ed.scene.unique_name(&n) });
+    let o = ed.scene.get_mut(id).unwrap();
+    if let Some(n) = name { o.name = n; }
+    if let Some(r) = s.rotation { o.rot = sane(r, "rotation")? / (180.0 / std::f32::consts::PI); }
+    if let Some(z) = s.size {
+        let z = sane(z, "size")?;
+        if z.min_element() < 0.0 { return Err("size can't be negative".into()); }
+        let (a, b) = o.mesh.bounds();
+        for i in 0..3 { let k = b[i] - a[i]; if k > 1e-6 { o.scale[i] = z[i].max(1e-3) / k; } }
+    }
+    if let Some(p) = s.position {
+        // Positions mean the middle of the shape, wherever its origin happens to be.
+        let (a, b) = o.mesh.bounds();
+        o.pos = sane(p, "position")? - o.quat() * ((a + b) * 0.5 * o.scale);
+    }
+    if let Some(v) = s.visible { o.visible = v; }
+    if s.color.is_some() || s.metallic.is_some() || s.roughness.is_some() || s.glow.is_some() || s.opacity.is_some() {
+        let c = s.color.as_deref().map(color).transpose()?;
+        for m in &mut o.mats {
+            if let Some(c) = c { m.color[..3].copy_from_slice(&c); }
+            if let Some(v) = s.metallic { m.metallic = unit(v, "metallic")?; }
+            if let Some(v) = s.roughness { m.roughness = unit(v, "roughness")?; }
+            if let Some(v) = s.glow { m.emission = Some(v).filter(|v| (0.0..=100.0).contains(v)).ok_or("glow must be from 0 to 100")?; }
+            if let Some(v) = s.opacity { m.color[3] = unit(v, "opacity")?; }
+        }
+    }
+    if let Some(v) = s.smooth { Arc::make_mut(&mut o.mesh).faces.iter_mut().for_each(|f| f.smooth = v); }
+    Ok(())
+}
+fn put(ed: &mut Editor, base: &str, m: Mesh, prim: Option<Prim>, s: &Step) -> R<Option<u64>> {
+    let mut o = Object::new(&ed.scene.unique_name(base), m);
+    o.prim = prim;
+    let id = o.id;
+    ed.scene.objects.push(o);
+    dress(ed, id, s, true)?;
+    Ok(Some(id))
+}
+
+/// Settings from the outside, held to the same limits as the sliders.
+fn limit(m: &mut Mod) -> R<()> {
+    use Mod::*;
+    fn f(v: &mut f32, a: f32, b: f32) { *v = if v.is_finite() { v.clamp(a, b) } else { a }; }
+    match m {
+        Subsurf { levels } => *levels = (*levels).min(4),
+        Mirror { merge, .. } => f(merge, 0.0, 1.0),
+        Array { count, offset, .. } => { *count = (*count).clamp(1, 200); *offset = sane(*offset, "offset")?; }
+        RadialArray { count, axis, angle } => { *count = (*count).clamp(1, 200); *axis = (*axis).min(2); f(angle, -3600.0, 3600.0); }
+        Solidify { thickness, offset } => { f(thickness, -1e3, 1e3); f(offset, -1.0, 1.0); }
+        Mod::Bevel { width, segs, angle } => { f(width, 0.0, 1e3); *segs = (*segs).clamp(1, 12); f(angle, 0.0, 180.0); }
+        Decimate { ratio } => f(ratio, 0.01, 1.0),
+        Remesh { res } => *res = (*res).clamp(8, 120),
+        Smooth { factor, iters } => { f(factor, 0.0, 1.0); *iters = (*iters).min(50); }
+        SimpleDeform { axis, amount, .. } => { *axis = (*axis).min(2); f(amount, -3600.0, 3600.0); }
+        Displace { strength, scale, .. } => { f(strength, -1e3, 1e3); f(scale, 0.001, 1e3); }
+        Cast { factor } => f(factor, -2.0, 2.0),
+        Wireframe { thickness } => f(thickness, 0.0001, 1e3),
+        Skin { radius, sides, smooth } => { f(radius, 0.0001, 1e3); *sides = (*sides).clamp(3, 32); *smooth = (*smooth).min(3); }
+        Screw { angle, steps, height } => { f(angle, -36000.0, 36000.0); *steps = (*steps).clamp(1, 256); f(height, -1e4, 1e4); }
+        Weld { dist } => f(dist, 0.0, 1e3),
+        Boolean { .. } | Triangulate => {}
+    }
+    Ok(())
+}
+fn modifier(name: &str, set: Option<serde_json::Map<String, Value>>) -> R<Mod> {
+    let mut found = None;
+    for m in Mod::all() {
+        let v = serde_json::to_value(&m).unwrap();
+        let tag = v.as_str().map(String::from).or_else(|| v.as_object().and_then(|o| o.keys().next().cloned())).unwrap();
+        if tag == name && name != "Boolean" { found = Some(v); }
+    }
+    let mut v = found.ok_or_else(|| format!("there is no modifier called \"{name}\""))?;
+    for (k, x) in set.unwrap_or_default() {
+        let Some(o) = v.get_mut(name).and_then(Value::as_object_mut) else { return Err(format!("{name} has no settings")) };
+        if !o.contains_key(&k) { return Err(format!("{name} has no setting \"{k}\". It has: {}", o.keys().cloned().collect::<Vec<_>>().join(", "))); }
+        o.insert(k, x);
+    }
+    let mut m: Mod = serde_json::from_value(v).map_err(|e| format!("bad settings for {name}: {e}"))?;
+    limit(&mut m)?;
+    Ok(m)
+}
+
+fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
+    if ed.scene.objects.len() >= 5000 && matches!(s.op.as_str(), "add" | "text" | "mesh" | "duplicate") { return Err("the scene is full".into()); }
+    match s.op.as_str() {
+        "add" => {
+            let p = s.shape.ok_or("say which shape to add")?;
+            let mut o = p.defaults();
+            if let Some(n) = s.segments { o.seg = n.clamp(1, 128); }
+            if let Some(n) = s.rings { o.rings = n.clamp(1, 64); }
+            if let Some(n) = s.inner { o.inner = Some(n).filter(|n| (0.0..=0.98).contains(n)).ok_or("inner must be from 0 to 0.98")?; }
+            put(ed, p.name(), build(p, &o), Some(p), &s)
+        }
+        "text" => {
+            let t = s.text.as_deref().map(str::trim).filter(|t| !t.is_empty() && t.chars().count() <= 200).ok_or("text must have 1 to 200 characters")?;
+            let m = text(t, 1.0, 0.2);
+            if m.faces.is_empty() { return Err("the font has none of those characters".into()); }
+            put(ed, "Text", m, None, &s)
+        }
+        "mesh" => {
+            let n = s.vertices.len();
+            if n < 3 || n > 100_000 || s.faces.is_empty() || s.faces.len() > 200_000 { return Err("a mesh needs 3 to 100,000 vertices and 1 to 200,000 faces".into()); }
+            let mut m = Mesh::default();
+            for v in &s.vertices { m.pos.push(sane(*v, "a vertex")?); }
+            for (i, f) in s.faces.iter().enumerate() {
+                let mut u = f.clone(); u.sort_unstable(); u.dedup();
+                if f.len() < 3 || f.len() > 256 || u.len() != f.len() || *u.last().unwrap() as usize >= n { return Err(format!("face {i} must use at least 3 different vertices, numbered 0 to {}", n - 1)); }
+                m.face(f);
+            }
+            ops::uv_box(&mut m, None, 0.5);
+            put(ed, "Mesh", m, None, &s)
+        }
+        "edit" => { let id = find(ed, &s.object)?; dress(ed, id, &s, true)?; Ok(Some(id)) }
+        "duplicate" => {
+            let mut o = ed.scene.get(find(ed, &s.object)?).unwrap().clone();
+            o.id = new_id();
+            o.name = ed.scene.unique_name(&o.name);
+            let id = o.id;
+            ed.scene.objects.push(o);
+            dress(ed, id, &s, true)?;
+            Ok(Some(id))
+        }
+        "delete" => { let id = find(ed, &s.object)?; ed.scene.objects.retain(|o| o.id != id); ed.sel.retain(|i| *i != id); Ok(None) }
+        "modifier" => {
+            let id = find(ed, &s.object)?;
+            let m = modifier(s.modifier.as_deref().ok_or("say which modifier")?, s.settings)?;
+            let o = ed.scene.get_mut(id).unwrap();
+            if o.mods.len() >= 12 { return Err("that object already has 12 modifiers".into()); }
+            o.mods.push(Modifier { on: true, m });
+            // Stacked modifiers multiply, so check the total before anything tries to draw it.
+            let mut size = ed.scene.get(id).unwrap().mesh.tri_count() as f64;
+            for m in &ed.scene.get(id).unwrap().mods { size *= match &m.m { Mod::Subsurf { levels } => 4f64.powi(*levels as i32), Mod::Array { count, .. } | Mod::RadialArray { count, .. } => *count as f64, Mod::Mirror { axis, .. } => 2f64.powi(axis.iter().filter(|a| **a).count() as i32), Mod::Screw { steps, .. } => *steps as f64 * 2.0, Mod::Wireframe { .. } => 8.0, Mod::Skin { sides, .. } => *sides as f64 * 3.0, Mod::Bevel { segs, .. } => 3.0 + *segs as f64 * 2.0, Mod::Solidify { .. } => 2.5, _ => 1.0 }; }
+            if size > 3e6 { return Err("that would make too many triangles. Use lower settings".into()); }
+            Ok(Some(id))
+        }
+        "boolean" => {
+            let (a, b) = (find(ed, &s.object)?, find(ed, &s.with)?);
+            if a == b { return Err("a boolean needs two different objects".into()); }
+            if [a, b].iter().any(|i| ed.scene.get(*i).unwrap().mesh.tri_count() > 60_000) { return Err("those objects are too detailed for a boolean. Decimate them first".into()); }
+            let op = match s.how.as_deref() { Some("subtract") | None => BoolOp::Difference, Some("union") => BoolOp::Union, Some("intersect") => BoolOp::Intersect, Some(x) => return Err(format!("how can't be \"{x}\"")) };
+            ed.sel = vec![b, a];
+            let n = ed.toast.len();
+            ed.quick_bool(op);
+            if let Some(t) = ed.toast.get(n).filter(|t| t.1) { return Err(t.0.to_lowercase()); }
+            dress(ed, a, &s, true)?;
+            Ok(Some(a))
+        }
+        "faces" => {
+            let id = find(ed, &s.object)?;
+            let side = s.side.as_deref().unwrap_or("all");
+            let d = match side { "top" => Vec3::Z, "bottom" => -Vec3::Z, "right" => Vec3::X, "left" => -Vec3::X, "back" => Vec3::Y, "front" => -Vec3::Y, "all" => Vec3::ZERO, x => return Err(format!("there is no side called \"{x}\"")) };
+            let m = ed.scene.get(id).unwrap().mesh.clone();
+            let f: Vec<usize> = (0..m.faces.len()).filter(|i| side == "all" || m.face_normal(&m.faces[*i]).dot(d) > 0.7).collect();
+            if f.is_empty() { return Err(format!("no faces point to the {side}")); }
+            let amt = s.amount.unwrap_or(0.1);
+            if !amt.is_finite() || amt.abs() > 1e4 { return Err("amount is out of range".into()); }
+            ed.sel = vec![id];
+            ed.set_mode(Mode::Edit);
+            ed.esel = ops::Sel::from_faces(&m, f.iter().copied());
+            let n = ed.toast.len();
+            let ok = match s.action.as_deref() {
+                Some("extrude") => ed.run(Op::Extrude { dist: amt }),
+                Some("inset") => ed.run(Op::Inset { w: amt.max(0.0), depth: 0.0, each: false }),
+                Some("bevel") => ed.run(Op::Bevel { w: amt.max(0.0), segs: 3, profile: 0.5 }),
+                Some("subdivide") => { if f.len() > 50_000 { return Err("that object is already very detailed".into()); } ed.run(Op::Subdivide { n: 1, smooth: 0.0 }) }
+                Some("delete") => { ed.delete_elems(ops::SelMode::Face); true }
+                x => return Err(format!("action can't be \"{}\"", x.unwrap_or("empty"))),
+            };
+            let why = ed.toast.get(n).filter(|t| t.1).map(|t| t.0.to_lowercase());
+            ed.set_mode(Mode::Object);
+            if !ok || why.is_some() { return Err(why.unwrap_or("that didn't work on those faces".into())); }
+            ed.scene.get_mut(id).unwrap().prim = None;
+            Ok(Some(id))
+        }
+        x => Err(format!("there is no step called \"{x}\"")),
+    }
+}
+
+fn describe(ed: &Editor) -> String {
+    let r = |v: Vec3| v.to_array().map(|x| (x as f64 * 1000.0).round() / 1000.0);
+    let l: Vec<Value> = ed.scene.objects.iter().take(400).map(|o| {
+        let (a, b) = o.mesh.bounds();
+        let c = o.mats.first().map(|m| m.color).unwrap_or([1.0; 4]);
+        json!({
+            "name": o.name, "position": r(o.pos + o.quat() * ((a + b) * 0.5 * o.scale)), "rotation": r(o.rot * (180.0 / std::f32::consts::PI)), "size": r((b - a) * o.scale.abs()),
+            "color": format!("#{:02X}{:02X}{:02X}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8),
+            "shape": o.prim.map(|p| format!("{p:?}")), "modifiers": o.mods.iter().map(|m| &m.m).collect::<Vec<_>>(), "faces": o.mesh.faces.len(), "visible": o.visible, "selected": ed.sel.contains(&o.id),
+        })
+    }).collect();
+    json!({ "object_count": ed.scene.objects.len(), "objects": l }).to_string()
+}
+
+pub fn jpeg(i: &eframe::egui::ColorImage) -> R<String> {
+    let rgb: Vec<u8> = i.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
+    let im = image::RgbImage::from_raw(i.size[0] as u32, i.size[1] as u32, rgb).filter(|i| i.width() > 0 && i.height() > 0).ok_or("The view has no size")?;
+    let im = image::DynamicImage::ImageRgb8(im);
+    let im = if im.width().max(im.height()) > 1100 { im.resize(1100, 1100, image::imageops::FilterType::Triangle) } else { im };
+    let mut b = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 82).encode_image(&im).map_err(|e| e.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(b))
+}
+
+#[cfg(test)]
+mod t {
+    use super::*;
+    fn go(ed: &mut Editor, v: Value) -> R<String> { match run(ed, "build", &json!({ "steps": v }))? { Out::Text(s) => Ok(s), _ => panic!() } }
+    #[test]
+    fn builds_as_one_undo() {
+        let mut e = Editor::new(Scene::default());
+        go(&mut e, json!([
+            { "op": "add", "shape": "Cube", "name": "Body", "position": [1, 2, 3], "size": [4, 2, 6], "rotation": [0, 0, 90], "color": "#FF8000" },
+            { "op": "add", "shape": "Cylinder", "name": "Hole", "position": [1, 2, 3], "size": [1, 1, 9] },
+            { "op": "boolean", "object": "Body", "with": "Hole", "how": "subtract" },
+            { "op": "faces", "object": "Body", "side": "top", "action": "extrude", "amount": 0.5 },
+            { "op": "modifier", "object": "Body", "modifier": "Mirror", "settings": { "axis": [false, true, false] } },
+            { "op": "text", "text": "Hi", "position": [0, 0, 5] },
+            { "op": "mesh", "name": "Tri", "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 2]] },
+            { "op": "duplicate", "object": "Tri", "position": [9, 9, 9] },
+        ])).unwrap();
+        assert_eq!(e.scene.objects.len(), 4);
+        let b = &e.scene.objects[0];
+        assert_eq!(b.mods.len(), 1);
+        assert!(b.mats.iter().all(|m| m.color[0] == 1.0 || b.mats.len() > 1));
+        for o in &e.scene.objects { e.scene.eval(o).check(); }
+        assert!(describe(&e).contains("\"position\":[9.0,9.0,9.0]"), "{}", describe(&e));
+        e.undo();
+        assert!(e.scene.objects.is_empty());
+    }
+    #[test]
+    fn bad_steps_change_nothing() {
+        let mut e = Editor::new(Scene::default());
+        go(&mut e, json!([{ "op": "add", "shape": "Cube" }])).unwrap();
+        let good = json!({ "op": "add", "shape": "Cube", "name": "X" });
+        for bad in [json!({ "op": "add" }), json!({ "op": "add", "shape": "Blob" }), json!({ "op": "zap" }), json!({ "op": "edit", "object": "Nope" }), json!({ "op": "edit", "object": "Cube", "size": [1e39, 1, 1] }), json!({ "op": "edit", "object": "Cube", "color": "red" }), json!({ "op": "edit", "object": "Cube", "colour": "#fff" }), json!({ "op": "mesh", "vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 7]] }), json!({ "op": "modifier", "object": "Cube", "modifier": "Array", "settings": { "cuont": 3 } }), json!({ "op": "boolean", "object": "Cube", "with": "Cube" }), json!({ "op": "faces", "object": "Cube", "side": "top", "action": "melt" })] {
+            let r = go(&mut e, json!([good, bad]));
+            assert!(r.is_err_and(|m| m.contains("Step 2") && m.contains("Nothing was changed")), "{bad}");
+            assert_eq!(e.scene.objects.len(), 1, "{bad}");
+        }
+        // Huge requests are held back, not attempted.
+        assert!(go(&mut e, json!([{ "op": "modifier", "object": "Cube", "modifier": "Subsurf", "settings": { "levels": 99 } }, { "op": "modifier", "object": "Cube", "modifier": "Subsurf", "settings": { "levels": 99 } }, { "op": "modifier", "object": "Cube", "modifier": "Array", "settings": { "count": 9999 } }])).is_err());
+        e.undo();
+        assert!(e.scene.objects.is_empty());
+    }
+}

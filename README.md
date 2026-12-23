@@ -48,6 +48,10 @@ RBXM files can't hold custom meshes. Plain blocks, wedges, balls and cylinders e
 
 Downloading needs your own free API token from your Sketchfab account settings. It is stored only on your computer. Check each model's license before you publish it.
 
+## Build with Claude
+
+Real comes with an MCP server that lets Claude see and build in your open project. See [mcp](mcp/README.md).
+
 ## Convert without opening a window
 
 ```
