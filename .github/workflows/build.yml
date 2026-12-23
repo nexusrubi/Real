@@ -140,7 +140,7 @@ jobs:
           mv out/real.exe out/Real.exe; ls -la out
           gh release create "v$v" out/Real.apk out/Real.exe --target "$GITHUB_SHA" --title "Real $v" --notes "Downloads for Android, iPhone and iPad, and Windows. See https://real-mcp.dev for how to install each one."
   release-ios:
-    needs: [release, ios, ios-try]
+    needs: [release, ios]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", TAG: "${{ needs.release.outputs.tag }}" }
