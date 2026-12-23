@@ -1,33 +1,65 @@
 //! Short interface sounds, made in code and played from their own thread so a slow audio device never stalls the UI.
-use std::{f32::consts::TAU, sync::mpsc::*};
+use std::{f32::consts::TAU, sync::{mpsc::*, Arc}, time::Duration};
 
 /// Quietest first: when several happen in one frame only the last of these is heard.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub enum Fx { Tick, Click, Toggle, Open, Done, Error, Boot }
 pub const RATE: u32 = 44_100;
+const MUSIC_VOL: f32 = 0.55;
 
-pub struct Sound { tx: Sender<Fx>, last: (f64, Fx) }
+enum Msg { Fx(Fx), Music(bool), Song(Arc<Vec<f32>>) }
+pub struct Sound { tx: Sender<Msg>, last: (f64, Fx), music: bool }
+/// The song going round and round.
+struct Loop { s: Arc<Vec<f32>>, i: usize }
+impl Iterator for Loop { type Item = f32; fn next(&mut self) -> Option<f32> { let v = self.s[self.i]; self.i = (self.i + 1) % self.s.len(); Some(v) } }
+impl rodio::Source for Loop {
+    fn current_frame_len(&self) -> Option<usize> { None }
+    fn channels(&self) -> u16 { 2 }
+    fn sample_rate(&self) -> u32 { RATE }
+    fn total_duration(&self) -> Option<Duration> { None }
+}
 impl Sound {
     pub fn new() -> Self {
-        let (tx, rx) = channel::<Fx>();
+        let (tx, rx) = channel::<Msg>();
+        let back = tx.clone();
         std::thread::spawn(move || {
             use Fx::*;
             // No audio device: end quietly, and later sends are ignored.
             let Ok((_out, h)) = rodio::OutputStream::try_default() else { return };
             let bank: Vec<(Fx, Vec<f32>)> = [Tick, Click, Toggle, Open, Done, Error, Boot].map(|f| (f, synth(f))).into();
-            for f in rx {
-                let s = bank.iter().find(|b| b.0 == f).unwrap().1.clone();
-                let _ = h.play_raw(rodio::buffer::SamplesBuffer::new(1, RATE, s));
+            let (mut sink, mut vol, mut want, mut asked): (Option<rodio::Sink>, f32, f32, bool) = (None, 0.0, 0.0, false);
+            loop {
+                // Wake up often only while the music is fading.
+                let m = if vol == want || sink.is_none() { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { rx.recv_timeout(Duration::from_millis(30)) };
+                match m {
+                    Ok(Msg::Fx(f)) => { let _ = h.play_raw(rodio::buffer::SamplesBuffer::new(1, RATE, bank.iter().find(|b| b.0 == f).unwrap().1.clone())); }
+                    Ok(Msg::Music(on)) => {
+                        want = if on { MUSIC_VOL } else { 0.0 };
+                        if on && !asked { asked = true; let b = back.clone(); std::thread::spawn(move || { let _ = b.send(Msg::Song(Arc::new(song()))); }); }
+                        if let Some(s) = sink.as_ref().filter(|_| on) { s.play(); }
+                    }
+                    Ok(Msg::Song(s)) => if let Ok(k) = rodio::Sink::try_new(&h) { k.set_volume(0.0); k.append(Loop { s, i: 0 }); sink = Some(k); },
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(_) => return,
+                }
+                if let Some(s) = &sink {
+                    let step = MUSIC_VOL * 0.025;
+                    vol = if vol < want { (vol + step).min(want) } else { (vol - step * 1.6).max(want) };
+                    s.set_volume(vol);
+                    if vol == 0.0 && want == 0.0 { s.pause(); }
+                }
             }
         });
-        Sound { tx, last: (-1.0, Fx::Tick) }
+        Sound { tx, last: (-1.0, Fx::Tick), music: false }
     }
+    /// Fades the menu music in or out.
+    pub fn music(&mut self, on: bool) { if on != self.music { self.music = on; let _ = self.tx.send(Msg::Music(on)); } }
     pub fn play(&mut self, f: Fx, now: f64) {
         // Dragging a slider reports a change every frame; keep that to a light patter.
         let gap = if f == Fx::Tick { 0.045 } else { 0.02 };
         if now - self.last.0 < gap && f <= self.last.1 { return; }
         self.last = (now, f);
-        let _ = self.tx.send(f);
+        let _ = self.tx.send(Msg::Fx(f));
     }
 }
 
@@ -52,10 +84,87 @@ pub fn synth(f: Fx) -> Vec<f32> {
         Fx::Error => for at in [0.0, 0.1] { for (k, v) in [(1.0, 0.18), (3.0, 0.06), (5.0, 0.03)] { hit(&mut o, at, 175.0 * k, 0.045, v); } },
         Fx::Boot => { let n = o.len() as f32; for (k, hz) in [110.0f32, 220.0, 329.6, 440.0, 659.3].into_iter().enumerate() { for (i, x) in o.iter_mut().enumerate() { let t = i as f32 / n; let w = ((t - k as f32 * 0.07) / 0.35).clamp(0.0, 1.0); *x += (i as f32 / RATE as f32 * hz * TAU).sin() * w * w * (1.0 - t).powi(2) * 0.09; } } }
     }
+    if matches!(f, Fx::Tick | Fx::Click | Fx::Toggle) { o.iter_mut().for_each(|x| *x *= 1.45); }
     // End at silence, so nothing pops.
     let n = o.len();
     for i in 0..n.min(200) { o[n - 1 - i] *= i as f32 / 200.0; }
     o
+}
+const BPM: f32 = 92.0;
+const BARS: usize = 16;
+/// The menu theme: slow warm chords, a deep bass, a bell line with echo, and a soft beat that joins halfway.
+/// Every note is written round the end of the loop, so it repeats without a seam. Stereo, interleaved.
+pub fn song() -> Vec<f32> {
+    let rate = RATE as f32;
+    let beat = (60.0 / BPM * rate) as usize;
+    let n = beat * 4 * BARS;
+    let hz = |m: f32| 440.0 * 2f32.powf((m - 69.0) / 12.0);
+    let (mut l, mut r) = (vec![0.0f32; n], vec![0.0f32; n]);
+    // Am9, Fmaj9, C, G over two bars each.
+    let chords: [(f32, [f32; 4]); 4] = [(33.0, [57.0, 60.0, 64.0, 71.0]), (29.0, [57.0, 60.0, 64.0, 67.0]), (36.0, [55.0, 60.0, 64.0, 71.0]), (31.0, [55.0, 59.0, 62.0, 69.0])];
+    for bar in (0..BARS).step_by(2) {
+        let (root, notes) = chords[bar / 2 % 4];
+        let (at, len) = (bar * 4 * beat, beat * 8);
+        let tail = beat * 2;
+        // Pad: three slightly detuned voices a note, opening and closing over the chord.
+        for (k, m) in notes.iter().enumerate() { for d in 0..3 {
+            let w = hz(*m) * (1.0 + (d as f32 - 1.0) * 0.0035) / rate * TAU;
+            let pan = 0.5 + (d as f32 - 1.0) * 0.32 + (k as f32 - 1.5) * 0.06;
+            let mut p = (k * 3 + d) as f32 * 1.7;
+            for i in 0..len + tail {
+                p += w;
+                let t = i as f32 / len as f32;
+                let env = (t / 0.22).min(1.0) * (1.0 - ((i as f32 - len as f32) / tail as f32).max(0.0));
+                let open = 0.35 + 0.65 * (t.min(1.0) * std::f32::consts::PI).sin();
+                let v = (p.sin() + (p * 2.0).sin() * 0.32 * open + (p * 3.0).sin() * 0.16 * open * open) * env * env * 0.021;
+                let j = (at + i) % n;
+                l[j] += v * (1.0 - pan); r[j] += v * pan;
+            }
+        } }
+        // Bass: a held root with a push on the off-beat.
+        for (s, b, v) in [(0.0, 3.0, 1.0), (3.5, 2.0, 0.75), (6.0, 1.75, 0.85)] {
+            let w = hz(root) / rate * TAU;
+            for i in 0..(b * beat as f32) as usize {
+                let t = i as f32 / (b * beat as f32);
+                let e = (i as f32 / 900.0).min(1.0) * (1.0 - t).powf(0.7);
+                let p = i as f32 * w;
+                let x = (p.sin() + (p * 2.0).sin() * 0.35 + (p * 3.0).sin() * 0.10) * e * v * 0.15;
+                let j = (at + (s * beat as f32) as usize + i) % n;
+                l[j] += x; r[j] += x;
+            }
+        }
+        // Bells: eighth notes that climb and fall through the chord, with gaps to breathe.
+        const LINE: [i32; 16] = [0, 2, 3, 5, 3, 2, -1, 4, 0, 2, 5, 6, -1, 5, 3, -1];
+        for (q, step) in LINE.iter().enumerate() {
+            if *step < 0 || (bar < 4 && q % 2 == 1) { continue; }
+            let m = notes[*step as usize % 4] + 12.0 * (1 + *step as usize / 4) as f32;
+            let w = hz(m) / rate * TAU;
+            let soft = if q % 4 == 0 { 1.0 } else { 0.7 };
+            // The echo crosses from side to side.
+            for (e, g) in [(0usize, 1.0f32), (3, 0.42), (6, 0.2), (9, 0.09)] {
+                let pan = if (q + e / 3) % 2 == 0 { 0.3 } else { 0.7 };
+                let st = at + q * beat / 2 + e * beat / 4;
+                for i in 0..beat * 2 {
+                    let t = i as f32 / rate;
+                    let p = i as f32 * w;
+                    let x = (p.sin() * (-t * 4.5).exp() + (p * 2.0).sin() * 0.4 * (-t * 9.0).exp() + (p * 4.0).sin() * 0.12 * (-t * 18.0).exp()) * (i as f32 / 60.0).min(1.0) * (1.0 - i as f32 / (beat * 2) as f32) * soft * g * 0.075;
+                    let j = (st + i) % n;
+                    l[j] += x * (1.0 - pan); r[j] += x * pan;
+                }
+            }
+        }
+    }
+    // Beat for the second half: a round kick, a brushed clap, quiet hats.
+    let mut seed = 0x1234_5678u32;
+    let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed as f32 / u32::MAX as f32 * 2.0 - 1.0 };
+    for b in BARS * 2..BARS * 4 {
+        let at = b * beat;
+        if b % 2 == 0 { let mut p = 0.0f32; for i in 0..beat / 2 { let t = i as f32 / rate; p += (46.0 + 74.0 * (-t * 32.0).exp()) / rate * TAU; let x = p.sin() * (-t * 9.0).exp() * 0.26; l[(at + i) % n] += x; r[(at + i) % n] += x; } }
+        else { let mut low = 0.0; for i in 0..beat / 3 { let t = i as f32 / rate; let q = rnd(); low += (q - low) * 0.45; let x = (q - low) * (-t * 24.0).exp() * 0.07; l[(at + i) % n] += x; r[(at + i) % n] += x * 0.85; } }
+        for h in 0..4 { let mut low = 0.0; for i in 0..beat / 8 { let t = i as f32 / rate; let q = rnd(); low += (q - low) * 0.8; let x = (q - low) * (-t * 95.0).exp() * if h == 2 { 0.09 } else { 0.045 }; let j = (at + h * beat / 4 + i) % n; l[j] += x * 0.7; r[j] += x; } }
+    }
+    // Gentle limiting keeps the peaks round.
+    l.into_iter().zip(r).flat_map(|(a, b)| [(a * 1.7).tanh() * 0.62, (b * 1.7).tanh() * 0.62]).collect()
 }
 #[cfg(test)]
 mod t {
@@ -68,5 +177,16 @@ mod t {
             assert!(peak > 0.03 && peak < 0.7, "{f:?} peaks at {peak}");
             assert!(s.last().unwrap().abs() < 1e-3);
         }
+    }
+    #[test]
+    fn the_song_loops_cleanly() {
+        let s = song();
+        assert_eq!(s.len() % 2, 0);
+        let (peak, rms) = (s.iter().fold(0.0f32, |a, x| a.max(x.abs())), (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt());
+        assert!(peak < 0.63 && rms > 0.03, "peak {peak} rms {rms}");
+        // The step from the last sample to the first is no bigger than an ordinary one.
+        let big = s.chunks(2).zip(s.chunks(2).skip(1)).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0f32, f32::max);
+        assert!((s[s.len() - 2] - s[0]).abs() <= big);
+        if let Ok(p) = std::env::var("SONG_RAW") { std::fs::write(p, s.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()).unwrap(); }
     }
 }

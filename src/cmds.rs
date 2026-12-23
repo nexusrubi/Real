@@ -6,7 +6,7 @@ use glam::Vec2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum C {
-    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Link, Keys,
+    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Music, Link, Keys,
     Add(Prim), Text, Dup, Delete, DelV, DelE, DelF, Dissolve, DissolveFlat, Join, SepLoose, Separate, Hide, Unhide, Apply, ApplyMods, OriginCenter, OriginCursor, CursorSel, CursorZero,
     Smooth, Flat, Sub, Union, Inter, AddMod(u8), Tab, Sculpt, ObjMode, SV, SE, SF, All, None, Invert, Grow, Shrink, Linked, Bounds, NonManifold, BoxSel,
     Move, Rotate, Scale, Extrude, ExtrudeEach, Inset, Bevel, BevelV, Loop, Knife, Subdivide, Bridge, Fill, GridFill, FillHoles, Connect, MergeC, MergeF, MergeL, MergeAll, MergeD, Split, Tri, Quads, Poke, FlipN, RecalcN, Fatten, SmoothV, ToSphere, Random, Spin, Slice,
@@ -84,7 +84,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::DelF, "Delete faces only", ph::TRASH, "Mesh", EDT, None);
         add(C::Dissolve, "Dissolve", ph::DROP, "Mesh", EDT, Some((c, K::X)));
         add(C::DissolveFlat, "Dissolve flat areas", ph::DROP, "Mesh", EDT, None);
-        add(C::Fill, "Make edge / face", ph::SQUARE, "Vertex & Edge", EDT, Some((n, K::F)));
+        add(C::Fill, "Make edge / face", ph::BOUNDING_BOX, "Vertex & Edge", EDT, Some((n, K::F)));
         add(C::Connect, "Connect vertices", ph::LINE_SEGMENT, "Vertex & Edge", EDT, Some((n, K::J)));
         add(C::Bridge, "Bridge loops", ph::BRIDGE, "Vertex & Edge", EDT, None);
         add(C::GridFill, "Grid fill", ph::GRID_FOUR, "Vertex & Edge", EDT, None);
@@ -99,7 +99,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::ToSphere, "To sphere", ph::SPHERE, "Vertex & Edge", EDT, None);
         add(C::Random, "Randomize", ph::SPARKLE, "Vertex & Edge", EDT, None);
         add(C::Tri, "Triangulate", ph::TRIANGLE, "Face & UV", EDT, Some((c, K::T)));
-        add(C::Quads, "Tris to quads", ph::SQUARE, "Face & UV", EDT, Some((a, K::J)));
+        add(C::Quads, "Tris to quads", ph::SQUARES_FOUR, "Face & UV", EDT, Some((a, K::J)));
         add(C::Poke, "Poke faces", ph::DOT, "Face & UV", EDT, None);
         add(C::FlipN, "Flip normals", ph::SWAP, "Face & UV", EDT, None);
         add(C::RecalcN, "Recalculate normals", ph::ARROWS_CLOCKWISE, "Face & UV", EDT, Some((s, K::N)));
@@ -122,7 +122,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::ObjMode, "Object mode", ph::CUBE, "View", EDT | SCU, None);
         add(C::SV, "Vertex select", ph::DOT, "View", EDT, Some((n, K::Num1)));
         add(C::SE, "Edge select", ph::LINE_SEGMENT, "View", EDT, Some((n, K::Num2)));
-        add(C::SF, "Face select", ph::SQUARE, "View", EDT, Some((n, K::Num3)));
+        add(C::SF, "Face select", ph::CUBE_FOCUS, "View", EDT, Some((n, K::Num3)));
         add(C::Front, "Front view", ph::SQUARE_HALF_BOTTOM, "View", ANY, Some((n, K::Num1)));
         add(C::Right, "Right view", ph::ALIGN_RIGHT, "View", ANY, Some((n, K::Num3)));
         add(C::Top, "Top view", ph::ALIGN_TOP, "View", ANY, Some((n, K::Num7)));
@@ -142,6 +142,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::UvWin, "UV layout", ph::IMAGE, "View", ANY, None);
         add(C::Fps, "FPS counter", ph::GAUGE, "View", ANY, None);
         add(C::Sound, "Interface sounds", ph::SPEAKER_HIGH, "View", ANY, None);
+        add(C::Music, "Menu music", ph::MUSIC_NOTES, "View", ANY, None);
         add(C::Link, "Connect Claude", ph::PLUGS_CONNECTED, "View", ANY, None);
         add(C::Panel, "Side panel", ph::SIDEBAR_SIMPLE, "View", ANY, Some((n, K::N)));
         add(C::Prop, "Proportional editing", ph::WAVES, "View", EDT, Some((n, K::O)));

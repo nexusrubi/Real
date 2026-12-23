@@ -250,8 +250,9 @@ pub fn build(p: Prim, o: &PrimOpts) -> Mesh {
 }
 
 /// Extruded text from the bundled bold font.
-pub fn text(s: &str, size: f32, depth: f32) -> Mesh {
-    let face = ttf_parser::Face::parse(include_bytes!("../assets/fonts/Oxanium-Bold.ttf"), 0).unwrap();
+pub fn text(s: &str, size: f32, depth: f32) -> Mesh { letters(include_bytes!("../assets/fonts/Oxanium-Bold.ttf"), s, size, depth) }
+pub fn letters(font: &[u8], s: &str, size: f32, depth: f32) -> Mesh {
+    let face = ttf_parser::Face::parse(font, 0).unwrap();
     struct B { c: Vec<Vec<Vec2>>, x: f32, k: f32 }
     impl B { fn p(&self, x: f32, y: f32) -> Vec2 { Vec2::new(self.x + x * self.k, y * self.k) } fn last(&self) -> Vec2 { *self.c.last().unwrap().last().unwrap() } }
     impl ttf_parser::OutlineBuilder for B {
@@ -277,13 +278,13 @@ pub fn text(s: &str, size: f32, depth: f32) -> Mesh {
         let mut b = B { c: vec![], x: pen, k };
         face.outline_glyph(g, &mut b);
         pen += face.glyph_hor_advance(g).unwrap_or(500) as f32 * k;
-        // TrueType outers are clockwise; sort contours into outers with their holes.
         let mut cs = b.c;
         cs.retain(|c| c.len() > 2);
-        cs.iter_mut().for_each(|c| c.reverse());
-        let outers: Vec<usize> = (0..cs.len()).filter(|i| area(&cs[*i]) > 0.0).collect();
-        for &o in &outers {
-            let holes: Vec<usize> = (0..cs.len()).filter(|h| area(&cs[*h]) < 0.0 && inside(&cs[o], cs[*h][0])).collect();
+        // Fonts disagree on winding, so go by nesting: a contour inside an odd number of others is a hole.
+        let deep: Vec<usize> = (0..cs.len()).map(|i| (0..cs.len()).filter(|j| *j != i && inside(&cs[*j], cs[i][0])).count()).collect();
+        for (c, d) in cs.iter_mut().zip(&deep) { if (area(c) > 0.0) != (d % 2 == 0) { c.reverse(); } }
+        for o in (0..cs.len()).filter(|i| deep[*i] % 2 == 0) {
+            let holes: Vec<usize> = (0..cs.len()).filter(|h| deep[*h] == deep[o] + 1 && inside(&cs[o], cs[*h][0])).collect();
             let mut pts: Vec<Vec2> = cs[o].clone();
             let mut starts = vec![];
             for h in &holes { starts.push(pts.len()); pts.extend(&cs[*h]); }

@@ -145,12 +145,12 @@ impl Panels {
 
     fn mods(&mut self, ui: &mut Ui, ed: &mut Editor, o: &mut Object) -> Option<&'static str> {
         let mut ch = None;
-        ui.menu_button(RichText::new(format!("{}  Add modifier", ph::PLUS)), |ui| { ui.set_min_width(190.0); for m in Mod::all() { if ui.button(m.name()).clicked() { let mut m = m; if let Mod::Bevel { width, .. } = &mut m { let (a, b) = o.mesh.bounds(); *width = (b - a).max_element() * 0.04; } o.mods.push(Modifier { on: true, m }); ch = Some("Add Modifier"); ui.close_menu(); } } });
+        ui.menu_button(RichText::new(format!("{}  Add modifier", ph::PLUS)), |ui| { ui.set_min_width(190.0); ui.spacing_mut().item_spacing.y = 0.0; for m in Mod::all() { if pick(ui, mod_icon(&m), m.name()).clicked() { let mut m = m; if let Mod::Bevel { width, .. } = &mut m { let (a, b) = o.mesh.bounds(); *width = (b - a).max_element() * 0.04; } o.mods.push(Modifier { on: true, m }); ch = Some("Add Modifier"); ui.close_menu(); } } });
         if o.mods.is_empty() { ui.add_space(6.0); ui.add(Label::new(RichText::new("Modifiers change the shape without touching the original mesh. You can edit or remove them any time.").color(DIM)).wrap()); }
         let n = o.mods.len();
         let (mut del, mut mv, mut app) = (None, None, None);
         for i in 0..n {
-            ui.push_id(i, |ui| egui::Frame::new().fill(Color32::from_rgb(6, 6, 7)).stroke(Stroke::new(1.0, LINE)).corner_radius(0).inner_margin(9).show(ui, |ui| {
+            ui.push_id(i, |ui| egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).corner_radius(0).inner_margin(9).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let md = &mut o.mods[i];
                 ui.horizontal(|ui| {
@@ -306,4 +306,15 @@ impl Panels {
         if op != old { ed.adjust(op); }
         if close { ed.last = None; }
     }
+}
+
+/// A menu row with an icon.
+fn pick(ui: &mut Ui, g: &str, name: &str) -> Response {
+    let (r, s) = ui.allocate_exact_size(vec2(ui.available_width().max(190.0), 28.0), Sense::click());
+    let h = ui.ctx().animate_bool_with_time(s.id, s.hovered(), 0.09);
+    hilite(ui.painter(), r, h);
+    glyph(ui.painter(), r.left_center() + vec2(17.0 + h * 3.0, 0.0), g, 19.0 + h * 3.0, Color32::WHITE);
+    ui.painter().text(r.left_center() + vec2(35.0 + h * 3.0, 0.0), Align2::LEFT_CENTER, name, font(13.5), mix(TEXT, Color32::WHITE, h));
+    s.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name));
+    s
 }

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod agent; mod camera; mod cmds; mod csg; mod editor; mod io; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sculpt; mod sound; mod theme; mod viewport;
+mod agent; mod camera; mod cmds; mod csg; mod editor; mod icons; mod io; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sculpt; mod sound; mod theme; mod viewport;
 
 use cmds::C;
 use eframe::egui::{self, *};
@@ -16,7 +16,7 @@ use sound::{Fx, Sound};
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Settings { recent: Vec<String>, hide_fps: bool, mute: bool, link_host: String, link_key: String, link_on: bool }
+struct Settings { recent: Vec<String>, hide_fps: bool, mute: bool, no_music: bool, link_host: String, link_key: String, link_on: bool }
 impl Settings {
     fn file() -> Option<PathBuf> { dirs::config_dir().map(|d| d.join("real").join("settings.json")) }
     fn load() -> Self { Self::file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
@@ -157,6 +157,7 @@ impl App {
             C::AddMenu => self.add_at = Some(ctx.pointer_hover_pos().unwrap_or(ctx.screen_rect().center())),
             C::Fps => { self.set.hide_fps ^= true; self.set.save(); }
             C::Sound => { self.set.mute ^= true; self.set.save(); let s = if self.set.mute { "Sounds off" } else { "Sounds on" }; self.ed.say(s); }
+            C::Music => { self.set.no_music ^= true; self.set.save(); let s = if self.set.no_music { "Menu music off" } else { "Menu music on" }; self.ed.say(s); }
             C::Link => self.link_open = !self.link_open,
             C::Keys => self.keys = !self.keys,
             C::UvWin => self.uv = !self.uv,
@@ -179,7 +180,7 @@ impl App {
             let o = vec2((1.0 - k) * -12.0 + h * 3.0, 0.0);
             let live = self.live(x.c);
             let c = fade(if en { mix(TEXT, Color32::WHITE, h) } else { fade(DIM, 0.45) }, k);
-            glyph(ui.painter(), r.left_center() + vec2(17.0, 0.0) + o, x.icon, 17.0, fade(mix(tint(x.icon), Color32::WHITE, h * 0.3), if en { k } else { 0.35 * k }));
+            glyph(ui.painter(), r.left_center() + vec2(17.0, 0.0) + o, x.icon, 19.0 + h * 3.0, fade(Color32::WHITE, if en { k } else { 0.35 * k }));
             if live { ui.painter().circle_filled(r.left_center() + vec2(5.0, 0.0), 2.0, fade(HOT, k)); }
             ui.painter().text(r.left_center() + vec2(35.0, 0.0) + o, Align2::LEFT_CENTER, &x.name, font(13.5), c);
             if let Some(q) = x.key { ui.painter().text(r.right_center() - vec2(9.0, 0.0), Align2::RIGHT_CENTER, ui.ctx().format_shortcut(&q), mono(10.5), fade(DIM, 0.8 * k)); }
@@ -292,15 +293,22 @@ impl App {
         ScrollArea::vertical().id_salt(m).auto_shrink([false, false]).show(ui, |ui| ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             let size = vec2(((w - 6.0) / n - 4.0).floor(), 74.0);
-            for x in cmds::table().iter().filter(|x| x.menu == m && x.c != C::Keys && x.c != C::Panel && x.c != C::AddMenu) {
+            let age = since(ui.ctx(), Id::new(("grid", m)));
+            for (n, x) in cmds::table().iter().filter(|x| x.menu == m && x.c != C::Keys && x.c != C::Panel && x.c != C::AddMenu).enumerate() {
                 let en = x.modes & cmds::bit(self.ed.mode) != 0;
                 let (r, s) = ui.allocate_exact_size(size, if en { Sense::click() } else { Sense::hover() });
                 if !ui.is_rect_visible(r) { continue; }
                 let d = ui.ctx().animate_bool_with_time(s.id, s.is_pointer_button_down_on(), 0.08);
                 let live = self.live(x.c);
-                ui.painter().rect(r.shrink(0.5), 10.0, if live { PLATE } else { fade(PLATE, d) }, Stroke::new(1.0, LINE), StrokeKind::Inside);
+                // Tiles pop in one after another as the sheet opens.
+                let k = ease((age - n.min(24) as f32 * 0.012) / 0.22);
+                let r = r.translate(vec2(0.0, (1.0 - k) * 16.0));
+                ui.painter().rect(r.shrink(0.5), 10.0, BG, Stroke::new(1.0, fade(mix(LINE, tint(x.icon), d), k)), StrokeKind::Inside);
+                if live { plate(ui.painter(), r.shrink(0.5), 10.0, tint(x.icon), k); }
+                let hit = hop(ripple(ui, &s, r.shrink(0.5), 10.0, tint(x.icon)));
                 let a = if en { 1.0 } else { 0.35 };
-                glyph(ui.painter(), r.center() - vec2(0.0, 13.0), x.icon, 25.0, fade(tint(x.icon), a));
+                let a = a * k;
+                glyph_tilt(ui.painter(), r.center() - vec2(0.0, 13.0), x.icon, 33.0 * (0.8 + 0.2 * k - d * 0.12 + hit), fade(Color32::WHITE, a), hit);
                 let mut j = text::LayoutJob::simple(x.name.trim_end_matches('…').into(), font(11.0), fade(if live { Color32::WHITE } else { TEXT }, a), size.x - 8.0);
                 j.halign = Align::Center;
                 j.wrap.max_rows = 2;
@@ -312,7 +320,7 @@ impl App {
         }));
     }
     /// Is this toggle on?
-    fn live(&self, c: C) -> bool { match c { C::Fps => !self.set.hide_fps, C::Sound => !self.set.mute, C::Panel => self.side, C::Grid => self.ed.grid, C::Wire => self.ed.wire, C::Xray => self.ed.xray, C::Ortho => self.ed.cam.ortho, C::Snap => self.ed.snap, C::Prop => self.ed.prop_edit, C::ShadeW => self.ed.shading == render::Shading::Wire, C::ShadeS => self.ed.shading == render::Shading::Solid, C::ShadeM => self.ed.shading == render::Shading::Material, _ => false } }
+    fn live(&self, c: C) -> bool { match c { C::Fps => !self.set.hide_fps, C::Sound => !self.set.mute, C::Music => !self.set.no_music, C::Panel => self.side, C::Grid => self.ed.grid, C::Wire => self.ed.wire, C::Xray => self.ed.xray, C::Ortho => self.ed.cam.ortho, C::Snap => self.ed.snap, C::Prop => self.ed.prop_edit, C::ShadeW => self.ed.shading == render::Shading::Wire, C::ShadeS => self.ed.shading == render::Shading::Solid, C::ShadeM => self.ed.shading == render::Shading::Material, _ => false } }
 
     /// Phone chrome: modes on top; tools, five big buttons and a pull-up sheet within thumb reach.
     fn phone_bars(&mut self, ctx: &Context, now: f64, act: &mut Option<C>) {
@@ -338,8 +346,9 @@ impl App {
                 let on = self.sheet == Some(s);
                 let k = ui.ctx().animate_bool_with_time(p.id, on, 0.16);
                 let d = ui.ctx().animate_bool_with_time(p.id.with("d"), p.is_pointer_button_down_on(), 0.06);
-                ui.painter().rect_filled(q.shrink(3.0), 10.0, fade(PLATE, k.max(d)));
-                glyph(ui.painter(), q.center() - vec2(0.0, 9.0 - d), g, 25.0, tint(g));
+                plate(ui.painter(), q.shrink(3.0), 10.0, tint(g), k);
+                let hit = hop(ripple(ui, &p, q.shrink(3.0), 10.0, tint(g)));
+                glyph_tilt(ui.painter(), q.center() - vec2(0.0, 9.0 + k * 1.5), g, 28.0 * (1.0 + k * 0.08 - d * 0.14 + hit), Color32::WHITE, hit);
                 ui.painter().text(q.center() + vec2(0.0, 17.0), Align2::CENTER_CENTER, n, font(12.0), mix(DIM, Color32::WHITE, k));
                 if p.clicked() { self.sheet = if on { None } else { Some(s) }; }
             }
@@ -366,7 +375,7 @@ impl App {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.horizontal(|ui| { if !right {
             if ed.mode == Mode::Edit {
-                for (m, g, t) in [(ops::SelMode::Vert, ph::DOT_OUTLINE, "Vertices (1)"), (ops::SelMode::Edge, ph::LINE_SEGMENT, "Edges (2)"), (ops::SelMode::Face, ph::SQUARE, "Faces (3)")] { if icon(ui, g, ed.smode == m, 32.0, t).clicked() { ed.set_smode(m); } }
+                for (m, g, t) in [(ops::SelMode::Vert, ph::DOT_OUTLINE, "Vertices (1)"), (ops::SelMode::Edge, ph::LINE_SEGMENT, "Edges (2)"), (ops::SelMode::Face, ph::CUBE_FOCUS, "Faces (3)")] { if icon(ui, g, ed.smode == m, 32.0, t).clicked() { ed.set_smode(m); } }
                 ui.add(Separator::default().vertical().spacing(9.0));
             }
             if ed.mode != Mode::Sculpt {
@@ -682,12 +691,13 @@ impl eframe::App for App {
             }
             Stage::Menu => {
                 let mut a = None;
-                full.show(ctx, |ui| a = screens::menu(ui, self.logo.id(), t, &self.set.recent));
+                full.show(ctx, |ui| a = screens::menu(ui, self.logo.id(), t, &self.set.recent, !self.set.no_music));
                 match a {
                     Some(MenuAct::New(s)) => self.start(s, now),
                     Some(MenuAct::Open) => self.run(C::Open, ctx, now),
                     Some(MenuAct::Import) => self.run(C::Import, ctx, now),
                     Some(MenuAct::Recent(p)) => self.open(Path::new(&p), now),
+                    Some(MenuAct::Music) => { self.set.no_music ^= true; self.set.save(); }
                     Some(MenuAct::Quit) => self.after(After::Quit, ctx, now),
                     None => {}
                 }
@@ -701,6 +711,7 @@ impl eframe::App for App {
         }
         self.agent(ctx, now);
         if self.stage == Stage::Editor { self.link_window(ctx); }
+        self.sound.music(self.stage == Stage::Menu && !self.set.no_music && ctx.input(|i| i.focused));
         self.sounds(ctx, now, toasts);
     }
 }

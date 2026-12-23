@@ -129,11 +129,11 @@ pub fn loading(ui: &mut Ui, tex: TextureId, t: f32, done: f32, what: &str) -> bo
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum MenuAct { New(Start), Open, Import, Recent(String), Quit }
+pub enum MenuAct { New(Start), Open, Import, Recent(String), Music, Quit }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Start { Cube, Empty, Sculpt, Parts }
 
-pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<MenuAct> {
+pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool) -> Option<MenuAct> {
     let r = ui.max_rect();
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, BG);
@@ -168,7 +168,7 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
         // A plate in the icon's colour wipes in from the left on hover.
         let plate = Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2((w + 16.0) * ease(o), h));
         let full = Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2(w + 16.0, h));
-        p.with_clip_rect(plate).add(cut(full.shrink(0.5), 11.0, fade(col, 0.15), Stroke::new(1.0, fade(col, 0.7))));
+        p.with_clip_rect(plate).add(cut(full.shrink(1.0), 11.0, BG, Stroke::new(1.5, col)));
         let c = mix(if i == 0 { Color32::WHITE } else { Color32::from_gray(205) }, Color32::WHITE, o);
         glyph(&p, rc.left_center() + vec2(dx + 13.0 + o * 6.0, 0.0), g, 25.0 * short.max(0.9), fade(col, e));
         p.text(rc.left_center() + vec2(dx + 40.0 + o * 6.0, 0.0), Align2::LEFT_CENTER, s, font(20.0 * short.max(0.9)), fade(c, e));
@@ -235,6 +235,16 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
             }
         }
     }
+    // Music switch, with bars that dance while it plays.
+    let q = Rect::from_center_size(pos2(r.right() - pad.min(60.0) - 6.0, r.top() + 42.0), vec2(44.0, 44.0));
+    let s = ui.interact(q, ui.id().with("music"), Sense::click());
+    s.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, music, "Menu music"));
+    let e = enter(2.0);
+    let hit = hop(ripple(ui, &s, q, 12.0, PINK));
+    plate(&p, q, 12.0, if music { PINK } else { LINE }, e);
+    glyph_tilt(&p, q.center(), ph::MUSIC_NOTES, 25.0 * (1.0 + hit), fade(Color32::WHITE, if music { e } else { 0.35 * e }), hit + if music { (t * 3.0).sin() * 0.10 } else { 0.0 });
+    if music { for i in 0..4 { let h = 4.0 + 13.0 * ((t * (3.1 + i as f32 * 1.3) + i as f32 * 1.9).sin() * 0.5 + 0.5); p.rect_filled(Rect::from_min_max(pos2(q.left() - 34.0 + i as f32 * 6.0, q.center().y + 9.0 - h), pos2(q.left() - 31.0 + i as f32 * 6.0, q.center().y + 9.0)), 1.0, fade(PINK, e)); } }
+    if s.on_hover_text(if music { "Turn the music off" } else { "Turn the music on" }).clicked() { out = Some(MenuAct::Music); }
     // One useful tip at a time along the foot.
     const TOUCH: [&str; 3] = ["Drag with one finger to look around", "Pinch to zoom, two fingers to pan", "Double-tap a shape to edit it"];
     const TIPS: [&str; 6] = ["Press F3 to search every command", "Drag the joystick to fly around your scene", "Press Tab to edit a shape's points, edges and faces", "Drop a model file onto the window to import it", "Export GLB for the cleanest meshes in Roblox Studio", "Ctrl R cuts a loop around a shape"];

@@ -38,7 +38,7 @@ On Linux, also install: `sudo apt install libasound2-dev libxkbcommon-x11-0`
 | Scroll | Zoom |
 | F3 | Search every command |
 
-The FPS counter and interface sounds can be turned off in the View menu. The counter keeps the view drawing constantly, so turn it off to save battery.
+The FPS counter, interface sounds and menu music can be turned off in the View menu. The counter keeps the view drawing constantly, so turn it off to save battery.
 
 ## Phone layout
 
