@@ -16,9 +16,13 @@ use std::{path::{Path, PathBuf}, sync::{mpsc::*, Arc, Mutex}};
 use theme::*;
 use sound::{Fx, Sound};
 
+/// A song the user added. Its file sits in Real's own songs folder.
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct Song { file: String, title: String, artist: String }
+
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Settings { recent: Vec<String>, hide_fps: bool, mute: bool, no_music: bool, link_host: String, link_key: String, link_on: bool }
+struct Settings { songs: Vec<Song>, recent: Vec<String>, hide_fps: bool, mute: bool, no_music: bool, link_host: String, link_key: String, link_on: bool }
 impl Settings {
     fn file() -> Option<PathBuf> { files::settings() }
     fn load() -> Self {
@@ -94,6 +98,10 @@ struct App {
     ask: Option<After>,
     quit_ok: bool,
     pending: Vec<PathBuf>,
+    music_open: bool,
+    music_err: String,
+    /// The song popup: when it came up, and which start of a song it is for.
+    song: (f64, u32),
     /// Back was pressed with nothing open.
     home: bool,
 }
@@ -124,7 +132,9 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, home: false }
+        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false };
+        a.send_songs();
+        a
     }
     /// Carry on in a new drawing context.
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -135,11 +145,89 @@ impl App {
     /// The phone's back button. False if there is nothing left to go back from.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn back(&mut self) -> bool {
+        if std::mem::take(&mut self.music_open) { return true; }
         if self.stage != Stage::Editor { return false; }
         if self.ask.is_some() { self.ask = None; }
         else if self.export.is_some() || self.search.is_some() || self.link_open || self.keys || self.ed.modal.is_some() { return true; }
         else if self.sheet.take().is_none() { self.home = true; }
         true
+    }
+    fn send_songs(&self) { if let Some(d) = files::songs() { self.sound.songs(self.set.songs.iter().map(|s| d.join(&s.file)).collect()); } }
+    /// Copies a song in, so it keeps playing if the original is moved.
+    fn add_song(&mut self, p: &Path) {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let Some(t) = sound::Track::open(p) else { self.music_err = format!("{name} has no sound Real can play"); return };
+        let Some(d) = files::songs() else { return };
+        let (stem, ext) = (p.file_stem().unwrap_or_default().to_string_lossy().to_string(), p.extension().unwrap_or_default().to_string_lossy().to_string());
+        let file = (1..).map(|i| if i == 1 { name.clone() } else { format!("{stem} {i}.{ext}") }).find(|f| !d.join(f).exists()).unwrap();
+        if let Err(e) = std::fs::create_dir_all(&d).and_then(|_| std::fs::copy(p, d.join(&file))) { self.music_err = format!("Couldn't keep {name}. {e}"); return; }
+        self.music_err.clear();
+        self.set.songs.push(Song { file, title: if t.title.is_empty() { stem.chars().take(40).collect() } else { t.title.clone() }, artist: t.artist.clone() });
+        self.set.no_music = false;
+        self.set.save();
+        self.send_songs();
+    }
+    fn music_window(&mut self, ctx: &Context) {
+        if !self.music_open { return; }
+        let mut open = true;
+        let w = (ctx.screen_rect().width() - 40.0).min(400.0);
+        Window::new(RichText::new("Menu music").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+            ui.set_width(w);
+            ui.add_space(4.0);
+            let mut on = !self.set.no_music;
+            if ui.checkbox(&mut on, "Play music on the main menu").changed() { self.set.no_music = !on; self.set.save(); }
+            ui.add_space(6.0);
+            if self.set.songs.is_empty() { ui.add(Label::new(RichText::new("Playing Real's own theme. Add songs or videos from this device to hear those instead.").color(DIM)).wrap()); }
+            let (mut del, mut edit) = (None, false);
+            let playing = self.sound.playing().1.filter(|_| on && self.stage == Stage::Menu);
+            ScrollArea::vertical().max_height((ctx.screen_rect().height() - 330.0).max(120.0)).show(ui, |ui| for (i, s) in self.set.songs.iter_mut().enumerate() {
+                let (r, _) = ui.allocate_exact_size(vec2(w, 78.0), Sense::hover());
+                ui.painter().rect(r.shrink2(vec2(0.0, 3.0)), 10.0, BG, Stroke::new(1.0, if playing == Some(i) { PINK } else { LINE }), StrokeKind::Inside);
+                glyph(ui.painter(), pos2(r.left() + 26.0, r.center().y), ph::MUSIC_NOTES, 26.0, Color32::WHITE);
+                let f = |k: f32| Rect::from_min_size(pos2(r.left() + 52.0, r.top() + 9.0 + k * 31.0), vec2(w - 104.0, 28.0));
+                edit |= ui.put(f(0.0), TextEdit::singleline(&mut s.title).id(Id::new(("song", &s.file))).hint_text("Song name").char_limit(80).margin(vec2(8.0, 5.0))).lost_focus();
+                edit |= ui.put(f(1.0), TextEdit::singleline(&mut s.artist).id(Id::new(("artist", &s.file))).hint_text("Who made it").char_limit(80).margin(vec2(8.0, 5.0))).lost_focus();
+                let q = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(40.0, 40.0));
+                let b = ui.interact(q, Id::new(("unsong", &s.file)), Sense::click());
+                b.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Remove song"));
+                glyph(ui.painter(), q.center(), ph::TRASH, if b.hovered() { 24.0 } else { 21.0 }, Color32::WHITE);
+                if b.on_hover_text("Remove from Real").clicked() { del = Some(i); }
+            });
+            if !self.music_err.is_empty() { ui.add(Label::new(RichText::new(&self.music_err).color(RED)).wrap()); }
+            ui.add_space(8.0);
+            if primary(ui, "Add songs").clicked() { files::pick(Pick::Song); }
+            ui.add_space(4.0);
+            // This is Real's copy; the original stays where it was.
+            if let Some(i) = del { let s = self.set.songs.remove(i); self.send_songs(); if let Some(d) = files::songs() { let _ = std::fs::remove_file(d.join(s.file)); } edit = true; }
+            if edit { self.set.save(); }
+        });
+        self.music_open = open && !ctx.input(|i| i.key_pressed(Key::Escape));
+        if !self.music_open { self.set.save(); }
+    }
+    /// "Now playing" slides in from the top like a phone notification whenever a song starts.
+    fn song_note(&mut self, ctx: &Context, now: f64) {
+        let (n, i) = self.sound.playing();
+        if self.song.1 != n { self.song = (now, n); }
+        if self.stage != Stage::Menu || self.music_open { return; }
+        const STAY: f32 = 5.5;
+        let t = (now - self.song.0) as f32;
+        if t > STAY { return; }
+        let k = ease(t / 0.45) * ease((STAY - t) / 0.4);
+        let theme = Song { title: "Real Theme".into(), artist: "Real".into(), ..Default::default() };
+        let s = i.and_then(|i| self.set.songs.get(i)).unwrap_or(&theme);
+        let scr = ctx.screen_rect();
+        let size = vec2((scr.width() - 24.0).min(360.0), 72.0);
+        let r = Rect::from_min_size(pos2(scr.center().x - size.x * 0.5, scr.top() + 12.0 - (1.0 - k) * 100.0), size);
+        let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("song note")));
+        p.add(epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(200) }.as_shape(r, 16.0));
+        p.rect(r, 16.0, BG, Stroke::new(1.5, PINK), StrokeKind::Inside);
+        glyph_tilt(&p, pos2(r.left() + 38.0, r.center().y), ph::MUSIC_NOTES, 36.0, Color32::WHITE, (t * 4.0).sin() * 0.14);
+        let line = |s: &str, f: FontId, c: Color32, y: f32| { let mut j = text::LayoutJob::simple_singleline(s.into(), f, c); j.wrap = text::TextWrapping::truncate_at_width(r.width() - 126.0); p.galley(pos2(r.left() + 72.0, y), ctx.fonts(|f| f.layout_job(j)), c); };
+        line("NOW PLAYING", mono(9.5), PINK, r.top() + 11.0);
+        line(if s.title.is_empty() { "Untitled song" } else { &s.title }, bold(16.0), Color32::WHITE, r.top() + 24.0);
+        line(if s.artist.is_empty() { "Unknown artist" } else { &s.artist }, font(13.0), DIM, r.top() + 46.0);
+        for i in 0..4 { let h = 5.0 + 17.0 * ((t * (4.1 + i as f32 * 1.3) + i as f32 * 1.9).sin() * 0.5 + 0.5); let x = r.right() - 42.0 + i as f32 * 7.0; p.rect_filled(Rect::from_min_max(pos2(x, r.center().y + 11.0 - h), pos2(x + 4.0, r.center().y + 11.0)), 1.5, PINK); }
+        ctx.request_repaint();
     }
     fn go(&mut self, s: Stage, now: f64) { self.stage = s; self.t0 = now; }
     fn start(&mut self, s: Start, now: f64) {
@@ -187,7 +275,7 @@ impl App {
             C::AddMenu => self.add_at = Some(ctx.pointer_hover_pos().unwrap_or(ctx.screen_rect().center())),
             C::Fps => { self.set.hide_fps ^= true; self.set.save(); }
             C::Sound => { self.set.mute ^= true; self.set.save(); let s = if self.set.mute { "Sounds off" } else { "Sounds on" }; self.ed.say(s); }
-            C::Music => { self.set.no_music ^= true; self.set.save(); let s = if self.set.no_music { "Menu music off" } else { "Menu music on" }; self.ed.say(s); }
+            C::Music => self.music_open = true,
             C::Link => self.link_open = !self.link_open,
             C::Keys => self.keys = !self.keys,
             C::UvWin => self.uv = !self.uv,
@@ -705,10 +793,11 @@ impl App {
         if std::mem::take(&mut self.home) { self.leave(After::Menu, ctx, now); }
         for k in [Pick::Open, Pick::Import] { while let Some(p) = files::take(k) { self.pending.push(p); } }
         for p in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>()) { self.pending.push(p); }
-        if self.stage != Stage::Loading { for p in std::mem::take(&mut self.pending) { if p.extension().is_some_and(|e| e == "real") { self.leave(After::Open(p), ctx, now); } else { if self.stage != Stage::Editor { self.start(Start::Empty, now); } self.import(p, ctx); } } }
+        if self.stage != Stage::Loading { for p in std::mem::take(&mut self.pending) { if p.extension().is_some_and(|e| files::SONGS.iter().any(|s| e.eq_ignore_ascii_case(s))) { self.add_song(&p); self.music_open = true; } else if p.extension().is_some_and(|e| e == "real") { self.leave(After::Open(p), ctx, now); } else { if self.stage != Stage::Editor { self.start(Start::Empty, now); } self.import(p, ctx); } } }
         let mut done = vec![];
         self.jobs.retain(|(n, r)| match r.try_recv() { Ok(x) => { done.push((n.clone(), x)); false } Err(TryRecvError::Empty) => true, Err(_) => false });
         for (n, r) in done { match r { Ok(o) => { let c = o.len(); self.ed.insert(o, &format!("Import {n}"), None); self.ed.say(format!("Imported {c} object{}", if c == 1 { "" } else { "s" })); } Err(e) => self.ed.err(format!("Couldn't import {n}. {e}")) } }
+        while let Some(p) = files::take(Pick::Song) { self.add_song(&p); }
         let full = CentralPanel::default().frame(egui::Frame::new().fill(BG));
         match self.stage {
             Stage::Loading => {
@@ -727,7 +816,7 @@ impl App {
                     Some(MenuAct::Open) => self.run(C::Open, ctx, now),
                     Some(MenuAct::Import) => self.run(C::Import, ctx, now),
                     Some(MenuAct::Recent(p)) => self.open(Path::new(&p), now),
-                    Some(MenuAct::Music) => { self.set.no_music ^= true; self.set.save(); }
+                    Some(MenuAct::Music) => self.music_open ^= true,
                     Some(MenuAct::Quit) => self.after(After::Quit, ctx, now),
                     None => {}
                 }
@@ -742,6 +831,7 @@ impl App {
         self.agent(ctx, now);
         if self.stage == Stage::Editor { self.link_window(ctx); }
         self.sound.music(self.stage == Stage::Menu && !self.set.no_music && ctx.input(|i| i.focused));
+        if self.stage != Stage::Loading { self.music_window(ctx); self.song_note(ctx, now); }
         self.sounds(ctx, now, toasts);
     }
 }

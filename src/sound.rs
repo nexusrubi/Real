@@ -1,14 +1,16 @@
 //! Short interface sounds, made in code and played from their own thread so a slow audio device never stalls the UI.
-use std::{f32::consts::TAU, sync::{mpsc::*, Arc}, time::Duration};
+use std::{f32::consts::TAU, path::{Path, PathBuf}, sync::{mpsc::*, Arc, Mutex}, time::Duration};
+use symphonia::core::{audio::SampleBuffer, codecs::Decoder, formats::{FormatOptions, FormatReader}, io::MediaSourceStream, meta::{MetadataRevision, StandardTagKey}, probe::Hint};
 
 /// Quietest first: when several happen in one frame only the last of these is heard.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub enum Fx { Tick, Click, Toggle, Open, Done, Error, Boot }
 pub const RATE: u32 = 44_100;
-const MUSIC_VOL: f32 = 0.55;
 
-enum Msg { Fx(Fx), Music(bool), Song(Arc<Vec<f32>>) }
-pub struct Sound { tx: Sender<Msg>, last: (f64, Fx), music: bool }
+enum Msg { Fx(Fx), Music(bool), Theme(Arc<Vec<f32>>), Songs(Vec<PathBuf>) }
+/// What the menu is playing: a count that goes up each time something starts, and which added song it is, if one.
+pub type Playing = (u32, Option<usize>);
+pub struct Sound { tx: Sender<Msg>, last: (f64, Fx), music: bool, now: Arc<Mutex<Playing>> }
 /// The song going round and round.
 struct Loop { s: Arc<Vec<f32>>, i: usize }
 impl Iterator for Loop { type Item = f32; fn next(&mut self) -> Option<f32> { let v = self.s[self.i]; self.i = (self.i + 1) % self.s.len(); Some(v) } }
@@ -18,42 +20,110 @@ impl rodio::Source for Loop {
     fn sample_rate(&self) -> u32 { RATE }
     fn total_duration(&self) -> Option<Duration> { None }
 }
+/// Plays the sound in an audio or video file, decoding as it goes.
+pub struct Track { format: Box<dyn FormatReader>, codec: Box<dyn Decoder>, id: u32, buf: Option<SampleBuffer<f32>>, i: usize, rate: u32, ch: u16, pub title: String, pub artist: String }
+impl Track {
+    pub fn open(p: &Path) -> Option<Track> {
+        let mut hint = Hint::new();
+        if let Some(e) = p.extension().and_then(|e| e.to_str()) { hint.with_extension(e); }
+        let src = MediaSourceStream::new(Box::new(std::fs::File::open(p).ok()?), Default::default());
+        let mut pr = symphonia::default::get_probe().format(&hint, src, &FormatOptions { enable_gapless: true, ..Default::default() }, &Default::default()).ok()?;
+        let (mut title, mut artist) = (String::new(), String::new());
+        let mut read = |m: &MetadataRevision| for t in m.tags() { match t.std_key { Some(StandardTagKey::TrackTitle) => title = t.value.to_string(), Some(StandardTagKey::Artist) => artist = t.value.to_string(), _ => {} } };
+        if let Some(m) = pr.metadata.get().as_ref().and_then(|m| m.current()) { read(m); }
+        if let Some(m) = pr.format.metadata().current() { read(m); }
+        // Videos hold a picture track too; take the first one that can be decoded as sound.
+        let (id, codec) = pr.format.tracks().iter().find_map(|t| Some((t.id, symphonia::default::get_codecs().make(&t.codec_params, &Default::default()).ok()?)))?;
+        let mut t = Track { format: pr.format, codec, id, buf: None, i: 0, rate: RATE, ch: 2, title, artist };
+        if t.fill() { Some(t) } else { None }
+    }
+    /// Decode the next piece. False at the end.
+    fn fill(&mut self) -> bool {
+        for _ in 0..2000 {
+            let Ok(p) = self.format.next_packet() else { return false };
+            if p.track_id() != self.id { continue; }
+            match self.codec.decode(&p) {
+                Ok(a) if a.frames() > 0 => {
+                    let spec = *a.spec();
+                    let mut b = SampleBuffer::new(a.capacity() as u64, spec);
+                    b.copy_interleaved_ref(a);
+                    (self.rate, self.ch, self.i, self.buf) = (spec.rate, spec.channels.count() as u16, 0, Some(b));
+                    return true;
+                }
+                // A damaged piece is skipped.
+                Ok(_) | Err(symphonia::core::errors::Error::DecodeError(_)) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+}
+impl Iterator for Track {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.i >= self.buf.as_ref()?.len() && !self.fill() { self.buf = None; return None; }
+        let v = self.buf.as_ref()?.samples()[self.i];
+        self.i += 1;
+        Some(v)
+    }
+}
+impl rodio::Source for Track {
+    fn current_frame_len(&self) -> Option<usize> { self.buf.as_ref().map(|b| (b.len() - self.i).max(1)) }
+    fn channels(&self) -> u16 { self.ch }
+    fn sample_rate(&self) -> u32 { self.rate }
+    fn total_duration(&self) -> Option<Duration> { None }
+}
 impl Sound {
     pub fn new() -> Self {
         let (tx, rx) = channel::<Msg>();
-        let back = tx.clone();
+        let now = Arc::new(Mutex::new((0, None)));
+        let (back, shown) = (tx.clone(), now.clone());
         std::thread::spawn(move || {
             use Fx::*;
             // No audio device: end quietly, and later sends are ignored.
             let Ok((_out, h)) = rodio::OutputStream::try_default() else { return };
             let bank: Vec<(Fx, Vec<f32>)> = [Tick, Click, Toggle, Open, Done, Error, Boot].map(|f| (f, synth(f))).into();
-            let (mut sink, mut vol, mut want, mut asked): (Option<rodio::Sink>, f32, f32, bool) = (None, 0.0, 0.0, false);
+            let (mut sink, mut vol, mut on): (Option<rodio::Sink>, f32, bool) = (None, 0.0, false);
+            let (mut theme, mut asked): (Option<Arc<Vec<f32>>>, bool) = (None, false);
+            let (mut songs, mut at): (Vec<PathBuf>, usize) = (vec![], 0);
+            let tell = |i| { let mut n = shown.lock().unwrap(); *n = (n.0 + 1, i); };
             loop {
-                // Wake up often only while the music is fading.
-                let m = if vol == want || sink.is_none() { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { rx.recv_timeout(Duration::from_millis(30)) };
+                let want = if on { 1.0 } else { 0.0 };
+                // Wake up often only while the music is fading, now and then to see if a song ended.
+                let m = if sink.is_some() && vol != want { rx.recv_timeout(Duration::from_millis(30)) } else if sink.is_some() && on && !songs.is_empty() { rx.recv_timeout(Duration::from_millis(250)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
                 match m {
                     Ok(Msg::Fx(f)) => { let _ = h.play_raw(rodio::buffer::SamplesBuffer::new(1, RATE, bank.iter().find(|b| b.0 == f).unwrap().1.clone())); }
-                    Ok(Msg::Music(on)) => {
-                        want = if on { MUSIC_VOL } else { 0.0 };
-                        if on && !asked { asked = true; let b = back.clone(); std::thread::spawn(move || { let _ = b.send(Msg::Song(Arc::new(song()))); }); }
-                        if let Some(s) = sink.as_ref().filter(|_| on) { s.play(); }
-                    }
-                    Ok(Msg::Song(s)) => if let Ok(k) = rodio::Sink::try_new(&h) { k.set_volume(0.0); k.append(Loop { s, i: 0 }); sink = Some(k); },
+                    Ok(Msg::Music(x)) => { on = x; if let Some(s) = sink.as_ref().filter(|_| on) { s.play(); tell(songs.get(at).map(|_| at)); } }
+                    Ok(Msg::Theme(s)) => theme = Some(s),
+                    Ok(Msg::Songs(l)) => if l != songs { let same = l.get(at) == songs.get(at) && !songs.is_empty(); songs = l; if !same { sink = None; at = 0; } },
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(_) => return,
                 }
+                if !songs.is_empty() && sink.as_ref().is_some_and(|s| s.empty()) { sink = None; at = (at + 1) % songs.len(); }
+                if on && sink.is_none() {
+                    if let Ok(k) = rodio::Sink::try_new(&h) {
+                        // Files that won't open are passed over; with none left, the theme plays.
+                        for _ in 0..songs.len() { if let Some(t) = Track::open(&songs[at]) { k.append(t); break; } at = (at + 1) % songs.len(); }
+                        if k.empty() { songs.clear(); if let Some(t) = &theme { k.append(Loop { s: t.clone(), i: 0 }); } }
+                        if !k.empty() { vol = 0.0; k.set_volume(0.0); tell(songs.get(at).map(|_| at)); sink = Some(k); }
+                        else if !asked { asked = true; let b = back.clone(); std::thread::spawn(move || { let _ = b.send(Msg::Theme(Arc::new(song()))); }); }
+                    }
+                }
                 if let Some(s) = &sink {
-                    let step = MUSIC_VOL * 0.025;
-                    vol = if vol < want { (vol + step).min(want) } else { (vol - step * 1.6).max(want) };
-                    s.set_volume(vol);
-                    if vol == 0.0 && want == 0.0 { s.pause(); }
+                    vol = if on { (vol + 0.025).min(1.0) } else { (vol - 0.04).max(0.0) };
+                    // Finished records are mastered much louder than the theme.
+                    s.set_volume(vol * if songs.is_empty() { 0.55 } else { 0.22 });
+                    if vol == 0.0 && !on { s.pause(); }
                 }
             }
         });
-        Sound { tx, last: (-1.0, Fx::Tick), music: false }
+        Sound { tx, last: (-1.0, Fx::Tick), music: false, now }
     }
     /// Fades the menu music in or out.
     pub fn music(&mut self, on: bool) { if on != self.music { self.music = on; let _ = self.tx.send(Msg::Music(on)); } }
+    /// Songs to play in place of the theme.
+    pub fn songs(&self, l: Vec<PathBuf>) { let _ = self.tx.send(Msg::Songs(l)); }
+    pub fn playing(&self) -> Playing { *self.now.lock().unwrap() }
     pub fn play(&mut self, f: Fx, now: f64) {
         // Dragging a slider reports a change every frame; keep that to a light patter.
         let gap = if f == Fx::Tick { 0.045 } else { 0.02 };
@@ -188,5 +258,27 @@ mod t {
         let big = s.chunks(2).zip(s.chunks(2).skip(1)).map(|(a, b)| (a[0] - b[0]).abs()).fold(0.0f32, f32::max);
         assert!((s[s.len() - 2] - s[0]).abs() <= big);
         if let Ok(p) = std::env::var("SONG_RAW") { std::fs::write(p, s.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()).unwrap(); }
+    }
+    #[test]
+    fn reads_sound_files() {
+        // A quarter second of WAV made here.
+        let p = std::env::temp_dir().join(format!("real-{}.wav", std::process::id()));
+        let n = RATE / 4;
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + n * 2).to_le_bytes()); b.extend(b"WAVEfmt "); b.extend(16u32.to_le_bytes());
+        for x in [1u16, 1] { b.extend(x.to_le_bytes()); }
+        b.extend(RATE.to_le_bytes()); b.extend((RATE * 2).to_le_bytes());
+        for x in [2u16, 16] { b.extend(x.to_le_bytes()); }
+        b.extend(b"data"); b.extend((n * 2).to_le_bytes());
+        for i in 0..n { b.extend((((i as f32 * 0.06).sin() * 9000.0) as i16).to_le_bytes()); }
+        std::fs::write(&p, &b).unwrap();
+        let t = Track::open(&p).unwrap();
+        assert_eq!((t.rate, t.ch), (RATE, 1));
+        assert_eq!(t.count(), n as usize);
+        std::fs::write(&p, b"not a song").unwrap();
+        assert!(Track::open(&p).is_none());
+        let _ = std::fs::remove_file(p);
+        // Any real file, for checking formats by hand.
+        if let Ok(p) = std::env::var("SONG_FILE") { for p in p.split(':') { let t = Track::open(Path::new(p)).expect(p); let r = t.rate as f32 * t.ch as f32; let (mut n, mut k) = (0, 0.0f32); for v in t { n += 1; k = k.max(v.abs()); } println!("{p}: {:.1}s peak {k:.2}", n as f32 / r); } }
     }
 }

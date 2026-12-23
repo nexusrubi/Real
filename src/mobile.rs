@@ -54,7 +54,7 @@ fn key(k: i32) {
         for pressed in [true, false] { a.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }); }
     })
 }
-fn picked(kind: &str, p: PathBuf) { files::chosen(match kind { "open" => Pick::Open, "image" => Pick::Image, _ => Pick::Import }, p); }
+fn picked(kind: &str, p: PathBuf) { files::chosen(match kind { "open" => Pick::Open, "image" => Pick::Image, "song" => Pick::Song, _ => Pick::Import }, p); }
 fn pause() { with(|a| a.app.pause()) }
 
 /// Draws a frame. Returns milliseconds until the next one is due, plus 1024 while a text field wants the keyboard.

@@ -244,7 +244,7 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
     plate(&p, q, 12.0, if music { PINK } else { LINE }, e);
     glyph_tilt(&p, q.center(), ph::MUSIC_NOTES, 25.0 * (1.0 + hit), fade(Color32::WHITE, if music { e } else { 0.35 * e }), hit + if music { (t * 3.0).sin() * 0.10 } else { 0.0 });
     if music { for i in 0..4 { let h = 4.0 + 13.0 * ((t * (3.1 + i as f32 * 1.3) + i as f32 * 1.9).sin() * 0.5 + 0.5); p.rect_filled(Rect::from_min_max(pos2(q.left() - 34.0 + i as f32 * 6.0, q.center().y + 9.0 - h), pos2(q.left() - 31.0 + i as f32 * 6.0, q.center().y + 9.0)), 1.0, fade(PINK, e)); } }
-    if s.on_hover_text(if music { "Turn the music off" } else { "Turn the music on" }).clicked() { out = Some(MenuAct::Music); }
+    if s.on_hover_text("Menu music").clicked() { out = Some(MenuAct::Music); }
     // One useful tip at a time along the foot.
     const TOUCH: [&str; 3] = ["Drag with one finger to look around", "Pinch to zoom, two fingers to pan", "Double-tap a shape to edit it"];
     const TIPS: [&str; 6] = ["Press F3 to search every command", "Drag the joystick to fly around your scene", "Press Tab to edit a shape's points, edges and faces", "Drop a model file onto the window to import it", "Export GLB for the cleanest meshes in Roblox Studio", "Ctrl R cuts a loop around a shape"];

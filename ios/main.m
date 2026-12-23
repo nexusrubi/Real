@@ -106,12 +106,12 @@ bool real_ask(char *buf, size_t len);
     NSString *what = c.length ? [q substringToIndex:c.location] : q, *v = c.length ? [q substringFromIndex:c.location + 1] : @"";
     if ([what isEqualToString:@"copy"]) UIPasteboard.generalPasteboard.string = v;
     else if ([what isEqualToString:@"url"]) { NSURL *u = [NSURL URLWithString:v]; if (u) [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil]; }
-    else if ([@[@"open", @"import", @"image", @"give"] containsObject:what]) {
+    else if ([@[@"open", @"import", @"image", @"song", @"give"] containsObject:what]) {
         self.kind = what;
         UIDocumentPickerViewController *p = [what isEqualToString:@"give"]
             ? [[UIDocumentPickerViewController alloc] initForExportingURLs:@[[NSURL fileURLWithPath:v]] asCopy:YES]
-            : [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[[what isEqualToString:@"image"] ? UTTypeImage : UTTypeItem] asCopy:YES];
-        p.allowsMultipleSelection = [what isEqualToString:@"import"];
+            : [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[[what isEqualToString:@"image"] ? UTTypeImage : [what isEqualToString:@"song"] ? UTTypeAudiovisualContent : UTTypeItem] asCopy:YES];
+        p.allowsMultipleSelection = [what isEqualToString:@"import"] || [what isEqualToString:@"song"];
         p.delegate = self;
         [self presentViewController:p animated:YES completion:nil];
     }

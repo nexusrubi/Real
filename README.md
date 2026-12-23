@@ -53,6 +53,10 @@ The FPS counter, interface sounds and menu music can be turned off in the View m
 
 Windows narrower than 700 points switch to a layout made for touch. Try it on a computer with `cargo run --release -- --phone`.
 
+## Menu music
+
+The note button on the main menu turns the music on or off and lets you add your own songs or videos. Fill in the name and who made it, and a "Now playing" popup shows them when the song starts. Songs stay on your device.
+
 ## Roblox
 
 RBXM files can't hold custom meshes. Plain blocks, wedges, balls and cylinders export as real Parts; other shapes are rebuilt from wedges. For a clean mesh, export GLB and use the 3D importer in Roblox Studio. If the mesh is already uploaded, enter its asset ID on the object and it exports as one MeshPart.
