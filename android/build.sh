@@ -18,7 +18,7 @@ for abi in ${ABIS:-arm64-v8a}; do
   esac
   u=${t//-/_}; U=${u^^}
   env "CC_$u=$bin/${c}26-clang" "CXX_$u=$bin/${c}26-clang++" "AR_$u=$bin/llvm-ar" "CARGO_TARGET_${U}_LINKER=$bin/${c}26-clang" \
-    "CARGO_TARGET_${U}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384" \
+    "CARGO_TARGET_${U}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-lc++_static -C link-arg=-lc++abi -C link-arg=-Wl,-z,defs" \
     cargo rustc --release --lib --crate-type cdylib --target "$t"
   mkdir -p "$out/stage/lib/$abi"; cp "target/$t/release/libreal.so" "$out/stage/lib/$abi/"
 done
