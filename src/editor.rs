@@ -79,6 +79,8 @@ pub enum ModalKind {
     Op { axis: Option<(Vec3, Vec3)>, center: Vec3 },
 }
 
+/// A model bent by its bones, as last drawn.
+struct Bent { geo: Arc<Geo>, skin: Arc<crate::rig::Skin>, at: Vec<u32>, ties: Vec<crate::rig::Pull>, pose: Vec<Mat4>, out: Arc<Geo>, bb: (Vec3, Vec3), ver: u64 }
 struct Cached { mesh: Arc<Mesh>, mods: Vec<Modifier>, angle: f32, deps: Vec<(Arc<Mesh>, Mat4)>, lines: bool, mask: u64, eval: Arc<Mesh>, geo: Arc<Geo>, ver: u64, bb: (Vec3, Vec3) }
 
 pub struct Editor {
@@ -133,6 +135,9 @@ pub struct Editor {
     /// Endless sounds that are playing now.
     pub going: std::collections::HashSet<String>,
     tones: Vec<(Arc<crate::sfx::Sound>, Arc<Vec<f32>>)>,
+    bent: HashMap<u64, Bent>,
+    /// What a build has to say besides its picture.
+    pub told: Vec<String>,
     cache: HashMap<u64, Cached>,
     ver: u64,
     ov: Option<(Arc<Mesh>, u64, Arc<Overlay>)>,
@@ -143,7 +148,7 @@ impl Editor {
         Editor {
             sel: scene.objects.last().map(|o| o.id).into_iter().collect(), scene, mode: Mode::Object, smode: SelMode::Vert, esel: Sel::default(), undo: vec![], redo: vec![], last: None, modal: None, tool: Tool::Move,
             cam: Camera::default(), shading: Shading::Solid, xray: false, wire: false, grid: true, checker: false, snap: false, snap_vert: false, snap_step: 0.25, pivot: Pivot::Median, local: false, prop_edit: false, prop_r: 1.0, cursor: Vec3::ZERO,
-            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cues: vec![], going: Default::default(), tones: vec![], cache: HashMap::new(), ver: 1, ov: None,
+            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cues: vec![], going: Default::default(), tones: vec![], bent: Default::default(), told: vec![], cache: HashMap::new(), ver: 1, ov: None,
         }
     }
     pub fn say(&mut self, s: impl Into<String>) { self.toast.push((s.into(), false, self.now)); }
@@ -169,6 +174,7 @@ impl Editor {
         let r = f(self);
         self.toast.truncate(toasts);
         self.undo = undo;
+        self.scene.sweep();
         if r.is_ok() { self.commit(name, before); } else { self.restore(before); (self.redo, self.last, self.dirty) = (redo, last, dirty); }
         r
     }
@@ -561,7 +567,7 @@ impl Editor {
         let mut best: Option<(f32, u64, Vec3)> = None;
         for o in self.scene.objects.iter().filter(|o| o.visible) {
             let mesh = self.cache.get(&o.id).map(|c| c.eval.clone()).unwrap_or(o.mesh.clone());
-            if o.soft() { if self.cam.project(o.pos, size).is_some_and(|s| s.distance(mouse) < 22.0) { let d = (o.pos - ro).dot(rd); if best.map_or(true, |b| d < b.0) { best = Some((d, o.id, Vec3::Z)); } } continue; }
+            if o.bone.is_some() && !self.anim { continue; } if o.soft() { if self.cam.project(o.pos, size).is_some_and(|s| s.distance(mouse) < if o.bone.is_some() { 12.0 } else { 22.0 }) { let d = (o.pos - ro).dot(rd); if best.map_or(true, |b| d < b.0) { best = Some((d, o.id, Vec3::Z)); } } continue; }
             let i = o.mat().inverse();
             let (lo, ld) = (i.transform_point3(ro), i.transform_vector3(rd));
             let mut h = mesh.raycast(lo, ld).map(|h| (h.0, mesh.face_normal(&mesh.faces[h.1])));
@@ -619,15 +625,18 @@ impl Editor {
         let n = self.scene.objects.len();
         self.scene.objects.retain(|o| !s.contains(&o.id) || o.locked);
         if self.scene.objects.len() == n { self.undo.pop(); self.sel = s; self.err("Locked objects can't be deleted"); }
+        self.scene.sweep();
     }
     pub fn duplicate(&mut self) -> bool {
         if self.sel.is_empty() { self.err("Nothing is selected"); return false; }
         self.push("Duplicate");
+        // Bones come along with their model.
+        for id in self.sel.clone() { for b in self.scene.get(id).and_then(|o| o.skin.clone()).iter().flat_map(|k| &k.bones) { if !self.sel.contains(&b.id) { self.sel.insert(0, b.id); } } }
         let old: Vec<u64> = self.sel.iter().copied().filter(|i| self.scene.get(*i).is_some()).collect();
         let mut ns = vec![];
         for id in self.sel.clone() { if let Some(o) = self.scene.get(id) { let mut c = o.clone(); c.id = new_id(); c.locked = false; c.name = self.scene.unique_name(&o.name); ns.push(c.id); self.scene.objects.push(c); } }
         // Copies follow the copy of what the original followed.
-        for (i, id) in ns.iter().enumerate() { let o = self.scene.get_mut(*id).unwrap(); if let Some(j) = o.attach.and_then(|a| old.iter().position(|x| *x == a)) { let _ = i; o.attach = Some(ns[j]); } }
+        for (i, id) in ns.iter().enumerate() { let o = self.scene.get_mut(*id).unwrap(); if let Some(j) = o.attach.and_then(|a| old.iter().position(|x| *x == a)) { let _ = i; o.attach = Some(ns[j]); } if let Some(k) = &mut o.skin { for b in &mut Arc::make_mut(k).bones { if let Some(j) = old.iter().position(|x| *x == b.id) { b.id = ns[j]; } } } }
         self.sel = ns;
         true
     }
@@ -878,10 +887,19 @@ impl Editor {
                 self.cache.insert(o.id, Cached { mesh: o.mesh.clone(), mods: o.mods.clone(), angle: o.smooth_angle, deps, lines, mask, bb: eval.bounds(), eval, geo: Arc::new(g), ver: self.ver });
             }
             let c = &self.cache[&o.id];
+            if let (Some(k), false) = (&o.skin, lines) {
+                if let Some(m) = crate::rig::moves(&self.scene, o, k) {
+                    let b = match self.bent.get_mut(&o.id) { Some(b) if Arc::ptr_eq(&b.geo, &c.geo) && b.skin == *k => b, _ => { let b = Bent { geo: c.geo.clone(), skin: k.clone(), at: crate::rig::corners(&c.eval), ties: k.weigh(&c.eval), pose: vec![], out: c.geo.clone(), bb: c.bb, ver: 0 }; self.bent.insert(o.id, b); self.bent.get_mut(&o.id).unwrap() } };
+                    if b.pose != m { let (g, bb) = crate::rig::bend(&b.geo, &b.at, &b.ties, &m); self.ver += 1; (b.out, b.bb, b.pose, b.ver) = (Arc::new(g), bb, m, self.ver); }
+                    objs.push(DrawObj { id: o.id, ver: b.ver, model: o.mat(), geo: Some(b.out.clone()), mats: o.mats.clone(), selected: self.sel.contains(&o.id), active: self.sel.last() == Some(&o.id), wire: self.wire, bb: b.bb });
+                    continue;
+                }
+            }
             objs.push(DrawObj { id: o.id, ver: c.ver, model: o.mat(), geo: Some(c.geo.clone()), mats: o.mats.clone(), selected: self.sel.contains(&o.id), active: self.sel.last() == Some(&o.id), wire: self.wire, bb: c.bb });
         }
         let ids: std::collections::HashSet<u64> = self.scene.objects.iter().map(|o| o.id).collect();
         self.cache.retain(|k, _| ids.contains(k));
+        self.bent.retain(|k, _| ids.contains(k));
         let overlay = if self.mode == Mode::Edit { self.overlay() } else { Arc::default() };
         let mut l = vec![];
         for o in self.scene.objects.iter().filter(|o| o.visible) { if let Some(e) = &o.fx { e.at(if self.anim { (self.at / crate::anim::FPS) as f64 } else { self.fx_t }, o.pos, o.quat(), o.even(), &mut l); } }

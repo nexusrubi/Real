@@ -96,7 +96,7 @@ pub fn motion(m: &Motion, r: Quat) -> R<Vec<Key>> {
             (0..=q).map(|i| {
                 let t = i as f32 / q as f32;
                 let w = (t * n + m.offset) * std::f32::consts::TAU;
-                let h = |k: u32| ops::hash(if i == q { 0 } else { i }, k) * 2.0 - 1.0;
+                let h = |k: u32| ops::hash(if i == q { 0 } else { i }, k);
                 let (p, r, s) = match *name {
                     "Bob" => (ax * w.sin() * amt(0.3), Quat::IDENTITY, Vec3::ONE),
                     "Sway" => (ax * w.sin() * amt(0.3), Quat::from_axis_angle(ax.cross(Vec3::Z).normalize_or(Vec3::X), (w - 0.7).sin() * -0.06), Vec3::ONE),
@@ -170,10 +170,11 @@ pub fn scatter(on: &Mesh, count: usize, seed: u32, size: [f32; 2], stand: bool, 
     if all <= 0.0 { return vec![]; }
     let mut o: Vec<(Vec3, Mat4)> = vec![];
     let mut k = 0;
-    let mut r = || { k += 1; ops::hash(k, seed.wrapping_add(77)) };
+    let mut r = || { k += 1; ops::hash(k, seed.wrapping_add(77)) * 0.5 + 0.5 };
     for _ in 0..count * 12 {
         if o.len() >= count { break; }
-        let i = sum.partition_point(|x| *x < r() as f64 * all).min(sum.len() - 1);
+        let pick = r() as f64 * all;
+        let i = sum.partition_point(|x| *x < pick).min(sum.len() - 1);
         let [a, b, c] = tri(i);
         let (mut u, mut v) = (r(), r());
         if u + v > 1.0 { (u, v) = (1.0 - u, 1.0 - v); }

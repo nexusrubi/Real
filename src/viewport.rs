@@ -216,6 +216,8 @@ impl View {
                 if let Some(c) = at(V3::ZERO) { for i in [0, 8, 16, 24] { if let Some(q) = ring[i] { p.line_segment([c, q], Stroke::new(1.2, HOT)); } } }
             }
         }
+        // Bones, while something is being animated and they or their model are picked.
+        if ed.anim && !ed.play { for o in ed.scene.objects.iter().filter(|o| o.visible) { if let Some(b) = o.bone { let on = ed.sel.contains(&o.id); if !on && !ed.scene.objects.iter().any(|m| ed.sel.contains(&m.id) && m.skin.as_ref().is_some_and(|k| k.bones.iter().any(|x| x.id == o.id))) && !ed.sel.iter().any(|i| ed.scene.get(*i).is_some_and(|x| x.bone.is_some())) { continue; } if let (Some(a), Some(z)) = (ed.cam.project(o.pos, s), ed.cam.project(o.pos + o.quat() * b, s)) { let c = if on { HOT } else { Color32::WHITE }; p.line_segment([e(a, r), e(z, r)], Stroke::new(2.0, c)); p.circle(e(a, r), 5.0, Color32::BLACK, Stroke::new(1.5, c)); } } } }
         // Where a part turns, and what it follows.
         if ed.anim { for o in ed.scene.objects.iter().filter(|o| ed.sel.contains(&o.id)) { if let (Some(a), Some(b)) = (o.attach.and_then(|i| ed.scene.get(i)).and_then(|x| ed.cam.project(crate::anim::joint_at(x), s)), ed.cam.project(crate::anim::joint_at(o), s)) { p.add(Shape::dashed_line(&[e(a, r), e(b, r)], Stroke::new(1.5, HOT), 6.0, 4.0)); } } }
         // 3D cursor

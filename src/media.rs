@@ -1,5 +1,5 @@
 //! Sounds, films and reference pictures: their windows, and the slow work behind them.
-use crate::{agent::{self, Done, Made}, editor::Editor, files::{self, Pick}, scene::*, sfx, theme::*};
+use crate::{agent::{self, Done, Made}, editor::Editor, files::{self, Pick}, scene::*, clips, theme::*};
 use egui::*;
 use egui_phosphor::regular as ph;
 use serde_json::{json, Value};
@@ -16,7 +16,7 @@ pub struct Media {
     /// What is on the graphics chip: one picture for each reference, and which it is.
     tex: HashMap<u64, (u64, TextureHandle)>,
     ask: (f32, usize, bool),
-    pick: usize,
+    find: String, hits: Vec<clips::Hit>, looking: Option<Receiver<Result<Vec<clips::Hit>, String>>>, trouble: Option<String>,
 }
 /// An answer to send: which request, whether it worked, the words and a picture.
 pub type Say = (String, bool, String, Option<String>);
@@ -49,10 +49,12 @@ impl Media {
         let mut say = vec![];
         for f in std::iter::from_fn(|| files::take(Pick::Reference)) { let n = f.file_name().unwrap_or_default().to_string_lossy().to_string(); ed.say(format!("Opening {n}")); self.reference(ctx, None, n, move || std::fs::read(&f).map_err(|e| e.to_string())); }
         for j in std::mem::take(&mut self.jobs) {
-            let r = match j.rx.try_recv() { Ok(r) => r, Err(TryRecvError::Disconnected) => Err("Something went wrong while working on that".into()), Err(TryRecvError::Empty) => { let mut j = j; if j.at.elapsed().as_secs() >= 40 { if let Some(id) = j.id.take() { say.push((id, true, if j.film { "Still filming. Call record_video with check set to true in about 20 seconds to see it." } else { "Still opening the file. Use see_reference in a moment." }.into(), None)); } } self.jobs.push(j); continue; } };
+            let r = match j.rx.try_recv() { Ok(r) => r, Err(TryRecvError::Disconnected) => Err("Something went wrong while working on that".into()), Err(TryRecvError::Empty) => { let mut j = j; if j.at.elapsed().as_secs() >= 40 { if let Some(id) = j.id.take() { say.push((id, true, if j.film { "Still filming. Call record_video with check set to true in about 20 seconds to see it." } else { "Still working on it. Look again in a moment, with get_scene for a sound or see_reference for a picture." }.into(), None)); } } self.jobs.push(j); continue; } };
+            let r = r.and_then(|d| match d.what { Made::Sound(a, c) => agent::sound_now(ed, &a, &c).map(|t| { if j.id.is_none() { ed.say("Sound added"); } Done { text: t, image: None, what: Made::Text } }), w => Ok(Done { what: w, ..d }) });
             match r {
                 Ok(d) => {
                     match d.what {
+                        Made::Text | Made::Sound(..) => {}
                         Made::Film(b, r) => { self.film = Some((b, Arc::new(r))); self.film_open = true; ed.say("The video is ready"); }
                         Made::Reference(mut r) => {
                             let base = r.name.clone();
@@ -145,12 +147,13 @@ impl Media {
     }
     fn sounds(&mut self, ctx: &Context, ed: &mut Editor) {
         if !self.sounds_open { return; }
+        if let Some(r) = self.looking.as_ref().and_then(|r| r.try_recv().ok()) { self.looking = None; match r { Ok(l) => { self.trouble = l.is_empty().then(|| "Nothing free was found online. Try other words.".into()); clips::keep(&l); self.hits = l; } Err(e) => { self.hits.clear(); self.trouble = Some(e); } } }
         let mut open = true;
         let w = (ctx.screen_rect().width() - 40.0).min(380.0);
         let mut run: Option<Value> = None;
         Window::new(RichText::new("Sound effects").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| ScrollArea::vertical().max_height(ctx.screen_rect().height() - 110.0).show(ui, |ui| {
             ui.set_width(w);
-            if ed.scene.sounds.is_empty() { ui.add(Label::new(RichText::new("Pick a sound to start with. A connected AI can make its own.").color(DIM)).wrap()); }
+            if ed.scene.sounds.is_empty() { ui.add(Label::new(RichText::new("Real recordings. Search for more, or have your AI put sounds together.").color(DIM)).wrap()); }
             for s in ed.scene.sounds.clone() {
                 let row = Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).corner_radius(5.0).inner_margin(6.0).show(ui, |ui| {
                     ui.set_width(w - 12.0);
@@ -167,12 +170,27 @@ impl Media {
                 row.response.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, &s.name));
             }
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ComboBox::from_id_salt("sfx").width(w - 90.0).selected_text(sfx::PRESETS[self.pick]).show_ui(ui, |ui| for (i, p) in sfx::PRESETS.iter().enumerate() { ui.selectable_value(&mut self.pick, i, *p); });
-                if primary(ui, "Add").clicked() { let p = sfx::PRESETS[self.pick]; let n = (1..).map(|i| if i == 1 { p.to_string() } else { format!("{p} {i}") }).find(|n| !ed.scene.sounds.iter().any(|s| s.name == *n)).unwrap(); run = Some(json!({ "name": n, "preset": p })); }
-            });
+            ui.separator();
+            let e = ui.horizontal(|ui| {
+                let e = ui.add(TextEdit::singleline(&mut self.find).hint_text("Find a recording").desired_width(w - 104.0).margin(vec2(8.0, 7.0)));
+                let go = ui.add_enabled_ui(!self.find.trim().is_empty() && self.looking.is_none(), |ui| btn(ui, "Search")).inner.clicked();
+                go || (e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.find.trim().is_empty())
+            }).inner;
+            if e && self.looking.is_none() { let q = self.find.clone(); self.looking = Some(thread(ui.ctx(), move || clips::search(&q))); }
+            let mut add = |ui: &mut Ui, title: &str, about: String| {
+                ui.horizontal(|ui| {
+                    if icon(ui, ph::PLUS, false, 30.0, "Add and play").clicked() { let n = (1..).map(|i| if i == 1 { title.to_string() } else { format!("{title} {i}") }).find(|n| !ed.scene.sounds.iter().any(|s| s.name == *n)).unwrap(); run = Some(json!({ "name": n, "recording": title })); }
+                    ui.vertical(|ui| { ui.spacing_mut().item_spacing.y = 0.0; ui.add(Label::new(RichText::new(title).color(Color32::WHITE)).truncate()); ui.add(Label::new(RichText::new(about).font(font(11.0)).color(DIM)).truncate()); });
+                });
+            };
+            let near = clips::near(&self.find);
+            let all: Vec<&clips::Entry> = if self.find.trim().is_empty() { clips::built_in().iter().collect() } else { near.iter().map(|x| x.1).collect() };
+            for h in &self.hits { add(ui, &h.title, format!("{:.1} s, {}, {}", h.seconds, h.by, h.license)); }
+            for e in all { add(ui, &e.name, format!("Built in, {}, {}", e.by, e.license)); }
+            if self.looking.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Searching Wikimedia Commons…"); }); }
+            if let Some(e) = &self.trouble { ui.add(Label::new(RichText::new(e).color(DIM)).wrap()); }
         }));
-        if let Some(a) = run { let quiet = a.get("preset").is_none(); if let Err(e) = agent::run(ed, "sound", &a) { ed.err(e); } if quiet { ed.cues.clear(); } }
+        if let Some(a) = run { let quiet = a.get("recording").is_none(); match agent::run(ed, "sound", &a) { Err(e) => ed.err(e), Ok(agent::Out::Later(rx)) => { ed.say("Getting the recording"); self.jobs.push(Job { id: None, rx, at: Instant::now(), film: false }); } _ => {} } if quiet { ed.cues.clear(); } }
         self.sounds_open = open;
     }
 }

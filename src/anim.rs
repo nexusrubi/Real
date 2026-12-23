@@ -137,7 +137,7 @@ impl Editor {
         let n = self.scene.clip.length.max(1) as f32;
         let t = self.at + dt * FPS;
         // Sounds whose moment has just come. One that keeps going is started once and stopped with the playback.
-        for s in self.scene.sounds.clone() { for p in &s.plays { let f = p * FPS; if (f >= self.at && f < t || t >= n && self.scene.clip.looped && f < t - n) && !(s.looped && !self.going.insert(s.name.clone())) { let x = self.tone(&s); let x = if s.looped { let k = ((120.0 / s.length) as usize).clamp(1, 60); std::sync::Arc::new(x.repeat(k)) } else { x }; self.cues.push(x); } } }
+        for s in self.scene.sounds.clone() { let lead = s.lead(); for p in &s.plays { let f = ((p - lead) * FPS).max(0.0); if (f >= self.at && f < t || t >= n && self.scene.clip.looped && f < t - n) && !(s.looped && !self.going.insert(s.name.clone())) { let x = self.tone(&s); let x = if s.looped { let k = ((120.0 / s.length) as usize).clamp(1, 60); std::sync::Arc::new(x.repeat(k)) } else { x }; self.cues.push(x); } } }
         if t >= n && !self.scene.clip.looped { self.play = false; }
         self.seek(if t < n { t } else if self.scene.clip.looped { t % n } else { n });
     }

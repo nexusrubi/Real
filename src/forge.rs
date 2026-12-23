@@ -54,7 +54,7 @@ fn melt(a: f32, b: f32, k: f32) -> f32 { if k <= 1e-6 { return a.min(b); } let h
 
 /// Colors and fur over a sculpted skin.
 #[derive(Default)]
-pub struct Coat { pub base: String, /** How gently colors run into each other. */ pub soft: Option<f32>, pub fur: f32, pub count: Option<usize>, /** The way the fur lies. */ pub comb: Vec3 }
+pub struct Coat { pub base: String, /** How gently colors run into each other. */ pub soft: Option<f32>, pub fur: f32, /** Size of overlapping scales. */ pub scales: f32, pub count: Option<usize>, /** The way the fur lies. */ pub comb: Vec3 }
 const WIDE: u32 = 128; const TALL: u32 = 16;
 fn hex(s: &str) -> Result<[f32; 3], String> { let h = s.trim_start_matches('#'); let n = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).ok_or_else(|| format!("\"{s}\" isn't a hex color"))?; Ok([(n >> 16) as f32, (n >> 8 & 255) as f32, (n & 255) as f32]) }
 /// Every pair of colors gets a strip that runs from one to the other, darker at one edge and lighter at the other.
@@ -117,7 +117,7 @@ pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, s
     if m.faces.is_empty() { return Err("nothing was left of the shapes".into()); }
     // Pull every point onto the true surface, which keeps small features crisp.
     for p in &mut m.pos { for _ in 0..3 { let f = at(*p); let e = h * 0.25; let n = Vec3::new(at(*p + Vec3::X * e) - f, at(*p + Vec3::Y * e) - f, at(*p + Vec3::Z * e) - f) / e; let q = n.length_squared(); if q < 0.05 { break; } let s = n * (f / q); *p -= s.clamp_length_max(h * 0.5); } }
-    if v.iter().all(|s| s.b.color.is_none()) && coat.fur <= 0.0 { ops::uv_box(&mut m, None, 1.0 / (hi - lo).max_element()); return Ok((m, None)); }
+    if v.iter().all(|s| s.b.color.is_none()) && coat.fur <= 0.0 && coat.scales <= 0.0 { ops::uv_box(&mut m, None, 1.0 / (hi - lo).max_element()); return Ok((m, None)); }
     let mut names: Vec<String> = vec![coat.base.to_uppercase()];
     let of: Vec<Option<usize>> = v.iter().map(|s| s.b.color.as_ref().map(|c| { let c = c.to_uppercase(); names.iter().position(|n| *n == c).unwrap_or_else(|| { names.push(c); names.len() - 1 }) })).collect();
     if names.len() > 10 { return Err("one sculpt can have 10 colors at most".into()); }
@@ -152,12 +152,54 @@ pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, s
     // Uneven tone, as skin and fur have.
     let tone = |p: Vec3| 0.55 + 0.1 * noise3(p / size * 14.0, seed + 3) + 0.07 * noise3(p / size * 60.0, seed + 5);
     for f in &mut m.faces { let id: Vec<usize> = f.v.iter().map(|i| *i as usize).collect(); let w: Vec<&[f32; 10]> = id.iter().map(|i| &all[*i].0).collect(); let l: Vec<f32> = id.iter().map(|i| tone(m.pos[*i])).collect(); place(&w, &l, f); }
+    if coat.scales > 0.0 {
+        let tris: Vec<([Vec3; 3], f32)> = m.faces.iter().flat_map(|f| (1..f.v.len() - 1).map(|k| [f.v[0], f.v[k], f.v[k + 1]])).map(|t| { let t = t.map(|i| m.pos[i as usize]); (t, (t[1] - t[0]).cross(t[2] - t[0]).length() * 0.5) }).collect();
+        let mut sum = 0.0;
+        let run: Vec<f32> = tris.iter().map(|t| { sum += t.1; sum }).collect();
+        let most = coat.count.unwrap_or(16_000).clamp(1, 30_000);
+        let s0 = coat.scales.max((sum / most as f32).sqrt() * 0.9);
+        let mut r = { let mut k = 0u32; move || { k += 1; unit(k, seed.wrapping_add(431)) } };
+        let comb = coat.comb.normalize_or(Vec3::new(0.0, 1.0, -0.15).normalize());
+        // Close together but never piled up.
+        let cell = s0 * 0.62;
+        let mut taken: std::collections::HashMap<[i32; 3], Vec<(Vec3, f32)>> = Default::default();
+        let mut made = 0;
+        for _ in 0..most * 14 {
+            if made >= most { break; }
+            let pick = r() * sum;
+            let ([a, b, c], _) = tris[run.partition_point(|x| *x < pick).min(tris.len() - 1)];
+            let (mut x, mut y) = (r(), r()); if x + y > 1.0 { (x, y) = (1.0 - x, 1.0 - y); }
+            let p = a + (b - a) * x + (c - a) * y;
+            let (w, k) = mix(p);
+            if k < 0.15 { continue; }
+            let len = s0 * k.min(2.5) * (0.92 + 0.16 * r());
+            let g = (p / cell).floor().as_ivec3();
+            let gap = len * 0.6;
+            let z = (gap / cell).ceil() as i32;
+            if (-z..=z).any(|i| (-z..=z).any(|j| (-z..=z).any(|k| taken.get(&[g.x + i, g.y + j, g.z + k]).is_some_and(|l| l.iter().any(|q| q.0.distance(p) < gap.min(q.1).max(gap * 0.6)))))) { continue; }
+            taken.entry(g.to_array()).or_default().push((p, gap));
+            made += 1;
+            let nrm = (b - a).cross(c - a).normalize_or(Vec3::Z);
+            let go = (comb - nrm * comb.dot(nrm)).normalize_or(nrm.any_orthonormal_vector());
+            let side = nrm.cross(go);
+            let at = m.pos.len() as u32;
+            let q = |f: f32, s: f32, u: f32| p + go * (f * len) + side * (s * len) + nrm * (u * len);
+            m.pos.extend([q(-0.45, 0.0, -0.09), q(0.0, -0.47, -0.04), q(0.0, 0.47, -0.04), q(0.42, -0.3, 0.0), q(0.42, 0.3, 0.0), q(0.74, 0.0, 0.02), q(0.16, 0.0, 0.085)]);
+            let t = tone(p) - 0.08 + 0.42 * (r() - 0.5);
+            for (v, l) in [([0u32, 1, 6], [-0.45f32, -0.3, 0.12]), ([1, 3, 6], [-0.3, 0.05, 0.12]), ([3, 5, 6], [0.05, 0.32, 0.12]), ([5, 4, 6], [0.32, 0.05, 0.12]), ([4, 2, 6], [0.05, -0.3, 0.12]), ([2, 0, 6], [-0.3, -0.45, 0.12])] {
+                let mut f = Face::new(&v.map(|i| at + i));
+                let l = l.map(|x| t + x);
+                place(&[&w; 3], &l, &mut f);
+                m.faces.push(f);
+            }
+        }
+    }
     if coat.fur > 0.0 {
         let tris: Vec<([u32; 3], f32)> = m.faces.iter().flat_map(|f| (1..f.v.len() - 1).map(|k| [f.v[0], f.v[k], f.v[k + 1]])).map(|t| { let [a, b, c] = t.map(|i| m.pos[i as usize]); (t, (b - a).cross(c - a).length() * 0.5) }).collect();
         let area: f32 = tris.iter().map(|t| t.1).sum();
         let many = coat.count.unwrap_or((area / (coat.fur * 0.16).powi(2)) as usize).clamp(1, 30000);
         let (each, mut left) = (area / many as f32, 0.0);
-        let mut r = { let mut k = 0u32; move || { k += 1; ops::hash(k, seed.wrapping_add(901)) } };
+        let mut r = { let mut k = 0u32; move || { k += 1; unit(k, seed.wrapping_add(901)) } };
         let comb = coat.comb.normalize_or(Vec3::new(0.0, 1.0, -0.5).normalize());
         for (t, a) in tris {
             left += a / each;
@@ -196,10 +238,12 @@ pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, s
     }
     Ok((m, Some(palette(&cols))))
 }
+/// An even spread from 0 to 1.
+fn unit(i: u32, seed: u32) -> f32 { ops::hash(i, seed) * 0.5 + 0.5 }
 fn noise3(p: Vec3, s: u32) -> f32 {
     let (i, f) = (p.floor(), p - p.floor());
     let f = f * f * (Vec3::splat(3.0) - f * 2.0);
-    let v = |x: i32, y: i32, z: i32| ops::hash((i.x as i32 + x).wrapping_mul(73_856_093) as u32 ^ (i.y as i32 + y).wrapping_mul(19_349_663) as u32 ^ (i.z as i32 + z).wrapping_mul(83_492_791) as u32, s);
+    let v = |x: i32, y: i32, z: i32| unit((i.x as i32 + x).wrapping_mul(73_856_093) as u32 ^ (i.y as i32 + y).wrapping_mul(19_349_663) as u32 ^ (i.z as i32 + z).wrapping_mul(83_492_791) as u32, s);
     let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let q = |z| l(l(v(0, 0, z), v(1, 0, z), f.x), l(v(0, 1, z), v(1, 1, z), f.x), f.y);
     l(q(0), q(1), f.z) * 2.0 - 1.0

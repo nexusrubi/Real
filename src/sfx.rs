@@ -16,7 +16,12 @@ pub enum Stuff { Wood, Metal, Glass, Stone, Plastic, Drum, Dirt }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Layer {
-    pub name: String, pub on: bool, pub kind: Kind, pub material: Stuff,
+    pub name: String, pub on: bool,
+    /// The recording it plays. Older projects have none, and work theirs out from the settings below.
+    #[serde(skip_serializing_if = "String::is_empty")] pub recording: String,
+    /// Seconds into the recording to begin, how fast it plays (which also shifts its pitch), and how muffled it is, 0 to 1.
+    pub start: f32, pub speed: f32, pub muffle: f32, pub reverse: bool,
+    pub kind: Kind, pub material: Stuff,
     pub at: f32, pub length: f32, pub volume: f32,
     /// Start and end. For an impact, the lowest tone of the body; for air, the middle of the noise; for an engine, firings a second.
     pub pitch: [f32; 2],
@@ -34,7 +39,7 @@ pub struct Layer {
     pub pan: [f32; 2],
 }
 impl Default for Layer {
-    fn default() -> Self { Layer { name: "Layer".into(), on: true, kind: Kind::Impact, material: Stuff::Wood, at: 0.0, length: 1.0, volume: 0.8, pitch: [200.0, 200.0], attack: 0.0, fade: 1.0, bright: 0.5, rough: 0.3, repeat: 1, gap: 0.5, uneven: 0.1, density: 20.0, pan: [0.0, 0.0] } }
+    fn default() -> Self { Layer { name: "Layer".into(), on: true, recording: String::new(), start: 0.0, speed: 1.0, muffle: 0.0, reverse: false, kind: Kind::Impact, material: Stuff::Wood, at: 0.0, length: 1.0, volume: 0.8, pitch: [200.0, 200.0], attack: 0.0, fade: 1.0, bright: 0.5, rough: 0.3, repeat: 1, gap: 0.5, uneven: 0.1, density: 20.0, pan: [0.0, 0.0] } }
 }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -58,28 +63,55 @@ impl Sound {
         self.plays.retain(|t| (0.0..=120.0).contains(t));
         self.plays.truncate(200);
         for l in &mut self.layers {
-            lim(&mut l.at, 0.0, MAX_SECONDS); lim(&mut l.length, 0.005, MAX_SECONDS); lim(&mut l.volume, 0.0, 2.0);
+            lim(&mut l.at, 0.0, MAX_SECONDS); lim(&mut l.length, if l.recording.is_empty() { 0.005 } else { 0.0 }, MAX_SECONDS); lim(&mut l.start, 0.0, 60.0); lim(&mut l.speed, 0.1, 6.0); lim(&mut l.muffle, 0.0, 1.0); lim(&mut l.volume, 0.0, 2.0);
             for p in &mut l.pitch { lim(p, 1.0, 16_000.0); }
             lim(&mut l.attack, 0.0, 1.0); lim(&mut l.fade, 0.0, 20.0); lim(&mut l.bright, 0.0, 1.0); lim(&mut l.rough, 0.0, 1.0);
             l.repeat = l.repeat.clamp(1, 200); lim(&mut l.gap, 0.01, 10.0); lim(&mut l.uneven, 0.0, 1.0); lim(&mut l.density, 0.1, 2000.0);
             for p in &mut l.pan { lim(p, -1.0, 1.0); }
         }
     }
+    /// Seconds before its first strike is heard. Sounds are started this much early, so they land on the beat.
+    pub fn lead(&self) -> f32 { self.layers.iter().filter(|l| l.on && !l.recording.is_empty()).flat_map(|l| crate::clips::takes(&l.recording).into_iter().map(move |t| early(l, &t))).fold(0.0, f32::max) }
+    /// How long it needs to be for everything in it to be heard.
+    pub fn natural(&self) -> f32 {
+        let f = |l: &Layer| l.at + (l.repeat - 1) as f32 * l.gap + if l.length > 0.0 { l.length } else { crate::clips::takes(&l.recording).iter().map(|t| (t.len() as f32 / R - l.start).max(0.05) / l.speed).fold(0.05, f32::max) };
+        self.layers.iter().filter(|l| l.on).map(f).fold(0.05, f32::max).min(MAX_SECONDS)
+    }
     /// Stereo, interleaved.
     pub fn render(&self) -> Vec<f32> {
         let n = (self.length * R) as usize;
         let tail = if self.looped { 0 } else { (self.room * (0.4 + self.space * 3.0) * R) as usize };
         let mut o = vec![[0.0f32; 2]; n + tail];
+        let lead = self.lead();
         for (i, l) in self.layers.iter().enumerate().filter(|(_, l)| l.on) {
             let mut r = Rng(self.seed.wrapping_mul(7919).wrapping_add(i as u32 * 104_729) | 1);
             let mut at = l.at;
+            let tapes = if l.recording.is_empty() { vec![] } else { crate::clips::takes(&l.recording) };
+            let mut last = None;
             for k in 0..l.repeat {
-                let s = (at * R) as usize;
+                let mut s = (at * R) as usize;
                 if s >= n { break; }
                 let m = ((l.length * R) as usize).min(n + tail - s).max(1);
                 // No two hits are ever quite the same.
                 let v = if l.repeat > 1 { 1.0 - r.up() * 0.35 * l.uneven.max(0.15) } else { 1.0 };
-                let b = one(l, m, 1.0 + if k > 0 { r.both() * 0.08 * (0.3 + l.uneven) } else { 0.0 }, &mut r);
+                let tune = 1.0 + if k > 0 { r.both() * 0.08 * (0.3 + l.uneven) } else { 0.0 };
+                if !l.recording.is_empty() {
+                    if tapes.is_empty() { break; }
+                    let t = if tapes.len() > 1 { let mut t = r.0 as usize % tapes.len(); if Some(t) == last { t = (t + 1) % tapes.len(); } last = Some(t); r.up(); &tapes[t] } else { &tapes[0] };
+                    // Every layer strikes together, however long its recording takes to get going.
+                    s += ((lead - early(l, t)).max(0.0) * R) as usize;
+                    if s >= n + tail { break; }
+                    let b = tape(l, t, tune, n + tail - s);
+                    let m = b.len();
+                    for (j, x) in b.iter().enumerate() {
+                        let p = l.pan[0] + (l.pan[1] - l.pan[0]) * j as f32 / m as f32;
+                        let g = v * l.volume;
+                        o[s + j][0] += x[0] * g * (1.0 - p).min(1.0); o[s + j][1] += x[1] * g * (1.0 + p).min(1.0);
+                    }
+                    at += l.gap * (1.0 + r.both() * l.uneven);
+                    continue;
+                }
+                let b = one(l, m, tune, &mut r);
                 for (j, x) in b.iter().enumerate() {
                     let p = l.pan[0] + (l.pan[1] - l.pan[0]) * j as f32 / m as f32;
                     let a = (p + 1.0) * PI / 4.0;
@@ -94,6 +126,8 @@ impl Sound {
         if self.looped { let f = (n / 8).min(RATE as usize / 2); let c = o.clone(); for i in 0..f { let t = i as f32 / f as f32; for k in 0..2 { o[i][k] = c[i][k] * t.sqrt() + c[n - f + i][k] * (1.0 - t).sqrt(); } } o.truncate(n - f); }
         // Loud parts bend instead of clipping, the way air and speakers do.
         let top = o.iter().flatten().fold(1e-6f32, |a, x| a.max(x.abs()));
+        // Recordings keep the strength they were given, so a quiet sound stays quiet.
+        if self.layers.iter().any(|l| !l.recording.is_empty()) { return o.into_iter().flatten().map(|x| { let x = x * self.volume; if x.abs() > 0.6 { x.signum() * (0.6 + 0.32 * ((x.abs() - 0.6) / 0.32).tanh()) } else { x } }).collect(); }
         let k = 1.5 / top;
         o.into_iter().flatten().map(|x| (x * k).tanh() / 1.5f32.tanh() * 0.89 * self.volume).collect()
     }
@@ -276,6 +310,38 @@ fn one(l: &Layer, n: usize, tune: f32, r: &mut Rng) -> Vec<f32> {
 }
 
 /// First echoes off the walls, then a dense tail that loses its high tones, different in each ear.
+/// How long a recording takes to strike. Slow swells have no strike to wait for.
+fn early(l: &Layer, t: &[[f32; 2]]) -> f32 {
+    if l.reverse || l.start > 0.0 { return 0.0; }
+    let w = RATE as usize / 200;
+    let e: Vec<f32> = t.chunks(w).take(200).map(|c| c.iter().flatten().fold(0.0f32, |a, x| a.max(x.abs()))).collect();
+    let top = t.iter().flatten().fold(0.0f32, |a, x| a.max(x.abs()));
+    let k = e.iter().position(|x| *x > top * 0.5).unwrap_or(0) as f32 * 0.005 / l.speed;
+    if k < 0.3 { k } else { 0.0 }
+}
+/// A recording as the layer wants it: cut, sped up or slowed, turned around, muffled, and faded at its ends.
+fn tape(l: &Layer, t: &[[f32; 2]], tune: f32, room: usize) -> Vec<[f32; 2]> {
+    let from = ((l.start * R) as usize).min(t.len().saturating_sub(200));
+    let t = &t[from..];
+    let speed = (l.speed * tune).max(0.05) as f64;
+    let own = ((t.len() as f64 / speed) as usize).max(1);
+    let want = if l.length > 0.0 { (l.length * R) as usize } else { own };
+    // Overlap copies where more is wanted than there is.
+    let lap = (own / 5).min(RATE as usize / 2);
+    let turn = own - lap;
+    let n = want.min(room).max(1);
+    let get = |i: usize| -> [f32; 2] { let i = if l.reverse { own - 1 - i } else { i }; let x = i as f64 * speed; let j = x as usize; let k = (x - j as f64) as f32; let (a, b) = (t[j.min(t.len() - 1)], t[(j + 1).min(t.len() - 1)]); [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k] };
+    let fill = want > own + own / 20;
+    let mut o: Vec<[f32; 2]> = (0..n).map(|i| {
+        if !fill || turn < 50 { return if i < own { get(i) } else { [0.0; 2] }; }
+        let i = if i < own { i } else { lap + (i - lap) % turn };
+        if i >= turn { let k = (i - turn) as f32 / lap as f32; let (a, b) = (get(i), get(i - turn)); let (p, q) = ((1.0 - k).sqrt(), k.sqrt()); [a[0] * p + b[0] * q, a[1] * p + b[1] * q] } else { get(i) }
+    }).collect();
+    if l.muffle > 0.0 { let hz = 18_000.0 * 0.012f32.powf(l.muffle); let mut b = [Band::default(); 2]; for x in &mut o { for k in 0..2 { x[k] = b[k].run(x[k], hz, 0.7).0; } } }
+    let (up, down) = (((l.attack * n as f32) as usize).max(40), (n / 4).min(RATE as usize / 40).max(1));
+    for i in 0..n { let g = (i as f32 / up as f32).min(1.0) * ((n - i) as f32 / down as f32).min(1.0); o[i][0] *= g; o[i][1] *= g; }
+    o
+}
 fn room(o: &mut [[f32; 2]], wet: f32, space: f32, looped: bool) {
     let size = 0.35 + space * 1.9;
     let t60 = 0.25 + space * space * 4.5;
@@ -300,38 +366,11 @@ fn room(o: &mut [[f32; 2]], wet: f32, space: f32, looped: bool) {
     }
 }
 
-pub const PRESETS: [&str; 24] = ["Explosion", "Gunshot", "Thunder", "Fire", "Rain", "Wind", "Splash", "Stream", "Footsteps", "Door", "Wood knock", "Metal clang", "Sword", "Glass break", "Rock fall", "Whoosh", "Car engine", "Helicopter", "Train", "Roller coaster", "Roar", "Drum", "Bell", "Machine"];
-pub fn preset(name: &str) -> Option<Sound> {
-    use {Kind::*, Stuff::*};
-    let name = PRESETS.iter().find(|p| p.eq_ignore_ascii_case(name))?;
-    let l = |name: &str, kind: Kind, at: f32, length: f32, volume: f32, pitch: [f32; 2]| Layer { name: name.into(), kind, at, length, volume, pitch, ..Default::default() };
-    let (length, looped, room, space, layers) = match *name {
-        "Explosion" => (4.0, false, 0.35, 0.75, vec![Layer { bright: 0.9, rough: 0.8, fade: 0.7, ..l("Blast", Blast, 0.0, 3.6, 1.0, [60.0, 26.0]) }, Layer { bright: 0.6, rough: 0.6, density: 70.0, attack: 0.1, fade: 1.2, ..l("Debris", Crackle, 0.25, 3.2, 0.35, [1400.0, 700.0]) }, Layer { material: Stone, repeat: 14, gap: 0.16, uneven: 0.8, rough: 0.9, ..l("Falling bits", Impact, 0.7, 0.2, 0.22, [320.0, 300.0]) }]),
-        "Gunshot" => (1.6, false, 0.45, 0.7, vec![Layer { bright: 1.0, rough: 0.6, fade: 2.6, ..l("Shot", Blast, 0.0, 0.55, 1.0, [120.0, 45.0]) }, Layer { material: Metal, bright: 0.6, fade: 5.0, ..l("Action", Impact, 0.09, 0.15, 0.13, [1300.0, 1300.0]) }]),
-        "Thunder" => (7.0, false, 0.4, 1.0, vec![Layer { bright: 0.8, rough: 1.0, fade: 1.4, ..l("Crack", Blast, 0.0, 1.6, 0.8, [80.0, 40.0]) }, Layer { bright: 0.05, rough: 1.0, fade: 0.35, attack: 0.08, ..l("Rumble", Air, 0.2, 6.6, 0.9, [75.0, 45.0]) }, Layer { bright: 0.2, rough: 1.0, fade: 0.8, repeat: 4, gap: 0.9, uneven: 0.7, ..l("Rolls", Blast, 0.7, 2.6, 0.45, [48.0, 28.0]) }]),
-        "Fire" => (6.0, true, 0.08, 0.2, vec![Layer { bright: 0.25, rough: 0.7, fade: 0.0, ..l("Roar", Air, 0.0, 6.0, 0.5, [210.0, 210.0]) }, Layer { bright: 0.8, rough: 0.35, density: 22.0, fade: 0.0, ..l("Crackle", Crackle, 0.0, 6.0, 0.75, [2600.0, 2600.0]) }, Layer { material: Wood, repeat: 12, gap: 0.5, uneven: 0.9, bright: 0.8, fade: 3.0, ..l("Pops", Impact, 0.2, 0.08, 0.35, [900.0, 700.0]) }]),
-        "Rain" => (6.0, true, 0.1, 0.4, vec![Layer { bright: 0.7, rough: 0.12, fade: 0.0, ..l("Hiss", Air, 0.0, 6.0, 0.5, [4200.0, 4200.0]) }, Layer { bright: 0.8, rough: 0.5, density: 420.0, fade: 0.0, ..l("Drops", Crackle, 0.0, 6.0, 0.5, [3400.0, 3400.0]) }, Layer { density: 26.0, rough: 0.4, fade: 0.0, ..l("Puddles", Water, 0.0, 6.0, 0.3, [1500.0, 1500.0]) }]),
-        "Wind" => (8.0, true, 0.15, 0.6, vec![Layer { bright: 0.1, rough: 0.85, fade: 0.0, pan: [-0.3, 0.3], ..l("Gusts", Air, 0.0, 8.0, 0.9, [320.0, 380.0]) }, Layer { bright: 0.0, rough: 0.6, fade: 0.0, pan: [0.4, -0.4], ..l("Whistle", Air, 0.0, 8.0, 0.25, [950.0, 850.0]) }]),
-        "Splash" => (2.2, false, 0.2, 0.4, vec![Layer { bright: 0.5, rough: 0.5, fade: 1.8, attack: 0.03, ..l("Slap", Air, 0.0, 0.9, 0.9, [900.0, 420.0]) }, Layer { density: 220.0, rough: 0.6, fade: 1.3, attack: 0.05, ..l("Spray", Water, 0.05, 1.7, 0.7, [900.0, 1500.0]) }, Layer { density: 14.0, rough: 0.9, fade: 0.8, ..l("Bubbles", Water, 0.25, 1.8, 0.5, [330.0, 420.0]) }]),
-        "Stream" => (6.0, true, 0.12, 0.3, vec![Layer { density: 260.0, rough: 0.7, fade: 0.0, ..l("Ripples", Water, 0.0, 6.0, 0.8, [850.0, 850.0]) }, Layer { density: 40.0, rough: 0.9, fade: 0.0, ..l("Gurgle", Water, 0.0, 6.0, 0.5, [320.0, 320.0]) }]),
-        "Footsteps" => (2.6, false, 0.18, 0.25, vec![Layer { material: Dirt, repeat: 4, gap: 0.56, uneven: 0.06, bright: 0.25, rough: 0.8, ..l("Heel", Impact, 0.05, 0.16, 1.0, [95.0, 80.0]) }, Layer { repeat: 4, gap: 0.56, uneven: 0.06, bright: 0.6, density: 260.0, attack: 0.2, fade: 1.6, ..l("Grit", Crackle, 0.08, 0.2, 0.4, [2300.0, 1900.0]) }]),
-        "Door" => (2.2, false, 0.35, 0.4, vec![Layer { material: Wood, bright: 0.55, rough: 0.8, attack: 0.3, fade: 0.4, ..l("Creak", Scrape, 0.0, 1.15, 0.4, [260.0, 390.0]) }, Layer { material: Wood, bright: 0.2, rough: 0.6, ..l("Slam", Impact, 1.25, 0.6, 1.0, [82.0, 78.0]) }, Layer { material: Metal, fade: 6.0, repeat: 2, gap: 0.05, ..l("Latch", Impact, 1.28, 0.12, 0.3, [1700.0, 1700.0]) }]),
-        "Wood knock" => (1.2, false, 0.2, 0.25, vec![Layer { material: Wood, repeat: 3, gap: 0.2, uneven: 0.08, bright: 0.35, ..l("Knock", Impact, 0.02, 0.3, 1.0, [210.0, 205.0]) }]),
-        "Metal clang" => (3.0, false, 0.3, 0.5, vec![Layer { material: Metal, bright: 0.6, fade: 0.8, ..l("Clang", Impact, 0.0, 2.6, 1.0, [340.0, 338.0]) }]),
-        "Sword" => (2.2, false, 0.25, 0.45, vec![Layer { bright: 0.5, attack: 0.6, fade: 1.5, ..l("Swing", Air, 0.0, 0.28, 0.35, [700.0, 2600.0]) }, Layer { material: Metal, bright: 0.95, rough: 0.6, fade: 1.2, ..l("Blades meet", Impact, 0.2, 1.8, 1.0, [930.0, 925.0]) }, Layer { material: Metal, bright: 0.9, rough: 0.8, fade: 1.8, ..l("Slide", Scrape, 0.21, 0.5, 0.3, [2100.0, 2900.0]) }]),
-        "Glass break" => (2.4, false, 0.25, 0.35, vec![Layer { material: Glass, bright: 0.9, rough: 1.0, fade: 3.0, ..l("Crack", Impact, 0.0, 0.3, 1.0, [780.0, 780.0]) }, Layer { material: Glass, bright: 0.9, repeat: 38, gap: 0.035, uneven: 0.95, fade: 2.0, ..l("Shards", Impact, 0.03, 0.35, 0.4, [2400.0, 2400.0]) }, Layer { bright: 1.0, density: 160.0, fade: 1.6, ..l("Dust", Crackle, 0.0, 1.4, 0.3, [6800.0, 5200.0]) }]),
-        "Rock fall" => (4.0, false, 0.3, 0.6, vec![Layer { material: Stone, repeat: 34, gap: 0.09, uneven: 0.9, bright: 0.35, rough: 0.9, ..l("Rocks", Impact, 0.0, 0.25, 0.8, [150.0, 130.0]) }, Layer { bright: 0.3, density: 240.0, attack: 0.15, fade: 1.0, ..l("Gravel", Crackle, 0.1, 3.6, 0.5, [1100.0, 800.0]) }, Layer { bright: 0.0, rough: 0.9, attack: 0.1, fade: 0.8, ..l("Rumble", Air, 0.0, 3.6, 0.6, [80.0, 55.0]) }]),
-        "Whoosh" => (0.9, false, 0.12, 0.3, vec![Layer { bright: 0.35, rough: 0.2, attack: 0.5, fade: 1.3, pan: [-0.8, 0.8], ..l("Pass", Air, 0.0, 0.8, 1.0, [420.0, 950.0]) }]),
-        "Car engine" => (5.0, true, 0.1, 0.25, vec![Layer { bright: 0.4, rough: 0.45, fade: 0.0, ..l("Engine", Engine, 0.0, 5.0, 1.0, [52.0, 52.0]) }, Layer { bright: 0.2, rough: 0.2, fade: 0.0, ..l("Intake", Air, 0.0, 5.0, 0.15, [420.0, 420.0]) }]),
-        "Helicopter" => (4.0, true, 0.15, 0.6, vec![Layer { bright: 0.2, rough: 0.2, fade: 0.0, ..l("Blades", Engine, 0.0, 4.0, 1.0, [11.0, 11.0]) }, Layer { bright: 0.3, rough: 0.5, fade: 0.0, ..l("Wash", Air, 0.0, 4.0, 0.35, [300.0, 300.0]) }, Layer { bright: 0.8, rough: 0.1, fade: 0.0, ..l("Turbine", Engine, 0.0, 4.0, 0.12, [410.0, 410.0]) }]),
-        "Train" => (4.8, true, 0.2, 0.5, vec![Layer { material: Metal, repeat: 12, gap: 0.4, uneven: 0.02, bright: 0.3, rough: 0.7, fade: 4.0, ..l("Joints", Impact, 0.0, 0.3, 0.8, [130.0, 125.0]) }, Layer { bright: 0.05, rough: 0.3, fade: 0.0, ..l("Rolling", Air, 0.0, 4.8, 0.7, [130.0, 130.0]) }, Layer { material: Metal, bright: 0.4, rough: 0.5, fade: 0.0, ..l("Rails", Scrape, 0.0, 4.8, 0.1, [900.0, 900.0]) }]),
-        "Roller coaster" => (8.0, false, 0.2, 0.6, vec![Layer { material: Metal, repeat: 26, gap: 0.12, uneven: 0.04, bright: 0.45, rough: 0.7, fade: 5.0, ..l("Chain lift", Impact, 0.0, 0.14, 0.6, [260.0, 255.0]) }, Layer { bright: 0.15, rough: 0.25, attack: 0.5, fade: 0.7, pan: [-0.7, 0.7], ..l("Rush", Air, 3.0, 5.0, 0.9, [170.0, 480.0]) }, Layer { material: Metal, bright: 0.35, rough: 0.6, attack: 0.4, fade: 0.8, pan: [-0.7, 0.7], ..l("Wheels", Scrape, 3.1, 4.6, 0.35, [320.0, 620.0]) }]),
-        "Roar" => (2.8, false, 0.35, 0.7, vec![Layer { bright: 0.6, rough: 0.75, attack: 0.18, fade: 0.5, ..l("Throat", Growl, 0.0, 2.4, 1.0, [92.0, 58.0]) }, Layer { bright: 0.3, rough: 0.9, attack: 0.22, fade: 0.7, ..l("Chest", Growl, 0.03, 2.5, 0.6, [47.0, 33.0]) }, Layer { bright: 0.4, rough: 0.6, attack: 0.25, fade: 0.8, ..l("Breath", Air, 0.0, 2.6, 0.25, [900.0, 600.0]) }]),
-        "Drum" => (1.6, false, 0.25, 0.4, vec![Layer { material: Drum, bright: 0.25, rough: 0.4, ..l("Drum", Impact, 0.0, 1.2, 1.0, [105.0, 72.0]) }]),
-        "Bell" => (6.0, false, 0.3, 0.7, vec![Layer { material: Metal, bright: 0.35, rough: 0.05, fade: 0.25, ..l("Bell", Impact, 0.0, 5.8, 1.0, [262.0, 262.0]) }]),
-        _ => (4.0, true, 0.2, 0.4, vec![Layer { bright: 0.35, rough: 0.2, fade: 0.0, ..l("Motor", Engine, 0.0, 4.0, 0.7, [97.0, 97.0]) }, Layer { material: Metal, repeat: 8, gap: 0.5, uneven: 0.01, bright: 0.4, fade: 4.0, ..l("Press", Impact, 0.1, 0.35, 0.8, [180.0, 170.0]) }, Layer { repeat: 8, gap: 0.5, uneven: 0.01, bright: 0.6, attack: 0.1, fade: 2.0, ..l("Steam", Air, 0.32, 0.22, 0.35, [5200.0, 3800.0]) }]),
-    };
-    Some(Sound { name: name.to_string(), length, looped, room, space, layers, ..Default::default() })
+/// A sound that is one recording as it is.
+pub fn plain(name: &str, recording: &str) -> Sound {
+    let mut s = Sound { name: name.into(), room: 0.0, layers: vec![Layer { name: recording.into(), recording: recording.into(), length: 0.0, volume: 1.0, ..Default::default() }], ..Default::default() };
+    s.length = s.natural();
+    s
 }
 
 /// The picture of a sound, for an AI that can't listen: loudness and pitch over time, in words and numbers.
@@ -348,24 +387,33 @@ pub fn describe(s: &[f32]) -> serde_json::Value {
 mod t {
     use super::*;
     #[test]
-    fn every_preset_is_loud_clean_and_natural() {
-        for p in PRESETS {
-            let s = preset(p).unwrap();
-            let t = std::time::Instant::now();
+    fn every_recording_plays_clean() {
+        for e in crate::clips::built_in() {
+            let s = plain(&e.name, &e.name);
             let o = s.render();
-            let ms = t.elapsed().as_millis();
-            assert!(o.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{p}");
-            let top = o.iter().fold(0.0f32, |a, x| a.max(x.abs()));
-            assert!(top > 0.5, "{p} {top}");
-            if !s.looped { assert!(o[o.len() - 200..].iter().all(|x| x.abs() < 0.03), "{p} pops at the end"); }
-            // A beep keeps nearly all its strength in one tone. Compare a slice with itself a cycle later.
-            let m: Vec<f32> = o.chunks_exact(2).map(|c| c[0]).skip(2000).take(4096).collect();
-            let e = m.iter().map(|x| x * x).sum::<f32>().max(1e-9);
-            let same = (20..1500).map(|d| m.iter().zip(&m[d..]).map(|(a, b)| a * b).sum::<f32>() / e).fold(0.0f32, f32::max);
-            println!("{p}: {ms} ms, peak {top:.2}, sameness {same:.2}");
+            assert!(o.iter().all(|x| x.is_finite() && x.abs() <= 1.0), "{}", e.name);
+            assert!(o.iter().fold(0.0f32, |a, x| a.max(x.abs())) > 0.14, "{}", e.name);
+            assert!(o[o.len() - 100..].iter().all(|x| x.abs() < 0.05), "{} pops at the end", e.name);
         }
         let mut s = Sound { layers: vec![Layer { length: f32::NAN, ..Default::default() }; 40], length: 1e9, ..Default::default() };
         s.limit();
         assert!(s.layers.len() == MAX_LAYERS && s.length <= MAX_SECONDS && s.render().iter().all(|x| x.is_finite()));
+    }
+    #[test]
+    fn steps_differ_and_edits_work() {
+        let step = Layer { name: "Steps".into(), recording: "Footsteps gravel".into(), length: 0.0, repeat: 4, gap: 0.5, uneven: 0.0, ..Default::default() };
+        let mut s = Sound { room: 0.0, layers: vec![step.clone()], ..Default::default() };
+        s.length = s.natural();
+        assert!((1.5..2.2).contains(&s.length), "{}", s.length);
+        let o = s.render();
+        let part = |k: usize| &o[(k as f32 * 0.5 * R) as usize * 2..][..6000];
+        let differ = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32;
+        assert!(differ(part(0), part(1)) > 0.005 && differ(part(1), part(2)) > 0.005);
+        // Slower is longer, and a longer length fills up without gaps.
+        let slow = Sound { layers: vec![Layer { speed: 0.5, repeat: 1, ..step.clone() }], ..s.clone() }.natural();
+        let fast = Sound { layers: vec![Layer { repeat: 1, ..step }], ..s.clone() }.natural();
+        assert!(slow > fast * 1.8, "{slow} {fast}");
+        let long = Sound { length: 6.0, looped: true, room: 0.0, layers: vec![Layer { recording: "Gas leak".into(), length: 6.0, ..Default::default() }], ..Default::default() }.render();
+        assert!(long.chunks(4410).all(|c| c.iter().any(|x| x.abs() > 0.002)));
     }
 }

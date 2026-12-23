@@ -11,7 +11,7 @@ pub fn new_id() -> u64 { NEXT.fetch_add(1, Ordering::Relaxed) }
 /// Encoded image (PNG/JPEG/...), stored in the project as base64.
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Tex { pub name: String, #[serde(with = "b64")] pub bytes: Vec<u8>, #[serde(skip, default = "new_id")] pub id: u64 }
-mod b64 {
+pub(crate) mod b64 {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use serde::{Deserialize, Deserializer, Serializer};
     pub fn serialize<S: Serializer>(b: &[u8], s: S) -> Result<S::Ok, S::Error> { s.serialize_str(&STANDARD.encode(b)) }
@@ -53,17 +53,21 @@ pub struct Object {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub attach: Option<u64>,
     /// The point it turns around, in its own unscaled space.
     #[serde(default)] pub joint: Vec3,
+    /// A bone instead of a mesh, and where its far end is.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub bone: Option<Vec3>,
+    /// The bones that bend this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub skin: Option<Arc<crate::rig::Skin>>,
     /// The real transform, while the animator shows a posed one.
     #[serde(skip)] pub rest: Option<crate::anim::Pose>,
 }
 impl Object {
     pub fn new(name: &str, mesh: Mesh) -> Self {
-        Object { id: new_id(), name: name.into(), mesh: Arc::new(mesh), pos: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE, mods: vec![], mats: vec![Material::default()], visible: true, locked: false, prim: None, smooth_angle: 60.0, mesh_id: String::new(), credit: String::new(), fx: None, lamp: None, keys: vec![], attach: None, joint: Vec3::ZERO, rest: None }
+        Object { id: new_id(), name: name.into(), mesh: Arc::new(mesh), pos: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE, mods: vec![], mats: vec![Material::default()], visible: true, locked: false, prim: None, smooth_angle: 60.0, mesh_id: String::new(), credit: String::new(), fx: None, lamp: None, keys: vec![], attach: None, joint: Vec3::ZERO, bone: None, skin: None, rest: None }
     }
     pub fn effect(name: &str, e: crate::vfx::Effect) -> Self { Object { fx: Some(Arc::new(e)), ..Self::new(name, Mesh::default()) } }
     pub fn light(name: &str, l: crate::light::Lamp) -> Self { Object { lamp: Some(l), ..Self::new(name, Mesh::default()) } }
     /// Has no shape of its own.
-    pub fn soft(&self) -> bool { self.fx.is_some() || self.lamp.is_some() }
+    pub fn soft(&self) -> bool { self.fx.is_some() || self.lamp.is_some() || self.bone.is_some() }
     /// One number for effects, which have no separate width and height.
     pub fn even(&self) -> f32 { let s = self.scale.abs(); (s.x + s.y + s.z) / 3.0 }
     pub fn quat(&self) -> Quat { Quat::from_euler(EulerRot::ZYX, self.rot.z, self.rot.y, self.rot.x) }
@@ -86,6 +90,8 @@ impl Object {
 pub struct Scene {
     pub objects: Vec<Object>, #[serde(default)] pub sky: crate::light::Sky, #[serde(default)] pub clip: crate::anim::Clip,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub sounds: Vec<Arc<crate::sfx::Sound>>,
+    /// Recordings the sounds use that Real doesn't come with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub clips: Vec<Arc<crate::clips::Clip>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub refs: Vec<Arc<Ref>>,
 }
 /// A picture or video to work from, pinned in the studio.
@@ -135,6 +141,7 @@ impl Scene {
         s.sky.limit();
         s.clip.length = s.clip.length.clamp(1, crate::anim::MAX);
         for x in &mut s.sounds { Arc::make_mut(x).limit(); }
+        s.clips.retain(|c| crate::clips::learn(c).is_ok());
         for o in &mut s.objects {
             if let Some(e) = &mut o.fx { Arc::make_mut(e).limit(); }
             if let Some(l) = &mut o.lamp { l.limit(); }
