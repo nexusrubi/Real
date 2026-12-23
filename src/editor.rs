@@ -79,7 +79,7 @@ pub enum ModalKind {
     Op { axis: Option<(Vec3, Vec3)>, center: Vec3 },
 }
 
-struct Cached { mesh: Arc<Mesh>, mods: Vec<Modifier>, angle: f32, deps: Vec<(Arc<Mesh>, Mat4)>, lines: bool, mask: u64, eval: Arc<Mesh>, geo: Arc<Geo>, ver: u64 }
+struct Cached { mesh: Arc<Mesh>, mods: Vec<Modifier>, angle: f32, deps: Vec<(Arc<Mesh>, Mat4)>, lines: bool, mask: u64, eval: Arc<Mesh>, geo: Arc<Geo>, ver: u64, bb: (Vec3, Vec3) }
 
 pub struct Editor {
     pub scene: Scene,
@@ -123,6 +123,11 @@ pub struct Editor {
     /// The effects clock, in seconds.
     pub fx_t: f64,
     pub fx_play: bool,
+    /// The animator is open.
+    pub anim: bool,
+    pub play: bool,
+    /// Where the playhead is, in frames.
+    pub at: f32,
     cache: HashMap<u64, Cached>,
     ver: u64,
     ov: Option<(Arc<Mesh>, u64, Arc<Overlay>)>,
@@ -133,7 +138,7 @@ impl Editor {
         Editor {
             sel: scene.objects.last().map(|o| o.id).into_iter().collect(), scene, mode: Mode::Object, smode: SelMode::Vert, esel: Sel::default(), undo: vec![], redo: vec![], last: None, modal: None, tool: Tool::Move,
             cam: Camera::default(), shading: Shading::Solid, xray: false, wire: false, grid: true, checker: false, snap: false, snap_vert: false, snap_step: 0.25, pivot: Pivot::Median, local: false, prop_edit: false, prop_r: 1.0, cursor: Vec3::ZERO,
-            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, cache: HashMap::new(), ver: 1, ov: None,
+            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cache: HashMap::new(), ver: 1, ov: None,
         }
     }
     pub fn say(&mut self, s: impl Into<String>) { self.toast.push((s.into(), false, self.now)); }
@@ -143,7 +148,7 @@ impl Editor {
 
     // ---- history
     pub fn snapshot(&self) -> Snap { Snap { scene: self.scene.clone(), sel: self.sel.clone(), mode: self.mode, esel: self.esel.clone(), smode: self.smode } }
-    fn restore(&mut self, s: Snap) { self.scene = s.scene; self.sel = s.sel; self.mode = s.mode; self.esel = s.esel; self.smode = s.smode; self.stroke = None; }
+    fn restore(&mut self, s: Snap) { self.scene = s.scene; self.sel = s.sel; self.mode = s.mode; self.esel = s.esel; self.smode = s.smode; self.stroke = None; if self.anim { self.pose(); } else { self.scene.unpose(); } }
     pub fn commit(&mut self, name: &str, before: Snap) {
         self.undo.push((name.into(), before));
         if self.undo.len() > 200 { self.undo.remove(0); }
@@ -275,6 +280,7 @@ impl Editor {
     // ---- modal transforms
     pub fn pivot_point(&self) -> Option<Vec3> {
         if self.pivot == Pivot::Cursor { return Some(self.cursor); }
+        if self.anim { let p: Vec<Vec3> = self.sel.iter().filter_map(|i| self.scene.get(*i)).map(crate::anim::joint_at).collect(); return (!p.is_empty()).then(|| p.iter().sum::<Vec3>() / p.len() as f32); }
         if self.mode == Mode::Edit { return self.sel_frame().map(|x| x.0); }
         let p: Vec<Vec3> = self.sel.iter().filter_map(|i| self.scene.get(*i)).map(|o| o.pos).collect();
         (!p.is_empty()).then(|| p.iter().sum::<Vec3>() / p.len() as f32)
@@ -300,10 +306,14 @@ impl Editor {
             }
             Orig::Verts { id: o.id, mesh: o.mesh.clone(), w }
         } else {
-            let l: Vec<_> = self.sel.iter().filter_map(|i| self.scene.get(*i)).filter(|o| !o.locked).map(|o| (o.id, o.pos, o.quat(), o.scale)).collect();
+            // Attached parts come along. The animator works that out by itself.
+            let mut ids = self.sel.clone();
+            if !self.anim && self.pivot != Pivot::Individual { ids.extend(self.scene.below(&self.sel)); }
+            let l: Vec<_> = ids.iter().filter_map(|i| self.scene.get(*i)).filter(|o| !o.locked).map(|o| (o.id, o.pos, o.quat(), o.scale)).collect();
             if l.is_empty() { return self.err("That object is locked"); }
             Orig::Objs(l)
         };
+        self.play = false;
         let before = self.snapshot();
         self.modal = Some(Modal { kind: ModalKind::Xform { k, con, pivot, orig }, start: mouse, num: String::new(), drag, before, info: String::new(), fresh: false });
     }
@@ -416,6 +426,7 @@ impl Editor {
                 let _ = dp;
             }
         }
+        if matches!(md.kind, ModalKind::Xform { .. }) { self.follow(); }
         self.modal = Some(md);
     }
     fn snap_target(&self, mouse: Vec2, size: Vec2, orig: &Orig) -> Option<Vec3> {
@@ -437,7 +448,7 @@ impl Editor {
     }
     pub fn confirm(&mut self) {
         if let Some(m) = self.modal.take() {
-            if let ModalKind::Xform { k, .. } = m.kind { self.commit(match k { Xf::Move => "Move", Xf::Rotate => "Rotate", Xf::Scale => "Scale" }, m.before); }
+            if let ModalKind::Xform { k, .. } = m.kind { if self.anim { let l: Vec<u64> = self.sel.iter().copied().filter(|i| self.scene.get(*i).is_some_and(|o| !o.locked)).collect(); self.key_at(&l); } self.commit(match k { Xf::Move => "Move", Xf::Rotate => "Rotate", Xf::Scale => "Scale" }, m.before); }
         }
     }
     pub fn cancel(&mut self) {
@@ -450,11 +461,13 @@ impl Editor {
         if self.modal.is_some() { self.confirm(); }
         if m != Mode::Object {
             // With nothing picked, the obvious choice is the newest shape in view.
-            if self.active().is_none() { self.sel = self.scene.objects.iter().rev().find(|o| o.visible && !o.locked && o.fx.is_none()).map(|o| o.id).into_iter().collect(); }
+            if self.active().is_none() { self.sel = self.scene.objects.iter().rev().find(|o| o.visible && !o.locked && !o.soft()).map(|o| o.id).into_iter().collect(); }
             let Some(o) = self.active() else { return self.err("Add a shape first") };
             if o.fx.is_some() { return self.err("That's an effect. Its settings are in the VFX tab"); }
             if o.locked { return self.err("That object is locked"); }
+            if o.lamp.is_some() { return self.err("That's a light. Its settings are in the panel"); }
             let id = o.id;
+            self.leave_anim();
             self.sel = vec![id];
         }
         self.mode = m;
@@ -543,7 +556,7 @@ impl Editor {
         let mut best: Option<(f32, u64, Vec3)> = None;
         for o in self.scene.objects.iter().filter(|o| o.visible) {
             let mesh = self.cache.get(&o.id).map(|c| c.eval.clone()).unwrap_or(o.mesh.clone());
-            if o.fx.is_some() { if self.cam.project(o.pos, size).is_some_and(|s| s.distance(mouse) < 20.0) { let d = (o.pos - ro).dot(rd); if best.map_or(true, |b| d < b.0) { best = Some((d, o.id, Vec3::Z)); } } continue; }
+            if o.soft() { if self.cam.project(o.pos, size).is_some_and(|s| s.distance(mouse) < 22.0) { let d = (o.pos - ro).dot(rd); if best.map_or(true, |b| d < b.0) { best = Some((d, o.id, Vec3::Z)); } } continue; }
             let i = o.mat().inverse();
             let (lo, ld) = (i.transform_point3(ro), i.transform_vector3(rd));
             let mut h = mesh.raycast(lo, ld).map(|h| (h.0, mesh.face_normal(&mesh.faces[h.1])));
@@ -605,13 +618,16 @@ impl Editor {
     pub fn duplicate(&mut self) -> bool {
         if self.sel.is_empty() { self.err("Nothing is selected"); return false; }
         self.push("Duplicate");
+        let old: Vec<u64> = self.sel.iter().copied().filter(|i| self.scene.get(*i).is_some()).collect();
         let mut ns = vec![];
         for id in self.sel.clone() { if let Some(o) = self.scene.get(id) { let mut c = o.clone(); c.id = new_id(); c.locked = false; c.name = self.scene.unique_name(&o.name); ns.push(c.id); self.scene.objects.push(c); } }
+        // Copies follow the copy of what the original followed.
+        for (i, id) in ns.iter().enumerate() { let o = self.scene.get_mut(*id).unwrap(); if let Some(j) = o.attach.and_then(|a| old.iter().position(|x| *x == a)) { let _ = i; o.attach = Some(ns[j]); } }
         self.sel = ns;
         true
     }
     /// Tools that need meshes stop here when an effect is selected.
-    fn has_fx(&mut self) -> bool { let y = self.sel.iter().any(|i| self.scene.get(*i).is_some_and(|o| o.fx.is_some())); if y { self.err("Effects can't be joined or cut"); } y }
+    fn has_fx(&mut self) -> bool { let y = self.sel.iter().any(|i| self.scene.get(*i).is_some_and(|o| o.soft())); if y { self.err("Effects and lights can't be joined or cut"); } y }
     pub fn add_effect(&mut self, name: &str) {
         let Some(e) = crate::vfx::preset(name) else { return };
         if self.mode != Mode::Object { self.set_mode(Mode::Object); }
@@ -625,8 +641,17 @@ impl Editor {
         self.enter_vfx();
         (self.fx_t, self.fx_play) = (0.0, true);
     }
+    pub fn add_lamp(&mut self, k: crate::light::Bulb) {
+        if self.mode != Mode::Object { self.set_mode(Mode::Object); }
+        let n = match k { crate::light::Bulb::Point => "Light", crate::light::Bulb::Spot => "Spotlight" };
+        self.push(&format!("Add {n}"));
+        let mut o = Object::light(&self.scene.unique_name(n), crate::light::Lamp::new(k));
+        o.pos = self.cursor + Vec3::Z * 4.0;
+        self.sel = vec![o.id];
+        self.scene.objects.push(o);
+    }
     /// Starts without the arrows, which would sit right on top of the effect.
-    pub fn enter_vfx(&mut self) { self.set_mode(Mode::Object); if !self.vfx { self.tool = Tool::Select; } self.vfx = true; }
+    pub fn enter_vfx(&mut self) { self.set_mode(Mode::Object); self.leave_anim(); if !self.vfx { self.tool = Tool::Select; } self.vfx = true; }
     pub fn leave_vfx(&mut self) { if self.vfx { self.tool = Tool::Move; } self.vfx = false; }
     pub fn join(&mut self) {
         if self.has_fx() { return; }
@@ -686,7 +711,7 @@ impl Editor {
     }
     pub fn apply_xform(&mut self) {
         self.push("Apply Transforms");
-        for id in self.sel.clone() { if let Some(o) = self.scene.get_mut(id).filter(|o| o.fx.is_none()) { if o.rot != Vec3::ZERO { o.prim = None; } let m = Mat4::from_scale_rotation_translation(o.scale, o.quat(), Vec3::ZERO); Arc::make_mut(&mut o.mesh).transform(m); o.rot = Vec3::ZERO; o.scale = Vec3::ONE; } }
+        for id in self.sel.clone() { if let Some(o) = self.scene.get_mut(id).filter(|o| !o.soft()) { if o.rot != Vec3::ZERO { o.prim = None; } let m = Mat4::from_scale_rotation_translation(o.scale, o.quat(), Vec3::ZERO); Arc::make_mut(&mut o.mesh).transform(m); o.rot = Vec3::ZERO; o.scale = Vec3::ONE; } }
     }
     pub fn apply_mods(&mut self) {
         self.push("Apply Modifiers");
@@ -823,7 +848,7 @@ impl Editor {
         let edit_id = (self.mode != Mode::Object).then(|| self.sel.last().copied()).flatten();
         let mut objs = vec![];
         for o in self.scene.objects.iter().filter(|o| o.visible) {
-            if o.fx.is_some() { continue; }
+            if o.soft() { continue; }
             let lines = self.shading == Shading::Wire || self.wire || o.mesh.faces.is_empty();
             let deps: Vec<(Arc<Mesh>, Mat4)> = o.mods.iter().filter_map(|m| if let Mod::Boolean { target: Some(t), .. } = m.m { self.scene.get(t) } else { None }).flat_map(|t| std::iter::once((t.mesh.clone(), o.mat().inverse() * t.mat())).chain(t.mods.iter().filter_map(|m| if let Mod::Boolean { target: Some(t), .. } = m.m { self.scene.get(t) } else { None }).map(|t| (t.mesh.clone(), t.mat())))).collect();
             let sculpting = self.mode == Mode::Sculpt && edit_id == Some(o.id);
@@ -835,18 +860,22 @@ impl Editor {
                 let eval = same.unwrap_or_else(|| if o.mods.iter().any(|m| m.on) && !(sculpting && self.stroke.is_some()) { Arc::new(self.scene.eval(o)) } else { o.mesh.clone() });
                 let mut g = geo(&eval, o.smooth_angle, (sculpting && self.mask.len() == eval.pos.len()).then_some(&self.mask[..]), lines);
                 if eval.faces.is_empty() { g.batches.clear(); }
-                self.cache.insert(o.id, Cached { mesh: o.mesh.clone(), mods: o.mods.clone(), angle: o.smooth_angle, deps, lines, mask, eval, geo: Arc::new(g), ver: self.ver });
+                self.cache.insert(o.id, Cached { mesh: o.mesh.clone(), mods: o.mods.clone(), angle: o.smooth_angle, deps, lines, mask, bb: eval.bounds(), eval, geo: Arc::new(g), ver: self.ver });
             }
             let c = &self.cache[&o.id];
-            objs.push(DrawObj { id: o.id, ver: c.ver, model: o.mat(), geo: Some(c.geo.clone()), mats: o.mats.clone(), selected: self.sel.contains(&o.id), active: self.sel.last() == Some(&o.id), wire: self.wire });
+            objs.push(DrawObj { id: o.id, ver: c.ver, model: o.mat(), geo: Some(c.geo.clone()), mats: o.mats.clone(), selected: self.sel.contains(&o.id), active: self.sel.last() == Some(&o.id), wire: self.wire, bb: c.bb });
         }
         let ids: std::collections::HashSet<u64> = self.scene.objects.iter().map(|o| o.id).collect();
         self.cache.retain(|k, _| ids.contains(k));
         let overlay = if self.mode == Mode::Edit { self.overlay() } else { Arc::default() };
         let mut l = vec![];
-        for o in self.scene.objects.iter().filter(|o| o.visible) { if let Some(e) = &o.fx { e.at(self.fx_t, o.pos, o.quat(), o.even(), &mut l); } }
+        for o in self.scene.objects.iter().filter(|o| o.visible) { if let Some(e) = &o.fx { e.at(if self.anim { (self.at / crate::anim::FPS) as f64 } else { self.fx_t }, o.pos, o.quat(), o.even(), &mut l); } }
+        let mut lamps: Vec<LampDraw> = self.scene.objects.iter().filter(|o| o.visible).filter_map(|o| Some((o, o.lamp?))).map(|(o, l)| LampDraw { pos: o.pos, dir: o.quat() * -Vec3::Z, col: Vec3::from(l.color.map(|c| c.powf(2.2))) * l.power, range: l.range, cone: if l.kind == crate::light::Bulb::Spot { (l.angle.to_radians() * 0.5).cos() } else { -2.0 } }).collect();
+        let t = self.cam.target;
+        lamps.sort_by(|a, b| (a.pos.distance(t) - a.range).total_cmp(&(b.pos.distance(t) - b.range)));
+        lamps.truncate(MAX_LAMPS);
         let fx = crate::vfx::quads(l, self.cam.eye(), self.cam.right(), self.cam.up(), self.cam.forward());
-        Frame { cam: self.cam, objs, overlay, shading: self.shading, xray: self.xray, grid: self.grid, checker: self.checker, point_size: 8.0, outline: self.mode == Mode::Object, fx }
+        Frame { cam: self.cam, objs, overlay, shading: self.shading, xray: self.xray, grid: self.grid, checker: self.checker, point_size: 8.0, outline: self.mode == Mode::Object, fx, sky: self.scene.sky, lamps }
     }
     fn overlay(&mut self) -> Arc<Overlay> {
         let Some(o) = self.active() else { return Arc::default() };

@@ -6,7 +6,7 @@ use glam::Vec2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum C {
-    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Music, Link, Keys, Vfx, Effect(u8), FxPlay,
+    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Music, Link, Keys, Vfx, Effect(u8), FxPlay, Anim, AddKey, Attach, Detach, Lamp(bool), Base, Shadows, Lighting,
     Add(Prim), Text, Dup, Delete, DelV, DelE, DelF, Dissolve, DissolveFlat, Join, SepLoose, Separate, Hide, Unhide, Apply, ApplyMods, OriginCenter, OriginCursor, CursorSel, CursorZero,
     Smooth, Flat, Sub, Union, Inter, AddMod(u8), Tab, Sculpt, ObjMode, SV, SE, SF, All, None, Invert, Grow, Shrink, Linked, Bounds, NonManifold, BoxSel,
     Move, Rotate, Scale, Extrude, ExtrudeEach, Inset, Bevel, BevelV, Loop, Knife, Subdivide, Bridge, Fill, GridFill, FillHoles, Connect, MergeC, MergeF, MergeL, MergeAll, MergeD, Split, Tri, Quads, Poke, FlipN, RecalcN, Fatten, SmoothV, ToSphere, Random, Spin, Slice,
@@ -39,12 +39,16 @@ pub fn table() -> &'static [Cmd] {
         add(C::Keys, "Keyboard shortcuts", ph::KEYBOARD, "Edit", ANY, Some((n, K::F1)));
         for p in Prim::ALL { add(C::Add(p), p.name(), prim_icon(p), "Add", ANY, None); }
         add(C::Text, "Text", ph::TEXT_T, "Add", ANY, None);
+        add(C::Lamp(false), "Light", ph::LIGHTBULB, "Add", ANY, None);
+        add(C::Lamp(true), "Spotlight", ph::FLASHLIGHT, "Add", ANY, None);
         for (i, n) in crate::vfx::PRESETS.iter().enumerate() { add(C::Effect(i as u8), n, fx_icon(n), "Effects", ANY, None); }
         add(C::Move, "Move", ph::ARROWS_OUT_CARDINAL, "Object", OBJ, Some((n, K::G)));
         add(C::Rotate, "Rotate", ph::ARROW_CLOCKWISE, "Object", OBJ, Some((n, K::R)));
         add(C::Scale, "Scale", ph::RESIZE, "Object", OBJ, Some((n, K::S)));
         add(C::Dup, "Duplicate", ph::COPY, "Object", OBJ, Some((s, K::D)));
         add(C::Delete, "Delete", ph::TRASH, "Object", OBJ, Some((n, K::X)));
+        add(C::Attach, "Attach to last selected", ph::LINK_SIMPLE, "Object", OBJ, Some((c, K::P)));
+        add(C::Detach, "Detach", ph::LINK_BREAK, "Object", OBJ, None);
         add(C::Join, "Join", ph::LINK, "Object", OBJ, Some((c, K::J)));
         add(C::SepLoose, "Separate loose parts", ph::SCISSORS, "Object", OBJ, None);
         add(C::Sub, "Boolean subtract", ph::SUBTRACT, "Object", OBJ, None);
@@ -121,7 +125,9 @@ pub fn table() -> &'static [Cmd] {
         add(C::Tab, "Toggle Edit mode", ph::VECTOR_THREE, "View", ANY, Some((n, K::Tab)));
         add(C::Sculpt, "Sculpt mode", ph::PAINT_BRUSH, "View", OBJ | EDT, Some((Modifiers::CTRL, K::Tab)));
         add(C::Vfx, "VFX studio", ph::SPARKLE, "View", ANY, None);
-        add(C::FxPlay, "Play or pause effects", ph::PLAY, "View", ANY, None);
+        add(C::Anim, "Animator", ph::FILM_STRIP, "View", ANY, None);
+        add(C::AddKey, "Add keyframe", ph::DIAMOND, "View", OBJ, Some((n, K::K)));
+        add(C::FxPlay, "Play or pause", ph::PLAY, "View", ANY, Some((n, K::Space)));
         add(C::ObjMode, "Object mode", ph::CUBE, "View", EDT | SCU, None);
         add(C::SV, "Vertex select", ph::DOT, "View", EDT, Some((n, K::Num1)));
         add(C::SE, "Edge select", ph::LINE_SEGMENT, "View", EDT, Some((n, K::Num2)));
@@ -141,6 +147,9 @@ pub fn table() -> &'static [Cmd] {
         add(C::Xray, "X-ray", ph::SCAN, "View", ANY, Some((a, K::Z)));
         add(C::Wire, "Show wires", ph::POLYGON, "View", ANY, None);
         add(C::Grid, "Show grid", ph::GRID_FOUR, "View", ANY, None);
+        add(C::Lighting, "Lighting…", ph::SUN_HORIZON, "View", ANY, None);
+        add(C::Base, "Show baseplate", ph::CHECKERBOARD, "View", ANY, None);
+        add(C::Shadows, "Shadows", ph::SUN, "View", ANY, None);
         add(C::Checker, "Checker texture", ph::CHECKERBOARD, "View", ANY, None);
         add(C::UvWin, "UV layout", ph::IMAGE, "View", ANY, None);
         add(C::Fps, "FPS counter", ph::GAUGE, "View", ANY, None);
@@ -175,9 +184,11 @@ pub fn run(ed: &mut Editor, c: C, mouse: Vec2) -> bool {
     let unit = ed.active().map(|o| { let (a, b) = o.mesh.bounds(); (b - a).max_element().max(0.01) }).unwrap_or(1.0);
     // New shapes are placed, not sculpted into the current one.
     if ed.mode == Mode::Sculpt && matches!(c, C::Add(_) | C::Text) { ed.set_mode(Mode::Object); }
+    // These rework the shape itself, which has to be done at rest.
+    if matches!(c, C::Apply | C::ApplyMods | C::OriginCenter | C::OriginCursor | C::Join | C::SepLoose | C::Mirror(_) | C::Sub | C::Union | C::Inter | C::Remesh) { ed.leave_anim(); }
     match c {
         C::Undo => ed.undo(), C::Redo => ed.redo(),
-        C::AddMod(_) | C::Remesh | C::OriginCenter | C::OriginCursor if ed.active().is_some_and(|o| o.fx.is_some()) => ed.err("That works on shapes, not effects"),
+        C::AddMod(_) | C::Remesh | C::OriginCenter | C::OriginCursor if ed.active().is_some_and(|o| o.soft()) => ed.err("That works on shapes"),
         C::Add(p) => { let mut o = p.defaults(); if edit { o.size *= unit * 0.25; } let at = ed.cursor; ed.run(Op::Add { prim: p, o, at }); }
         C::Text => { let at = ed.cursor; ed.run(Op::Text { s: "Real".into(), size: 1.5, depth: 0.3, at }); }
         C::Dup => if edit { ed.do_edit("Duplicate", |m, s| if s.any() { ops::duplicate(m, s); Ok(()) } else { Err("Nothing is selected") }); if ed.esel.any() { ed.begin(Xf::Move, None, mouse, false); } } else if ed.duplicate() { ed.begin(Xf::Move, None, mouse, false) },
@@ -195,10 +206,15 @@ pub fn run(ed: &mut Editor, c: C, mouse: Vec2) -> bool {
         C::Mirror(a) => { ed.push("Mirror"); let Some(p) = ed.pivot_point() else { return true }; for i in ed.sel.clone() { if let Some(o) = ed.scene.get_mut(i) { let mut s = glam::Vec3::ONE; s[a as usize] = -1.0; let t = glam::Mat4::from_translation(p) * glam::Mat4::from_scale(s) * glam::Mat4::from_translation(-p); let m = t * o.mat(); o.set_mat(m); if o.rot != glam::Vec3::ZERO || !matches!(o.prim, Some(Prim::Cube | Prim::UvSphere | Prim::Cylinder)) { o.prim = None; } } } }
         C::AddMod(i) => if ed.active().is_some() { ed.push("Add Modifier"); let mut m = Mod::all()[i as usize].clone(); if let Mod::Bevel { width, .. } = &mut m { *width = unit * 0.04; } ed.active_mut().unwrap().mods.push(Modifier { on: true, m }); } else { ed.err("Select an object first") },
         C::Tab => { let m = if ed.mode == Mode::Object { Mode::Edit } else { Mode::Object }; ed.set_mode(m) }
-        C::Sculpt => ed.set_mode(Mode::Sculpt), C::ObjMode => { ed.leave_vfx(); ed.set_mode(Mode::Object) }
+        C::Sculpt => ed.set_mode(Mode::Sculpt), C::ObjMode => { ed.leave_vfx(); ed.leave_anim(); ed.set_mode(Mode::Object) }
         C::Vfx => ed.enter_vfx(),
         C::Effect(i) => ed.add_effect(crate::vfx::PRESETS[i as usize]),
-        C::FxPlay => ed.fx_play = !ed.fx_play,
+        C::FxPlay => if ed.anim { ed.toggle_play() } else { ed.fx_play = !ed.fx_play },
+        C::Anim => ed.enter_anim(),
+        C::AddKey => if ed.sel.is_empty() { ed.err("Select an object to key") } else { ed.set_mode(Mode::Object); if !ed.anim { ed.enter_anim(); } ed.push("Add Keyframe"); let l = ed.sel.clone(); ed.key_at(&l); },
+        C::Attach => ed.attach_sel(), C::Detach => ed.detach_sel(),
+        C::Lamp(spot) => ed.add_lamp(if spot { crate::light::Bulb::Spot } else { crate::light::Bulb::Point }),
+        C::Base => { ed.push("Baseplate"); ed.scene.sky.base ^= true; } C::Shadows => { ed.push("Shadows"); ed.scene.sky.shadows ^= true; }
         C::SV => ed.set_smode(SelMode::Vert), C::SE => ed.set_smode(SelMode::Edge), C::SF => ed.set_smode(SelMode::Face),
         C::All => ed.select_all(true), C::None => ed.select_all(false), C::Invert => ed.invert_sel(), C::Grow => ed.grow(true), C::Shrink => ed.grow(false), C::Linked => ed.linked(),
         C::Bounds => { ed.set_smode(SelMode::Edge); ed.select_by(|m| ops::Sel::from_edges(m, m.edge_faces().iter().filter(|x| x.1.len() == 1).map(|x| *x.0))) }

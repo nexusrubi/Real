@@ -68,16 +68,18 @@ impl Panels {
         self.sculpting = ed.mode == Mode::Sculpt;
         // An effect has its own settings in place of modifiers and materials.
         let fx = ed.active().is_some_and(|o| o.fx.is_some());
+        let lamp = ed.active().is_some_and(|o| o.lamp.is_some());
         if !self.sculpting {
             let id = ed.sel.last().copied();
             if fx && self.was != id { self.tab = Tab::Fx; self.layer = 0; }
             if ed.vfx && !fx && self.tab != Tab::Scene { self.tab = Tab::Fx; }
             if !fx && !ed.vfx && self.tab == Tab::Fx || fx && matches!(self.tab, Tab::Mods | Tab::Mat) { self.tab = if fx { Tab::Fx } else { Tab::Object }; }
+            if lamp && matches!(self.tab, Tab::Mods | Tab::Mat) { self.tab = Tab::Object; }
             self.was = id;
         }
         if !phone && self.tab == Tab::Scene { self.tab = Tab::Object; }
-        let mut t = if ed.mode == Mode::Sculpt { vec![(Tab::Sculpt, "Brush")] } else { if fx { vec![(Tab::Fx, "Effect"), (Tab::Object, "Object")] } else if ed.vfx { vec![(Tab::Fx, "Effects")] } else { vec![(Tab::Object, "Object"), (Tab::Mods, "Modifiers")] } };
-        if !fx && !ed.vfx { t.push((Tab::Mat, "Material")); }
+        let mut t = if ed.mode == Mode::Sculpt { vec![(Tab::Sculpt, "Brush")] } else { if fx { vec![(Tab::Fx, "Effect"), (Tab::Object, "Object")] } else if ed.vfx { vec![(Tab::Fx, "Effects")] } else if lamp { vec![(Tab::Object, "Light")] } else { vec![(Tab::Object, "Object"), (Tab::Mods, "Modifiers")] } };
+        if !fx && !ed.vfx && !lamp { t.push((Tab::Mat, "Material")); }
         if phone { t.insert(0, (Tab::Scene, "Scene")); }
         if let Some(x) = tabs(ui, "tabs", self.tab, &t) { self.tab = x; }
         if self.tab == Tab::Scene { ui.add_space(6.0); ScrollArea::vertical().id_salt("scene").auto_shrink([false, false]).show(ui, |ui| self.outliner(ui, ed)); return act; }
@@ -87,7 +89,7 @@ impl Panels {
             if self.tab == Tab::Fx && !fx { return Self::presets(ui, &mut act); }
             let Some(mut o) = ed.active().cloned() else { ui.add_space(20.0); ui.vertical_centered(|ui| ui.label(RichText::new("Select an object to see its settings").color(DIM))); return; };
             let ch = match self.tab { Tab::Object => self.object(ui, ed, &mut o, &mut act), Tab::Mods => self.mods(ui, ed, &mut o), Tab::Fx => self.effect(ui, &mut o), _ => self.mats(ui, ed, &mut o) };
-            if let Some(w) = ch { self.changed(ed, w); if let Some(x) = ed.scene.get_mut(o.id) { *x = o; } }
+            if let Some(w) = ch { self.changed(ed, w); let (id, was) = (o.id, ed.scene.get(o.id).map(crate::anim::Pose::of)); if let Some(x) = ed.scene.get_mut(id) { *x = o; } if let Some(w) = was { ed.moved(id, w); } if ed.anim { ed.pose(); } }
             ui.add_space(20.0);
         });
         act
@@ -97,7 +99,7 @@ impl Panels {
         ui.spacing_mut().item_spacing.y = 1.0;
         let phone = ui.ctx().screen_rect().width() < 700.0;
         let q = if phone { String::new() } else { self.filter.to_lowercase() };
-        let rows: Vec<(usize, u64, String, bool, bool, Option<Prim>, bool, bool)> = ed.scene.objects.iter().enumerate().filter(|o| q.is_empty() || o.1.name.to_lowercase().contains(&q)).map(|(i, o)| (i, o.id, o.name.clone(), o.visible, o.locked, o.prim, !o.mods.is_empty(), o.fx.is_some())).collect();
+        let rows: Vec<(usize, u64, String, bool, bool, Option<Prim>, bool, u8)> = ed.scene.objects.iter().enumerate().filter(|o| q.is_empty() || o.1.name.to_lowercase().contains(&q)).map(|(i, o)| (i, o.id, o.name.clone(), o.visible, o.locked, o.prim, !o.mods.is_empty(), if o.fx.is_some() { 1 } else if o.lamp.is_some() { 2 } else { 0 })).collect();
         if rows.is_empty() { ui.add_space(14.0); ui.vertical_centered(|ui| ui.label(RichText::new(if q.is_empty() { "The scene is empty. Use Add to place a shape." } else { "Nothing matches" }).color(DIM))); }
         for (i, id, name, vis, lock, prim, mods, fx) in rows {
             let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), if phone { 40.0 } else { 28.0 }), Sense::click_and_drag());
@@ -108,7 +110,7 @@ impl Panels {
             if hov { ui.painter().rect_filled(r, 7.0, RAISED); }
             if sel { hilite(ui.painter(), r, 1.0); }
             let c = if !vis { fade(DIM, 0.6) } else if act { Color32::WHITE } else { TEXT };
-            let g = if fx { ph::SPARKLE } else { prim.map(prim_icon).unwrap_or(ph::POLYGON) };
+            let g = if fx == 1 { ph::SPARKLE } else if fx == 2 { ph::LIGHTBULB } else { prim.map(prim_icon).unwrap_or(ph::POLYGON) };
             glyph(ui.painter(), r.left_center() + vec2(16.0, 0.0), g, 16.0, fade(DIM, if vis { 1.0 } else { 0.5 }));
             if self.rename.as_ref().is_some_and(|x| x.0 == id) {
                 let t = &mut self.rename.as_mut().unwrap().1;
@@ -208,11 +210,36 @@ impl Panels {
         let mut d = o.rot * (180.0 / std::f32::consts::PI);
         if vec3(ui, "Rotation", &mut d, 0.5, "°") { o.rot = d / (180.0 / std::f32::consts::PI); ch = Some("Rotate"); }
         if vec3(ui, "Scale", &mut o.scale, 0.01, "") { for i in 0..3 { if o.scale[i] == 0.0 { o.scale[i] = 0.001; } } ch = Some("Scale"); }
-        if o.fx.is_some() { return ch; }
+        if let Some(l) = &mut o.lamp {
+            use crate::light::Bulb;
+            head(ui, "Light");
+            let mut c = row(ui, "Kind", |ui| choice(ui, "bulb", &mut l.kind, &[Bulb::Point, Bulb::Spot]));
+            c |= row(ui, "Color", |ui| ui.color_edit_button_rgb(&mut l.color).changed());
+            c |= slide(ui, "Brightness", &mut l.power, 0.0..=20.0);
+            c |= num(ui, "Reach", &mut l.range, 0.1);
+            if l.kind == Bulb::Spot { c |= slide(ui, "Cone", &mut l.angle, 1.0..=170.0); }
+            if c { l.limit(); ch = Some("Light"); }
+        }
+        if !o.soft() {
         let (a, b) = o.mesh.bounds();
         let base = b - a;
         let mut size = base * o.scale.abs();
         if vec3(ui, "Size", &mut size, 0.02, "") { for i in 0..3 { if base[i] > 1e-6 { o.scale[i] = (size[i].max(0.001) / base[i]) * o.scale[i].signum(); } } ch = Some("Resize"); }
+        }
+        head(ui, "Animation");
+        let on = |i: Option<u64>| i.and_then(|i| ed.scene.get(i)).map_or("Nothing".to_string(), |x| x.name.clone());
+        let mut at = o.attach;
+        row(ui, "Attached to", |ui| ComboBox::from_id_salt("attach").width(ui.available_width()).selected_text(on(at)).show_ui(ui, |ui| {
+            ui.selectable_value(&mut at, None, "Nothing");
+            for x in ed.scene.objects.iter().filter(|x| !ed.scene.under(x.id, o.id)) { ui.selectable_value(&mut at, Some(x.id), &x.name); }
+        }));
+        if at != o.attach { o.attach = at; ch = Some("Attach"); }
+        if vec3(ui, "Joint", &mut o.joint, 0.02, "") { ch = Some("Joint"); }
+        ui.horizontal(|ui| {
+            if btn(ui, "Joint to cursor").on_hover_text("Turn this part around the 3D cursor").clicked() { let q = o.quat().inverse() * (ed.cursor - o.pos); for i in 0..3 { o.joint[i] = if o.scale[i].abs() > 1e-6 { q[i] / o.scale[i] } else { 0.0 }; } ch = Some("Joint"); }
+            if !o.keys.is_empty() && btn(ui, "Clear keyframes").clicked() { o.keys.clear(); ch = Some("Clear Keyframes"); }
+        });
+        if o.soft() { return ch; }
         head(ui, "Surface");
         ui.horizontal(|ui| { if btn(ui, "Shade smooth").clicked() { *act = Some(C::Smooth); } if btn(ui, "Shade flat").clicked() { *act = Some(C::Flat); } });
         if slide(ui, "Smooth angle", &mut o.smooth_angle, 0.0..=180.0) { ch = Some("Smooth Angle"); }

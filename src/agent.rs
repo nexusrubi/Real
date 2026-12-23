@@ -20,7 +20,14 @@ struct Step {
     modifier: Option<String>, settings: Option<serde_json::Map<String, Value>>,
     with: Option<String>, how: Option<String>,
     preset: Option<String>, layers: Vec<serde_json::Map<String, Value>>, length: Option<f32>, scale: Option<f32>,
+    keys: Vec<KeyIn>, looped: Option<bool>, to: Option<String>, joint: Option<Vec3>,
+    light: Option<crate::light::Bulb>, brightness: Option<f32>, range: Option<f32>, angle: Option<f32>,
+    time_of_day: Option<f32>, sun: Option<f32>, shadows: Option<bool>, baseplate: Option<bool>,
 }
+/// A keyframe as an AI gives it: how far from the object's normal place, along the scene's own axes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyIn { time: f32, #[serde(rename = "move")] shift: Option<Vec3>, turn: Option<Vec3>, scale: Option<Vec3>, ease: Option<crate::anim::Ease>, way: Option<crate::anim::Dir> }
 type R<T> = Result<T, String>;
 
 pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
@@ -31,7 +38,8 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
             use std::f32::consts::{FRAC_PI_2 as Q, PI};
             let v = match args["view"].as_str().unwrap_or("current") { "current" => None, "corner" => Some((-0.9, 0.5)), "front" => Some((-Q, 0.0)), "back" => Some((Q, 0.0)), "right" => Some((0.0, 0.0)), "left" => Some((PI, 0.0)), "top" => Some((-Q, 1.5607)), x => return Err(format!("There is no view called {x}")) };
             if let Some((y, p)) = v { ed.cam.view(y, p); ed.frame_all(); }
-            if let Some(t) = args.get("time").filter(|t| !t.is_null()) { ed.fx_t = t.as_f64().filter(|t| (0.0..=600.0).contains(t)).ok_or("time must be from 0 to 600 seconds")?; ed.fx_play = false; }
+            if ed.scene.animated() && args.get("time").is_some_and(|t| !t.is_null()) { if !ed.anim { ed.enter_anim(); } ed.play = false; }
+            if let Some(t) = args.get("time").filter(|t| !t.is_null()) { ed.fx_t = t.as_f64().filter(|t| (0.0..=600.0).contains(t)).ok_or("time must be from 0 to 600 seconds")?; ed.fx_play = false; if ed.anim { let n = ed.scene.clip.length as f32; let f = ed.fx_t as f32 * crate::anim::FPS; ed.seek(if f > n { f % n } else { f }); } }
             Ok(Out::Shot)
         }
         "build" => {
@@ -40,6 +48,10 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
             let steps: Vec<Step> = l.iter().enumerate().map(|(i, v)| Step::deserialize(v).map_err(|e| format!("Step {}: {e}. Nothing was changed.", i + 1))).collect::<R<_>>()?;
             let n = steps.len();
             let empty = ed.scene.objects.is_empty();
+            // Steps work on the scene at rest. An animation just made plays right away.
+            let (was, at) = (ed.anim, ed.at);
+            let plays = steps.iter().any(|s| s.op == "animate");
+            ed.leave_anim();
             let done = ed.atomic("AI Build", |ed| {
                 let (mut names, mut ids) = (vec![], vec![]);
                 for (i, s) in steps.into_iter().enumerate() {
@@ -52,7 +64,9 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
                 if ids.last().is_some_and(|i| ed.scene.get(*i).unwrap().fx.is_some()) { ed.enter_vfx(); ed.fx_play = true; }
                 ed.sel = ids;
                 Ok(names)
-            })?;
+            });
+            if done.is_ok() && plays { ed.enter_anim(); ed.seek(0.0); ed.play = true; } else if was && !ed.vfx && ed.mode == Mode::Object { ed.enter_anim(); ed.seek(at); }
+            let done = done?;
             if empty { ed.frame_all(); }
             Ok(Out::Text(format!("Did {n} step{}. Objects changed: {}", if n == 1 { "" } else { "s" }, if done.is_empty() { "none left".into() } else { done.join(", ") })))
         }
@@ -102,6 +116,15 @@ fn dress(ed: &mut Editor, id: u64, s: &Step, rename: bool) -> R<()> {
     if let Some(k) = s.scale {
         if o.fx.is_none() { return Err("scale is for effects. Use size for other objects".into()); }
         o.scale = Vec3::splat(Some(k).filter(|k| (0.01..=100.0).contains(k)).ok_or("scale must be from 0.01 to 100")?);
+    }
+    if let Some(l) = &mut o.lamp {
+        if s.size.is_some() { return Err("lights take range and brightness, not size".into()); }
+        if let Some(c) = &s.color { l.color = color(c)?; }
+        if let Some(k) = s.light { l.kind = k; }
+        if let Some(v) = s.brightness { l.power = v; }
+        if let Some(v) = s.range { l.range = v; }
+        if let Some(v) = s.angle { l.angle = v; }
+        l.limit();
     }
     if o.fx.is_some() && (s.size.is_some() || s.color.is_some()) { return Err("effects take scale and layer colors, not size and color".into()); }
     if let Some(z) = s.size {
@@ -298,6 +321,66 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
             dress(ed, id, &s, true)?;
             Ok(Some(id))
         }
+        "light" => {
+            let id = match &s.object {
+                Some(_) => { let id = find(ed, &s.object)?; if ed.scene.get(id).unwrap().lamp.is_none() { return Err("that object isn't a light. Leave object out to make a new one".into()); } id }
+                None => {
+                    if ed.scene.objects.iter().filter(|o| o.lamp.is_some()).count() >= 40 { return Err("there are already 40 lights".into()); }
+                    let k = s.light.unwrap_or(crate::light::Bulb::Point);
+                    let o = Object::light(&ed.scene.unique_name(if k == crate::light::Bulb::Spot { "Spotlight" } else { "Light" }), crate::light::Lamp::new(k));
+                    let id = o.id; ed.scene.objects.push(o); id
+                }
+            };
+            dress(ed, id, &s, true)?;
+            Ok(Some(id))
+        }
+        "lighting" => {
+            let k = &mut ed.scene.sky;
+            if let Some(t) = s.time_of_day { k.time = Some(t).filter(|t| (0.0..=24.0).contains(t)).ok_or("time_of_day must be from 0 to 24")?; }
+            if let Some(v) = s.sun { k.sun = Some(v).filter(|t| (0.0..=5.0).contains(t)).ok_or("sun must be from 0 to 5")?; }
+            if let Some(v) = s.shadows { k.shadows = v; }
+            if let Some(v) = s.baseplate { k.base = v; }
+            k.limit();
+            Ok(None)
+        }
+        "attach" => {
+            let id = find(ed, &s.object)?;
+            if s.to.is_none() && s.joint.is_none() { return Err("give to, joint or both".into()); }
+            if let Some(n) = &s.to {
+                let to = if n.is_empty() { None } else { Some(find(ed, &s.to)?) };
+                if to.is_some_and(|t| ed.scene.under(t, id)) { return Err("that would attach an object to itself".into()); }
+                ed.scene.get_mut(id).unwrap().attach = to;
+            }
+            joint(ed.scene.get_mut(id).unwrap(), s.joint)?;
+            Ok(Some(id))
+        }
+        "animate" => {
+            use crate::anim::*;
+            if let Some(n) = s.length { ed.scene.clip.length = (Some(n).filter(|n| (0.1..=120.0).contains(n)).ok_or("length must be from 0.1 to 120 seconds")? * FPS).round() as u32; }
+            if let Some(v) = s.looped { ed.scene.clip.looped = v; }
+            if s.object.is_none() && s.keys.is_empty() { return if s.length.is_some() || s.looped.is_some() { Ok(None) } else { Err("give an object and its keys".into()) }; }
+            let id = find(ed, &s.object)?;
+            joint(ed.scene.get_mut(id).unwrap(), s.joint)?;
+            if s.keys.len() > 1000 { return Err("that is too many keys".into()); }
+            let r = ed.scene.get(id).unwrap().quat();
+            let mut l: Vec<(f32, Vec3, Key)> = vec![];
+            for k in &s.keys {
+                if !(0.0..=120.0).contains(&k.time) { return Err("key times must be from 0 to 120 seconds".into()); }
+                let turn = sane(k.turn.unwrap_or_default(), "turn")?;
+                let t = turn / (180.0 / std::f32::consts::PI);
+                let q = glam::Quat::from_euler(glam::EulerRot::ZYX, t.z, t.y, t.x);
+                let scale = sane(k.scale.unwrap_or(Vec3::ONE), "scale")?;
+                if scale.min_element() < 0.0 { return Err("scale can't be negative".into()); }
+                l.push((k.time, turn, Key { f: (k.time * FPS).round() as u32, pos: r.inverse() * sane(k.shift.unwrap_or_default(), "move")?, rot: (r.inverse() * q * r).normalize(), scale: scale.max(Vec3::splat(1e-3)), ease: k.ease.unwrap_or_default(), dir: k.way.unwrap_or_default() }));
+            }
+            l.sort_by_key(|k| k.2.f);
+            if let Some(w) = l.windows(2).find(|w| w[0].2.f == w[1].2.f) { return Err(format!("two keys share the time {}", w[0].0)); }
+            // Turns take the shortest way round, so a bigger one needs a stop in between.
+            if let Some(w) = l.windows(2).find(|w| (w[1].1 - w[0].1).abs().max_element() >= 180.0) { return Err(format!("the turn between {} and {} seconds is 180 degrees or more. Add a key in between, such as every 90 degrees", w[0].0, w[1].0)); }
+            if let Some(k) = l.last() { ed.scene.clip.length = ed.scene.clip.length.max(k.2.f); }
+            ed.scene.get_mut(id).unwrap().keys = l.into_iter().map(|k| k.2).collect();
+            Ok(Some(id))
+        }
         "edit" => { let id = find(ed, &s.object)?; dress(ed, id, &s, true)?; Ok(Some(id)) }
         "duplicate" => {
             let mut o = ed.scene.get(find(ed, &s.object)?).unwrap().clone();
@@ -311,7 +394,7 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
         "delete" => { let id = find(ed, &s.object)?; ed.scene.objects.retain(|o| o.id != id); ed.sel.retain(|i| *i != id); Ok(None) }
         "modifier" => {
             let id = find(ed, &s.object)?;
-            if ed.scene.get(id).unwrap().fx.is_some() { return Err("effects can't have modifiers".into()); }
+            if ed.scene.get(id).unwrap().soft() { return Err("effects and lights can't have modifiers".into()); }
             let m = modifier(s.modifier.as_deref().ok_or("say which modifier")?, s.settings)?;
             let o = ed.scene.get_mut(id).unwrap();
             if o.mods.len() >= 12 { return Err("that object already has 12 modifiers".into()); }
@@ -336,7 +419,7 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
         }
         "faces" => {
             let id = find(ed, &s.object)?;
-            if ed.scene.get(id).unwrap().fx.is_some() { return Err("effects have no faces".into()); }
+            if ed.scene.get(id).unwrap().soft() { return Err("effects and lights have no faces".into()); }
             let side = s.side.as_deref().unwrap_or("all");
             let d = match side { "top" => Vec3::Z, "bottom" => -Vec3::Z, "right" => Vec3::X, "left" => -Vec3::X, "back" => Vec3::Y, "front" => -Vec3::Y, "all" => Vec3::ZERO, x => return Err(format!("there is no side called \"{x}\"")) };
             let m = ed.scene.get(id).unwrap().mesh.clone();
@@ -378,19 +461,41 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
     }
 }
 
+fn hex(c: [f32; 3]) -> String { let c = c.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8); format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]) }
+/// Put the point a part turns around at this place in the scene.
+fn joint(o: &mut Object, at: Option<Vec3>) -> R<()> {
+    let Some(p) = at else { return Ok(()) };
+    let q = o.quat().inverse() * (sane(p, "joint")? - o.pos);
+    for i in 0..3 { o.joint[i] = if o.scale[i].abs() > 1e-6 { q[i] / o.scale[i] } else { 0.0 }; }
+    Ok(())
+}
+
 fn describe(ed: &Editor) -> String {
+    let scene = ed.scene.resting();
     let r = |v: Vec3| v.to_array().map(|x| (x as f64 * 1000.0).round() / 1000.0);
-    let l: Vec<Value> = ed.scene.objects.iter().take(400).map(|o| {
-        if let Some(e) = &o.fx { return json!({ "name": o.name, "position": r(o.pos), "rotation": r(o.rot * (180.0 / std::f32::consts::PI)), "scale": o.even(), "visible": o.visible, "selected": ed.sel.contains(&o.id), "effect": **e }); }
+    let deg = 180.0 / std::f32::consts::PI;
+    let more = |o: &Object, mut v: Value| {
+        if let Some(a) = o.attach.and_then(|a| scene.get(a)) { v["attached_to"] = json!(a.name); }
+        if o.joint != Vec3::ZERO { v["joint"] = json!(r(crate::anim::joint_at(o))); }
+        if !o.keys.is_empty() {
+            let q = o.quat();
+            v["keys"] = o.keys.iter().map(|k| { let (z, y, x) = (q * k.rot * q.inverse()).normalize().to_euler(glam::EulerRot::ZYX); json!({ "time": (k.f as f64 / 60.0 * 1000.0).round() / 1000.0, "move": r(q * k.pos), "turn": r(Vec3::new(x, y, z) * deg), "scale": r(k.scale), "ease": k.ease, "way": k.dir }) }).collect();
+        }
+        v
+    };
+    let l: Vec<Value> = scene.objects.iter().take(400).map(|o| {
+        if let Some(l) = &o.lamp { return more(o, json!({ "name": o.name, "light": l.kind, "position": r(o.pos), "rotation": r(o.rot * deg), "color": hex(l.color), "brightness": l.power, "range": l.range, "angle": l.angle, "visible": o.visible, "selected": ed.sel.contains(&o.id) })); }
+        if let Some(e) = &o.fx { return more(o, json!({ "name": o.name, "position": r(o.pos), "rotation": r(o.rot * (180.0 / std::f32::consts::PI)), "scale": o.even(), "visible": o.visible, "selected": ed.sel.contains(&o.id), "effect": **e })); }
         let (a, b) = o.mesh.bounds();
         let c = o.mats.first().map(|m| m.color).unwrap_or([1.0; 4]);
-        json!({
+        more(o, json!({
             "name": o.name, "position": r(o.pos + o.quat() * ((a + b) * 0.5 * o.scale)), "rotation": r(o.rot * (180.0 / std::f32::consts::PI)), "size": r((b - a) * o.scale.abs()),
-            "color": format!("#{:02X}{:02X}{:02X}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8),
+            "color": hex([c[0], c[1], c[2]]),
             "shape": o.prim.map(|p| format!("{p:?}")), "modifiers": o.mods.iter().map(|m| &m.m).collect::<Vec<_>>(), "faces": o.mesh.faces.len(), "visible": o.visible, "selected": ed.sel.contains(&o.id),
-        })
+        }))
     }).collect();
-    json!({ "object_count": ed.scene.objects.len(), "objects": l }).to_string()
+    let k = scene.sky;
+    json!({ "object_count": scene.objects.len(), "lighting": { "time_of_day": k.time, "sun": k.sun, "shadows": k.shadows, "baseplate": k.base }, "animation": { "length": scene.clip.length as f64 / 60.0, "looped": scene.clip.looped }, "objects": l }).to_string()
 }
 
 pub fn jpeg(i: &egui::ColorImage) -> R<String> {
@@ -407,6 +512,39 @@ pub fn jpeg(i: &egui::ColorImage) -> R<String> {
 mod t {
     use super::*;
     fn go(ed: &mut Editor, v: Value) -> R<String> { match run(ed, "build", &json!({ "steps": v }))? { Out::Text(s) => Ok(s), _ => panic!() } }
+    #[test]
+    fn animates_and_lights() {
+        let mut e = Editor::new(Scene::default());
+        go(&mut e, json!([
+            { "op": "add", "shape": "Cube", "name": "Arm", "position": [0, 0, 1], "size": [1, 1, 2], "rotation": [0, 0, 90] },
+            { "op": "add", "shape": "Cube", "name": "Hand", "position": [0, 0, 2.5], "size": [1, 1, 1] },
+            { "op": "attach", "object": "Hand", "to": "Arm" },
+            { "op": "animate", "object": "Arm", "joint": [0, 0, 0], "length": 1, "looped": false, "keys": [{ "time": 1, "turn": [0, 90, 0], "ease": "Back", "way": "Out" }, { "time": 0 }] },
+            { "op": "light", "light": "Spot", "name": "Beam", "position": [0, 0, 6], "color": "#FF0000", "brightness": 5, "range": 20 },
+            { "op": "lighting", "time_of_day": 20, "shadows": false },
+        ])).unwrap();
+        assert!(e.anim && e.play);
+        e.seek(60.0);
+        // Falling over around its foot takes the hand along.
+        let hand = e.scene.objects.iter().find(|o| o.name == "Hand").unwrap();
+        assert!(hand.pos.distance(Vec3::new(2.5, 0.0, 0.0)) < 1e-3, "{}", hand.pos);
+        let v: Value = serde_json::from_str(&describe(&e)).unwrap();
+        assert_eq!(v["objects"][1]["position"], json!([0.0, 0.0, 2.5]));
+        assert_eq!((&v["objects"][1]["attached_to"], &v["objects"][0]["keys"][1]["turn"][1], &v["lighting"]["time_of_day"]), (&json!("Arm"), &json!(90.0), &json!(20.0)));
+        assert_eq!(v["objects"][2]["color"], "#FF0000");
+        let keys = |e: &Editor| e.scene.objects[0].keys.len();
+        for (bad, why) in [
+            (json!({ "op": "animate", "object": "Arm", "keys": [{ "time": 0 }, { "time": 1, "turn": [0, 0, 360] }] }), "180"),
+            (json!({ "op": "animate", "object": "Arm", "keys": [{ "time": 500 }] }), "120"),
+            (json!({ "op": "attach", "object": "Arm", "to": "Hand" }), "itself"),
+            (json!({ "op": "faces", "object": "Beam" }), "no faces"),
+            (json!({ "op": "lighting", "time_of_day": 99 }), "24"),
+        ] { let m = go(&mut e, json!([bad])).unwrap_err(); assert!(m.contains(why), "{m}"); assert_eq!(keys(&e), 2); }
+        // Building while the animator is open changes the model, not the pose.
+        go(&mut e, json!([{ "op": "edit", "object": "Hand", "position": [0, 0, 3.5] }])).unwrap();
+        e.leave_anim();
+        assert!(e.scene.objects[1].pos.distance(Vec3::Z * 3.5) < 1e-4);
+    }
     #[test]
     fn builds_as_one_undo() {
         let mut e = Editor::new(Scene::default());

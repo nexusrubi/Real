@@ -46,12 +46,24 @@ pub struct Object {
     #[serde(default)] pub credit: String,
     /// Particles instead of a mesh.
     #[serde(default)] pub fx: Option<Arc<crate::vfx::Effect>>,
+    /// A light instead of a mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub lamp: Option<crate::light::Lamp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub keys: Vec<crate::anim::Key>,
+    /// What this follows when animated or moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub attach: Option<u64>,
+    /// The point it turns around, in its own unscaled space.
+    #[serde(default)] pub joint: Vec3,
+    /// The real transform, while the animator shows a posed one.
+    #[serde(skip)] pub rest: Option<crate::anim::Pose>,
 }
 impl Object {
     pub fn new(name: &str, mesh: Mesh) -> Self {
-        Object { id: new_id(), name: name.into(), mesh: Arc::new(mesh), pos: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE, mods: vec![], mats: vec![Material::default()], visible: true, locked: false, prim: None, smooth_angle: 60.0, mesh_id: String::new(), credit: String::new(), fx: None }
+        Object { id: new_id(), name: name.into(), mesh: Arc::new(mesh), pos: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE, mods: vec![], mats: vec![Material::default()], visible: true, locked: false, prim: None, smooth_angle: 60.0, mesh_id: String::new(), credit: String::new(), fx: None, lamp: None, keys: vec![], attach: None, joint: Vec3::ZERO, rest: None }
     }
     pub fn effect(name: &str, e: crate::vfx::Effect) -> Self { Object { fx: Some(Arc::new(e)), ..Self::new(name, Mesh::default()) } }
+    pub fn light(name: &str, l: crate::light::Lamp) -> Self { Object { lamp: Some(l), ..Self::new(name, Mesh::default()) } }
+    /// Has no shape of its own.
+    pub fn soft(&self) -> bool { self.fx.is_some() || self.lamp.is_some() }
     /// One number for effects, which have no separate width and height.
     pub fn even(&self) -> f32 { let s = self.scale.abs(); (s.x + s.y + s.z) / 3.0 }
     pub fn quat(&self) -> Quat { Quat::from_euler(EulerRot::ZYX, self.rot.z, self.rot.y, self.rot.x) }
@@ -71,7 +83,7 @@ impl Object {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize, Debug)]
-pub struct Scene { pub objects: Vec<Object> }
+pub struct Scene { pub objects: Vec<Object>, #[serde(default)] pub sky: crate::light::Sky, #[serde(default)] pub clip: crate::anim::Clip }
 impl Scene {
     pub fn get(&self, id: u64) -> Option<&Object> { self.objects.iter().find(|o| o.id == id) }
     pub fn get_mut(&mut self, id: u64) -> Option<&mut Object> { self.objects.iter_mut().find(|o| o.id == id) }
@@ -97,6 +109,7 @@ impl Scene {
         for o in self.objects.iter().filter(|o| f(o)) {
             let m = o.mat();
             if let Some(e) = &o.fx { let (p, q) = e.bounds(o.pos, o.quat(), o.even()); b = Some(b.map_or((p, q), |(a, c)| (a.min(p), c.max(q)))); }
+            if o.lamp.is_some() { let (p, q) = (o.pos - 0.3, o.pos + 0.3); b = Some(b.map_or((p, q), |(a, c)| (a.min(p), c.max(q)))); }
             for p in &o.mesh.pos { let p = m.transform_point3(*p); b = Some(b.map_or((p, p), |(a, c)| (a.min(p), c.max(p)))); }
         }
         b
@@ -105,15 +118,22 @@ impl Scene {
         let tmp = path.with_extension("real.tmp");
         let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
         let mut z = flate2::write::GzEncoder::new(std::io::BufWriter::new(f), flate2::Compression::fast());
-        serde_json::to_writer(&mut z, self).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut z, &self.resting()).map_err(|e| e.to_string())?;
         z.finish().map_err(|e| e.to_string())?.into_inner().map_err(|e| e.to_string())?;
         std::fs::rename(tmp, path).map_err(|e| e.to_string())
     }
     pub fn load(path: &std::path::Path) -> Result<Scene, String> {
         let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let mut s: Scene = serde_json::from_reader(std::io::BufReader::new(flate2::read::GzDecoder::new(f))).map_err(|e| format!("Not a Real project: {e}"))?;
+        s.sky.limit();
+        s.clip.length = s.clip.length.clamp(1, crate::anim::MAX);
         for o in &mut s.objects {
             if let Some(e) = &mut o.fx { Arc::make_mut(e).limit(); }
+            if let Some(l) = &mut o.lamp { l.limit(); }
+            o.keys.retain(|k| k.pos.is_finite() && k.rot.is_finite() && k.scale.is_finite() && k.rot.length_squared() > 1e-6);
+            o.keys.iter_mut().for_each(|k| k.rot = k.rot.normalize());
+            o.keys.sort_by_key(|k| k.f);
+            o.keys.dedup_by_key(|k| k.f);
             NEXT.fetch_max(o.id + 1, Ordering::Relaxed);
             let n = o.mesh.pos.len() as u32;
             if o.mesh.faces.iter().any(|f| f.v.len() != f.uv.len() || f.v.iter().any(|v| *v >= n)) || o.mesh.loose.iter().flatten().any(|v| *v >= n) { return Err(format!("{} is damaged", o.name)); }

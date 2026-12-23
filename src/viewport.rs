@@ -203,6 +203,21 @@ impl View {
         let s = self.size;
         // Effects have nothing solid to grab, so mark where they start.
         if ed.vfx { for o in ed.scene.objects.iter().filter(|o| o.visible && o.fx.is_some()) { if let Some(c) = ed.cam.project(o.pos, s) { p.circle_stroke(e(c, r), 9.0, Stroke::new(1.0, if ed.sel.contains(&o.id) { Color32::WHITE } else { DIM })); } } }
+        // Lights have nothing solid to grab either.
+        for (o, l) in ed.scene.objects.iter().filter(|o| o.visible).filter_map(|o| Some((o, o.lamp?))) {
+            let on = ed.sel.contains(&o.id);
+            let col = if on { HOT } else { Color32::WHITE };
+            if let Some(c) = ed.cam.project(o.pos, s) { let c = e(c, r); p.circle(c, 13.0, Color32::from_black_alpha(190), Stroke::new(1.5, col)); glyph(&p, c, if l.kind == crate::light::Bulb::Spot { ph::FLASHLIGHT } else { ph::LIGHTBULB }, 16.0, col); }
+            if on && l.kind == crate::light::Bulb::Spot {
+                let (d, w) = (l.range.min(6.0), (l.angle.to_radians() * 0.5).tan());
+                let at = |v: V3| ed.cam.project(o.pos + o.quat() * v, s).map(|q| e(q, r));
+                let ring: Vec<Option<Pos2>> = (0..=32).map(|i| { let a = i as f32 / 32.0 * std::f32::consts::TAU; at(V3::new(a.cos() * w * d, a.sin() * w * d, -d)) }).collect();
+                for q in ring.windows(2) { if let (Some(a), Some(b)) = (q[0], q[1]) { p.line_segment([a, b], Stroke::new(1.2, HOT)); } }
+                if let Some(c) = at(V3::ZERO) { for i in [0, 8, 16, 24] { if let Some(q) = ring[i] { p.line_segment([c, q], Stroke::new(1.2, HOT)); } } }
+            }
+        }
+        // Where a part turns, and what it follows.
+        if ed.anim { for o in ed.scene.objects.iter().filter(|o| ed.sel.contains(&o.id)) { if let (Some(a), Some(b)) = (o.attach.and_then(|i| ed.scene.get(i)).and_then(|x| ed.cam.project(crate::anim::joint_at(x), s)), ed.cam.project(crate::anim::joint_at(o), s)) { p.add(Shape::dashed_line(&[e(a, r), e(b, r)], Stroke::new(1.5, HOT), 6.0, 4.0)); } } }
         // 3D cursor
         if let Some(c) = ed.cam.project(ed.cursor, s) { if ed.cursor != V3::ZERO || ed.tool == Tool::Cursor { let c = e(c, r); p.circle_stroke(c, 8.0, Stroke::new(1.5, Color32::WHITE)); for d in [vec2(1., 0.), vec2(-1., 0.), vec2(0., 1.), vec2(0., -1.)] { p.line_segment([c + d * 5.0, c + d * 13.0], Stroke::new(1.0, DIM)); } } }
         let modal = ed.modal.as_ref().and_then(|m| if let ModalKind::Xform { con, pivot, k, .. } = &m.kind { Some((*con, *pivot, *k)) } else { None });
@@ -298,18 +313,19 @@ impl View {
         let area = |n: &str, p: Pos2, a: Align2| Area::new(Id::new(n)).order(Order::Middle).pivot(a).fixed_pos(p).constrain_to(r);
         // Joystick
         if !self.no_stick { area("stick", r.left_bottom() + vec2(18.0, -18.0), Align2::LEFT_BOTTOM).show(&ctx, |ui| ui.horizontal(|ui| {
-            let (q, s) = ui.allocate_exact_size(vec2(116.0, 116.0), Sense::click_and_drag());
-            let (c, rad) = (q.center(), 56.0);
+            let rad: f32 = if r.height() < 260.0 { 40.0 } else { 56.0 };
+            let (q, s) = ui.allocate_exact_size(vec2(rad * 2.0 + 4.0, rad * 2.0 + 4.0), Sense::click_and_drag());
+            let c = q.center();
             let held = s.is_pointer_button_down_on() || s.dragged();
             if held { if let Some(p) = s.interact_pointer_pos() { let d = (p - c) / (rad - 14.0); let d = if d.length() > 1.0 { d.normalized() } else { d }; self.stick = V2::new(d.x, d.y); } } else { self.stick *= (-dt * 18.0).exp(); if self.stick.length() < 0.01 { self.stick = V2::ZERO; } }
             if self.stick != V2::ZERO { ctx.request_repaint(); }
             let p = ui.painter();
             p.circle(c, rad, Color32::from_black_alpha(200), Stroke::new(1.5, Color32::from_gray(70)));
-            p.circle_filled(c + vec2(self.stick.x, self.stick.y) * (rad - 24.0), 24.0, Color32::from_gray(if held { 235 } else { 150 }));
+            p.circle_filled(c + vec2(self.stick.x, self.stick.y) * (rad * 0.57), rad * 0.43, Color32::from_gray(if held { 235 } else { 150 }));
             s.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, "Move joystick"));
             if !held { s.on_hover_text("Drag to move around\nArrow keys work too"); }
             ui.vertical(|ui| {
-                ui.add_space(20.0);
+                ui.add_space(rad - 36.0);
                 self.lift = 0.0;
                 for (g, d, t) in [(ph::ARROW_UP, 1.0, "Go up (Page Up)"), (ph::ARROW_DOWN, -1.0, "Go down (Page Down)")] {
                     let (q, s) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click_and_drag());

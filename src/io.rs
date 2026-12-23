@@ -39,21 +39,23 @@ fn items<'a>(s: &'a Scene, op: &ExportOpts) -> Vec<Item<'a>> {
 
 /// Returns a short human summary.
 pub fn export(s: &Scene, path: &Path, f: Fmt, op: &ExportOpts) -> Res<String> {
+    let s = &s.resting();
     let it = items(s, op);
+    let lamps: Vec<&Object> = s.objects.iter().filter(|o| o.lamp.is_some() && match &op.only { Some(l) => l.contains(&o.id), None => o.visible }).collect();
     let fx: Vec<&Object> = s.objects.iter().filter(|o| o.fx.is_some() && match &op.only { Some(l) => l.contains(&o.id), None => o.visible }).collect();
     let roblox = matches!(f, Fmt::Rbxm | Fmt::Rbxmx);
     if it.is_empty() && !fx.is_empty() && !roblox { return Err(format!("{} files can't hold effects. RBXM can", f.ext().to_uppercase())); }
-    if it.is_empty() && fx.is_empty() { return Err("Nothing to export: no visible geometry".into()); }
+    if it.is_empty() && fx.is_empty() && !(roblox && !lamps.is_empty()) { return Err("Nothing to export: no visible geometry".into()); }
     let n = it.len();
     let tris: usize = it.iter().map(|i| i.m.tri_count()).sum();
     let mut note = format!("{n} object{}, {tris} triangles", if n == 1 { "" } else { "s" });
     match f {
-        Fmt::Glb => std::fs::write(path, glb(&it, op.scale)?).map_err(es)?,
+        Fmt::Glb => std::fs::write(path, glb(s, &it, &lamps, op.scale)?).map_err(es)?,
         Fmt::Stl => std::fs::write(path, stl(&it, op.scale)).map_err(es)?,
         Fmt::Obj => obj(&it, op.scale, path)?,
         Fmt::Fbx => std::fs::write(path, fbx(&it, op.scale)).map_err(es)?,
         Fmt::Rbxm | Fmt::Rbxmx => {
-            let (dom, c) = rbx(&it, &fx, op);
+            let (dom, c) = rbx(&it, &fx, &lamps, op);
             let mut b = vec![];
             let kids = dom.root().children().to_vec();
             if f == Fmt::Rbxm { rbx_binary::to_writer(&mut b, &dom, &kids).map_err(es)? } else { rbx_xml::to_writer_default(&mut b, &dom, &kids).map_err(es)? }
@@ -62,13 +64,15 @@ pub fn export(s: &Scene, path: &Path, f: Fmt, op: &ExportOpts) -> Res<String> {
             if c.reduced > 0 { note += &format!(", {} simplified to fit", c.reduced); }
         }
     }
+    if !lamps.is_empty() { note += &if roblox || f == Fmt::Glb { format!(", {} light{}", lamps.len(), if lamps.len() == 1 { "" } else { "s" }) } else { ". Lights were left out, since this format can't hold them".into() }; }
+    if s.animated() { note += if f == Fmt::Glb { ", animated" } else { ". Only GLB files hold the animation, so it was left out" }; }
     if !fx.is_empty() { note += &if roblox { format!(", {} effect{}", fx.len(), if fx.len() == 1 { "" } else { "s" }) } else { ". Effects were left out, since this format can't hold them".into() }; }
     Ok(note)
 }
 
 // ------------------------------------------------------------------ GLB
 
-fn glb(it: &[Item], k: f32) -> Res<Vec<u8>> {
+fn glb(sc: &Scene, it: &[Item], lamps: &[&Object], k: f32) -> Res<Vec<u8>> {
     use serde_json::json;
     let mut bin: Vec<u8> = vec![];
     let (mut views, mut acc, mut meshes, mut nodes, mut mats, mut imgs, mut texs) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
@@ -130,8 +134,54 @@ fn glb(it: &[Item], k: f32) -> Res<Vec<u8>> {
         let s = i.o.scale * k;
         nodes.push(json!({"name":i.o.name,"mesh":meshes.len()-1,"translation":up(i.o.pos*k).to_array(),"rotation":[q.x,q.z,-q.y,q.w],"scale":[s.x,s.z,s.y]}));
     }
+    // Lights shine down their own axis there, but down is not the same axis.
+    let aim = |q: Quat| Quat::from_xyzw(q.x, q.z, -q.y, q.w) * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let mut bulbs = vec![];
+    for o in lamps {
+        let l = o.lamp.unwrap();
+        let mut b = json!({"name":o.name,"color":l.color.map(|c| c.powf(2.2)),"intensity":l.power*l.range*l.range*k*k/16.0,"range":l.range*k,"type":if l.kind == crate::light::Bulb::Spot { "spot" } else { "point" }});
+        if l.kind == crate::light::Bulb::Spot { b["spot"] = json!({"innerConeAngle":l.angle.to_radians()*0.35,"outerConeAngle":l.angle.to_radians()*0.5}); }
+        nodes.push(json!({"name":o.name,"translation":up(o.pos*k).to_array(),"rotation":aim(o.quat()).to_array(),"extensions":{"KHR_lights_punctual":{"light":bulbs.len()}}}));
+        bulbs.push(b);
+    }
+    // Attached parts and easings have no equal in the format, so every moving object is recorded 30 times a second.
+    let mut anim = None;
+    if sc.animated() {
+        use crate::anim::*;
+        let moving = |o: &Object| { let mut i = Some(o.id); for _ in 0..64 { let Some(x) = i.and_then(|i| sc.get(i)) else { break }; if !x.keys.is_empty() { return true; } i = x.attach; } false };
+        let all: Vec<(usize, u64, bool)> = it.iter().map(|i| i.o).chain(lamps.iter().copied()).enumerate().filter(|x| moving(x.1)).map(|(n, o)| (n, o.id, o.lamp.is_some())).collect();
+        let last = sc.clip.length;
+        let mut fr: Vec<u32> = (0..=last).step_by(2).collect();
+        if fr.last() != Some(&last) { fr.push(last); }
+        let poses: Vec<_> = fr.iter().map(|f| posed(sc, *f as f32, &Default::default())).collect();
+        if !all.is_empty() {
+            let mut put = |v: Vec<f32>, t: &str| { let n = v.len() / match t { "SCALAR" => 1, "VEC3" => 3, _ => 4 }; let b = view(&mut bin, &v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(), None); let mut a = json!({"bufferView":b,"componentType":5126,"count":n,"type":t}); if t == "SCALAR" { a["min"] = json!([v[0]]); a["max"] = json!([v[n - 1]]); } acc.push(a); acc.len() - 1 };
+            let time = put(fr.iter().map(|f| *f as f32 / FPS).collect(), "SCALAR");
+            let (mut ch, mut sa) = (vec![], vec![]);
+            for (node, id, lamp) in all {
+                let (mut p, mut r, mut s) = (vec![], vec![], vec![]);
+                let mut was: Option<Quat> = None;
+                for x in &poses {
+                    let x = x[&id];
+                    let q = if lamp { aim(x.rot) } else { Quat::from_xyzw(x.rot.x, x.rot.z, -x.rot.y, x.rot.w) };
+                    let q = if was.is_some_and(|w| w.dot(q) < 0.0) { -q } else { q };
+                    was = Some(q);
+                    p.extend(up(x.pos * k).to_array()); r.extend(q.to_array()); s.extend([x.scale.x * k, x.scale.z * k, x.scale.y * k]);
+                }
+                for (path, v, t) in [("translation", p, "VEC3"), ("rotation", r, "VEC4"), ("scale", s, "VEC3")] {
+                    if lamp && path == "scale" { continue; }
+                    let o = put(v, t);
+                    ch.push(json!({"sampler":sa.len(),"target":{"node":node,"path":path}}));
+                    sa.push(json!({"input":time,"output":o,"interpolation":"LINEAR"}));
+                }
+            }
+            anim = Some(json!([{"name":"Animation","channels":ch,"samplers":sa}]));
+        }
+    }
     while bin.len() % 4 != 0 { bin.push(0); }
     let mut j = json!({"asset":{"version":"2.0","generator":"Real"},"scene":0,"scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>()}],"nodes":nodes,"meshes":meshes,"accessors":acc,"bufferViews":views,"buffers":[{"byteLength":bin.len()}]});
+    if let Some(a) = anim { j["animations"] = a; }
+    if !bulbs.is_empty() { j["extensionsUsed"] = json!(["KHR_lights_punctual"]); j["extensions"] = json!({"KHR_lights_punctual":{"lights":bulbs}}); }
     if !mats.is_empty() { j["materials"] = json!(mats); }
     if !texs.is_empty() { j["textures"] = json!(texs); j["images"] = json!(imgs); j["samplers"] = json!([{"magFilter":9729,"minFilter":9987,"wrapS":10497,"wrapT":10497}]); }
     let mut js = serde_json::to_vec(&j).map_err(es)?;
@@ -535,7 +585,7 @@ fn emitter(l: &crate::vfx::Layer, k: f32) -> rbx_dom_weak::InstanceBuilder {
         .with_property("ShapeStyle", Enum::from_u32((l.source == Source::Ring) as u32))
         .with_property("Attributes", a)
 }
-fn rbx(it: &[Item], fx: &[&Object], op: &ExportOpts) -> (rbx_dom_weak::WeakDom, RbxCount) {
+fn rbx(it: &[Item], fx: &[&Object], lamps: &[&Object], op: &ExportOpts) -> (rbx_dom_weak::WeakDom, RbxCount) {
     use rbx_dom_weak::{types::*, InstanceBuilder as B, WeakDom};
     let mut cnt = RbxCount { parts: 0, reduced: 0 };
     let k = op.scale;
@@ -561,6 +611,16 @@ fn rbx(it: &[Item], fx: &[&Object], op: &ExportOpts) -> (rbx_dom_weak::WeakDom, 
             g.add_child(part("Part", &l.name, up(o.pos * k), conv(o.quat()), Vec3::new(a.x, a.z, a.y).max(Vec3::splat(0.05)), &hide).with_property("CanCollide", false).with_property("CanQuery", false).with_property("CanTouch", false).with_property("CastShadow", false).with_child(emitter(l, s)));
         }
         model.add_child(g);
+    }
+    for o in lamps {
+        let l = o.lamp.unwrap();
+        let spot = l.kind == crate::light::Bulb::Spot;
+        let c = l.color;
+        // Studio stops lights at 60 studs.
+        let mut b = B::new(if spot { "SpotLight" } else { "PointLight" }).with_property("Brightness", l.power).with_property("Range", (l.range * k).min(60.0)).with_property("Color", Color3::new(c[0], c[1], c[2])).with_property("Shadows", true);
+        if spot { b = b.with_property("Angle", l.angle).with_property("Face", Enum::from_u32(4)); }
+        let hide = Material { color: [1.0, 1.0, 1.0, 0.0], ..Default::default() };
+        model.add_child(part("Part", &o.name, up(o.pos * k), conv(o.quat()), Vec3::splat(0.2), &hide).with_property("CanCollide", false).with_property("CanQuery", false).with_property("CanTouch", false).with_property("CastShadow", false).with_child(b));
     }
     for i in it {
         let o = i.o;
@@ -708,7 +768,7 @@ mod t {
         s
     }
     fn world(s: &[Object]) -> (Vec3, Vec3, f32) {
-        let sc = Scene { objects: s.to_vec() };
+        let sc = Scene { objects: s.to_vec(), ..Default::default() };
         let (a, b) = sc.bounds(&|_| true).unwrap();
         (a, b, s.iter().map(|o| { let mut m = (*o.mesh).clone(); m.transform(o.mat()); m.volume() }).sum())
     }
@@ -757,7 +817,7 @@ mod t {
         // A torus has no native part: its wedges must sit on the surface.
         let mut s = Scene::default();
         s.objects.push(Object::new("T", build(Prim::Torus, &Prim::Torus.defaults())));
-        let (dom, c) = rbx(&items(&s, &ExportOpts { max_tris: 100000, ..Default::default() }), &[], &ExportOpts { max_tris: 100000, ..Default::default() });
+        let (dom, c) = rbx(&items(&s, &ExportOpts { max_tris: 100000, ..Default::default() }), &[], &[], &ExportOpts { max_tris: 100000, ..Default::default() });
         let mut b = vec![];
         rbx_binary::to_writer(&mut b, &dom, dom.root().children()).unwrap();
         let r = imp_rbx(&b, false).unwrap();
@@ -782,6 +842,34 @@ mod t {
             assert_eq!(l.len(), s.objects.iter().map(|o| o.fx.as_ref().unwrap().layers.len()).sum::<usize>());
             for i in &l { for k in ["Color", "Size", "Transparency", "Lifetime", "Speed", "Rate", "Texture", "SpreadAngle", "Acceleration"] { assert!(i.properties.contains_key(&k.into()), "{} has no {k}", i.name); } }
         }
+    }
+    #[test]
+    fn animations_and_lights_reach_files() {
+        use crate::{anim::*, light::*};
+        let mut s = Scene::default();
+        let mut a = Object::new("Arm", build(Prim::Cube, &Prim::Cube.defaults()));
+        a.keys = vec![Key::default(), Key { f: 61, pos: Vec3::Z * 2.0, rot: Quat::from_rotation_z(1.5), ..Default::default() }];
+        let mut b = Object::new("Hand", build(Prim::Cube, &Prim::Cube.defaults()));
+        (b.attach, b.pos) = (Some(a.id), Vec3::X * 3.0);
+        s.objects = vec![a, b, Object::light("Lamp", Lamp::new(Bulb::Point)), Object::light("Beam", Lamp::new(Bulb::Spot))];
+        s.clip.length = 61;
+        let d = std::env::temp_dir();
+        let n = export(&s, &d.join("anim.glb"), Fmt::Glb, &Default::default()).unwrap();
+        assert!(n.contains("2 lights") && n.contains("animated"), "{n}");
+        let (doc, bufs, _) = gltf::import(d.join("anim.glb")).unwrap();
+        let an = doc.animations().next().unwrap();
+        assert_eq!(an.channels().count(), 6);
+        let hand = an.channels().find(|c| c.target().node().name() == Some("Hand")).unwrap();
+        let rd = hand.reader(|b| Some(&bufs[b.index()]));
+        let t: Vec<f32> = rd.read_inputs().unwrap().collect();
+        assert!((t[t.len() - 1] - 61.0 / 60.0).abs() < 1e-5);
+        let Some(gltf::animation::util::ReadOutputs::Translations(p)) = rd.read_outputs() else { panic!() };
+        let e = Quat::from_rotation_z(1.5) * (Vec3::X * 3.0) + Vec3::Z * 2.0;
+        assert!(Vec3::from(p.last().unwrap()).distance(up(e)) < 1e-3);
+        let n = export(&s, &d.join("anim.rbxm"), Fmt::Rbxm, &Default::default()).unwrap();
+        assert!(n.contains("left out"), "{n}");
+        let dom = rbx_binary::from_reader(&std::fs::read(d.join("anim.rbxm")).unwrap()[..]).unwrap();
+        assert_eq!(dom.descendants().filter(|i| i.class == "PointLight" || i.class == "SpotLight").count(), 2);
     }
     #[test]
     fn bad_files_fail_cleanly() {

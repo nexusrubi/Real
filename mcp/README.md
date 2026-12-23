@@ -49,8 +49,8 @@ Then ask for something, such as "build a small house in Real and check how it lo
 | Tool | What it does |
 |---|---|
 | `get_scene` | Lists the objects with their position, size, color and modifiers |
-| `build` | Models meshes, outlines, turned shapes, pipes and text; extrudes, moves, colors, cuts, copies and deletes. Makes and tunes particle effects. One call is one undo |
-| `screenshot` | Takes a picture of the 3D view, at any moment of an effect |
+| `build` | Models meshes, outlines, turned shapes, pipes and text; extrudes, moves, colors, cuts, copies and deletes. Makes and tunes particle effects. Attaches and animates parts, and sets the lighting. One call is one undo |
+| `screenshot` | Takes a picture of the 3D view, at any moment of an animation or effect |
 | `undo` | Undoes the last change |
 
 The AI can't open, save or export files on your computer through this.

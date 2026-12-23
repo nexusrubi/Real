@@ -51,7 +51,12 @@ pub struct DrawObj {
     pub selected: bool,
     pub active: bool,
     pub wire: bool,
+    /// Bounds in its own space.
+    pub bb: (Vec3, Vec3),
 }
+pub const MAX_LAMPS: usize = 8;
+/// `cone` is the cosine of half a spot's angle, or -2 for a bulb that shines everywhere.
+pub struct LampDraw { pub pos: Vec3, pub dir: Vec3, pub col: Vec3, pub range: f32, pub cone: f32 }
 /// Coloured primitives in world space: pos3 rgba4.
 #[derive(Default)]
 pub struct Overlay { pub tris: Vec<f32>, pub lines: Vec<f32>, pub points: Vec<f32> }
@@ -71,6 +76,8 @@ pub struct Frame {
     pub outline: bool,
     /// Particles, see `vfx::quads`.
     pub fx: Vec<f32>,
+    pub sky: crate::light::Sky,
+    pub lamps: Vec<LampDraw>,
 }
 
 struct Gpu { ver: u64, vao: glow::VertexArray, vbo: glow::Buffer, lvao: glow::VertexArray, lvbo: glow::Buffer, batches: Vec<(u16, i32, i32)>, lines: i32 }
@@ -92,18 +99,40 @@ pub struct Renderer {
     empty: glow::VertexArray,
     mask: Option<(glow::Framebuffer, glow::Texture, i32, i32)>,
     ms: Option<Ms>,
+    sky: glow::Program,
+    plate: glow::Program,
+    /// The sun's view: framebuffer, depth picture, and what it was last drawn for.
+    sun: Option<(glow::Framebuffer, glow::Texture)>,
+    sun_key: u64,
+    sun_mat: Mat4,
+    sun_r: f32,
 }
+const SUN_PX: i32 = 2048;
 /// Our own antialiased target, so the window itself needs no special pixel format.
 struct Ms { fb: glow::Framebuffer, col: glow::Renderbuffer, dep: glow::Renderbuffer, rfb: glow::Framebuffer, tex: glow::Texture, w: i32, h: i32 }
 
+/// Sun with soft shadows, sky light and lamps. All in linear light.
+const LIGHT: &str = "uniform vec3 sund, sunc, ambu, ambd; uniform highp sampler2DShadow sm; uniform mat4 smat; uniform bool sh; uniform float soff; uniform int nl; uniform vec4 lp[8], lc[8]; uniform vec3 ld[8];
+float shade(vec3 p, vec3 n){ if(!sh) return 1.; vec3 c=(smat*vec4(p+n*soff,1.)).xyz*.5+.5; if(c.x<0.||c.y<0.||c.x>1.||c.y>1.||c.z<0.) return 1.; c.z=min(c.z,.9995)-.0004;
+  float s=0.; for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++) s+=texture(sm,vec3(c.xy+vec2(x,y)/2048.,c.z)); return s/9.; }
+vec3 lamps(vec3 p, vec3 n){ vec3 c=vec3(0.); for(int i=0;i<nl;i++){ vec3 d=lp[i].xyz-p; float q=dot(d,d)/(lp[i].w*lp[i].w); if(q>=1.) continue; d=normalize(d); float k=(1.-q)*(1.-q)*max(dot(n,d),0.); if(lc[i].w>-1.5) k*=smoothstep(lc[i].w,mix(lc[i].w,1.,.25),dot(-d,ld[i])); c+=lc[i].rgb*k; } return c; }
+vec3 amb(vec3 n){ return mix(ambd,ambu,n.z*.5+.5); }
+";
+const SKY_F: &str = "in vec3 a,b; uniform vec3 top, low, sund, sunc; out vec4 o; void main(){ vec3 d=normalize(b-a); vec3 c=mix(low,top,pow(clamp(d.z,0.,1.),.55)); float s=max(dot(d,sund),0.); c+=sunc*(pow(s,900.)*4.+pow(s,24.)*.12); o=vec4(pow(min(c,vec3(1.)),vec3(1./2.2)),1.); }";
+/// Half the width of the baseplate, and the size of one square.
+pub const PLATE: f32 = 1024.0;
+const PLATE_V: &str = "uniform mat4 vp; out vec3 wp; void main(){ vec2 q=vec2((gl_VertexID&1)==0?-1.:1.,(gl_VertexID&2)==0?-1.:1.); wp=vec3(q*SIZE,0.); gl_Position=vp*vec4(wp,1.); }";
+const PLATE_F: &str = "in vec3 wp; uniform vec3 eye, low; uniform float fog; out vec4 o;
+void main(){ vec2 p=wp.xy/2.; vec2 w=max(fwidth(p),vec2(1e-4)); vec2 i=2.*(abs(fract((p-.5*w)*.5)-.5)-abs(fract((p+.5*w)*.5)-.5))/w; float k=.5-.5*i.x*i.y;
+  vec3 n=vec3(0.,0.,1.); vec3 c=mix(vec3(.235),vec3(.40),k)*(amb(n)+sunc*max(sund.z,0.)*shade(wp,n)+lamps(wp,n));
+  float d=length(wp-eye)/fog; c=mix(c,low,1.-exp(-d*d)); o=vec4(pow(min(c,vec3(1.)),vec3(1./2.2)),1.); }";
 const LIT_V: &str = "layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec2 uv; layout(location=3) in float mk;
 uniform mat4 vp, model; uniform mat3 nm; out vec3 wp, wn; out vec2 vuv; out float vmk;
 void main(){ vec4 w = model*vec4(p,1.); wp=w.xyz; wn=nm*n; vuv=uv; vmk=mk; gl_Position=vp*w; }";
 const LIT_F: &str = "in vec3 wp, wn; in vec2 vuv; in float vmk; out vec4 o;
 uniform vec3 eye, right, up, fwd; uniform vec4 color; uniform vec3 mre; uniform int mode; uniform bool has_tex, checker, ortho; uniform sampler2D tex; uniform float alpha;
-vec3 env(vec3 d, float r){ float h=d.z*.5+.5; vec3 c=mix(vec3(.055,.055,.06),vec3(.50,.53,.58),smoothstep(0.,1.,h));
-  float s=mix(60.,3.,r); vec3 l1=normalize(vec3(-.5,-.6,.75)), l2=normalize(vec3(.8,.3,.35));
-  c+=vec3(1.5,1.42,1.3)*pow(max(dot(d,l1),0.),s)*mix(1.6,.5,r); c+=vec3(.45,.55,.75)*pow(max(dot(d,l2),0.),s)*mix(1.2,.4,r); return c; }
+uniform vec3 top, low;
+vec3 env(vec3 d, float r, float s){ vec3 c=mix(ambd,mix(low,top,pow(clamp(d.z,0.,1.),.55)),smoothstep(-.05-r*.6,.05+r*.6,d.z)); c=mix(c,amb(d),r*r); return c+sunc*s*pow(max(dot(d,sund),0.),mix(300.,4.,sqrt(r)))*mix(5.,.35,sqrt(r)); }
 void main(){
   vec3 V = ortho ? -fwd : normalize(eye-wp); vec3 N=normalize(wn); bool back=!gl_FrontFacing; if(back) N=-N;
   vec4 base=color; if(has_tex) base*=texture(tex,vuv);
@@ -111,19 +140,19 @@ void main(){
   if(checker){ vec2 c=floor(vuv*8.); float k=mod(c.x+c.y,2.); vec2 q=fract(vuv); base.rgb=mix(vec3(.16),vec3(.78),k)*mix(vec3(1.),vec3(q.x*.7+.3,q.y*.7+.3,.75),.45); }
   vec3 c;
   if(mode==0){
-    vec3 n=vec3(dot(N,right),dot(N,up),-dot(N,fwd));
-    float k=max(dot(n,normalize(vec3(-.45,.65,.62))),0.), f=max(dot(n,normalize(vec3(.75,-.15,.45))),0.), r=pow(1.-max(n.z,0.),3.);
-    vec3 a=mix(vec3(.62),base.rgb,.75); if(has_tex||checker) a=base.rgb;
-    c=a*(.16+.72*k+.20*f)+vec3(.10)*r+vec3(.10)*pow(max(dot(reflect(-vec3(0,0,1),n),normalize(vec3(-.45,.65,.62))),0.),24.);
+    vec3 a=pow(base.rgb,vec3(2.2)); float k=max(dot(N,sund),0.), s=k>0.?shade(wp,N):0.;
+    // A little light from the viewer keeps faces turned from the sun readable.
+    c=a*(amb(N)+sunc*k*s+lamps(wp,N)+ambu*.22*max(dot(N,V),0.)+mre.z)+sunc*s*.05*pow(max(dot(reflect(-V,N),sund),0.),24.);
+    c=pow(c/(1.+max(c-.7,0.)*.5),vec3(1./2.2));
   } else {
     vec3 a=pow(base.rgb,vec3(2.2)); float m=mre.x, r=clamp(mre.y,.04,1.); float nv=max(dot(N,V),1e-3);
     vec3 f0=mix(vec3(.04),a,m); vec3 F=f0+(max(vec3(1.-r),f0)-f0)*pow(1.-nv,5.);
-    vec3 d=env(N,1.)*.75; vec3 s=env(reflect(-V,N),r);
-    c=a*(1.-m)*(1.-F)*d*1.5+s*F*mix(1.,.55,r)+a*mre.z*2.;
-    c=c/(1.+c*.25); c=pow(c,vec3(1./2.2));
+    float k=max(dot(N,sund),0.), q=k>0.?shade(wp,N):0.; vec3 s=env(reflect(-V,N),r,q);
+    c=a*(1.-m)*(1.-F)*(amb(N)+sunc*k*q+lamps(wp,N))+s*F*mix(1.,.75,r)+F*lamps(wp,reflect(-V,N))*.5+a*mre.z*2.;
+    c=c/(1.+max(c-.7,0.)*.5); c=pow(c,vec3(1./2.2));
   }
   c=mix(c,vec3(.10,.10,.11),vmk*.75);
-  if(back) c*=.72;
+  if(back) c*=.8;
   o=vec4(c, base.a*alpha); o.rgb*=o.a;
 }";
 const FLAT_V: &str = "layout(location=0) in vec3 p; uniform mat4 mvp; uniform float bias; void main(){ gl_Position=mvp*vec4(p,1.); gl_Position.z-=bias*gl_Position.w; }";
@@ -132,11 +161,11 @@ const COL_V: &str = "layout(location=0) in vec3 p; layout(location=1) in vec4 c;
 const COL_F: &str = "in vec4 vc; uniform bool pt; out vec4 o; void main(){ float a=vc.a; if(pt){ float d=length(gl_PointCoord-.5)*2.; a*=1.-smoothstep(.75,1.,d); if(a<.02) discard; } o=vec4(vc.rgb*a,a); }";
 const GRID_V: &str = "uniform mat4 ivp; out vec3 a,b; vec3 u(vec2 q,float z){ vec4 r=ivp*vec4(q,z,1.); return r.xyz/r.w; }
 void main(){ vec2 q=vec2(gl_VertexID==1?3.:-1., gl_VertexID==2?3.:-1.); a=u(q,-1.); b=u(q,1.); gl_Position=vec4(q,0.,1.); }";
-const GRID_F: &str = "in vec3 a,b; uniform mat4 vp; uniform float cell; uniform vec3 tgt; uniform float dist; out vec4 o;
+const GRID_F: &str = "in vec3 a,b; uniform mat4 vp; uniform float cell; uniform vec3 tgt; uniform float dist; uniform bool day; out vec4 o;
 float ln(vec2 p,float s,float w){ vec2 q=p/s; vec2 d=fwidth(q); vec2 g=abs(fract(q-.5)-.5)/d; vec2 k=1.-min(g/w,1.); k*=1.-smoothstep(.25,.7,d); return max(k.x,k.y); }
 void main(){ float t=-a.z/(b.z-a.z); if(t<0.||t>1.) discard; vec3 p=a+t*(b-a); vec4 c=vp*vec4(p,1.); gl_FragDepth=clamp(c.z/c.w*.5+.5+1e-6,0.,1.);
   float f=1.-smoothstep(dist*2.,dist*9.,length(p.xy-tgt.xy)); float v=max(ln(p.xy,cell,1.1)*.13, ln(p.xy,cell*10.,1.3)*.30);
-  vec3 col=vec3(.75); vec2 d=fwidth(p.xy); float ax=1.-min(abs(p.y)/d.y/1.4,1.), ay=1.-min(abs(p.x)/d.x/1.4,1.);
+  vec3 col=vec3(day?.06:.75); if(day) v*=.8; vec2 d=fwidth(p.xy); float ax=1.-min(abs(p.y)/d.y/1.4,1.), ay=1.-min(abs(p.x)/d.x/1.4,1.);
   if(ax>0.){ col=mix(col,vec3(.93,.27,.32),ax); v=max(v,ax*.8); } if(ay>0.){ col=mix(col,vec3(.46,.78,.25),ay); v=max(v,ay*.8); }
   v*=f; if(v<.004) discard; o=vec4(col*v,v); }";
 const FX_V: &str = "layout(location=0) in vec3 p; layout(location=1) in vec2 q; layout(location=2) in vec4 c; layout(location=3) in vec3 k; uniform mat4 vp; out vec2 uv; out vec4 vc; flat out vec3 vk; void main(){ gl_Position=vp*vec4(p,1.); uv=q; vc=c; vk=k; }";
@@ -164,7 +193,7 @@ void main(){ vec2 c=texture(tex,uv).rg; if(c.r>.5) discard; vec2 m=vec2(0.); for
   if(m.r<.05) discard; vec3 col=m.g>.4?vec3(1.,.62,.26):vec3(.93,.40,.12); o=vec4(col*m.r,m.r); }";
 
 unsafe fn prog(gl: &glow::Context, v: &str, f: &str) -> Result<glow::Program, String> {
-    let head = if gl.version().is_embedded { "#version 300 es\nprecision highp float;precision highp int;\n" } else { "#version 330 core\n" };
+    let head = if gl.version().is_embedded { "#version 300 es\nprecision highp float;precision highp int;precision highp sampler2DShadow;\n" } else { "#version 330 core\n" };
     let p = gl.create_program()?;
     for (k, s) in [(glow::VERTEX_SHADER, v), (glow::FRAGMENT_SHADER, f)] {
         let sh = gl.create_shader(k)?;
@@ -195,7 +224,8 @@ impl Renderer {
             attr(gl, &[3, 2, 4, 3]);
             gl.bind_vertex_array(None);
             Ok(Renderer {
-                lit: prog(gl, LIT_V, LIT_F)?, flat: prog(gl, FLAT_V, FLAT_F)?, col: prog(gl, COL_V, COL_F)?, grid: prog(gl, GRID_V, GRID_F)?, edge: prog(gl, EDGE_V, EDGE_F)?,
+                sky: prog(gl, GRID_V, SKY_F)?, plate: prog(gl, &PLATE_V.replace("SIZE", &format!("{PLATE:.1}")), &format!("{LIGHT}{PLATE_F}"))?, sun: None, sun_key: 0, sun_mat: Mat4::IDENTITY, sun_r: 1.0,
+                lit: prog(gl, LIT_V, &format!("{LIGHT}{LIT_F}"))?, flat: prog(gl, FLAT_V, FLAT_F)?, col: prog(gl, COL_V, COL_F)?, grid: prog(gl, GRID_V, GRID_F)?, edge: prog(gl, EDGE_V, EDGE_F)?,
                 objs: HashMap::new(), tex: HashMap::new(), dyn_vao, dyn_vbo, fx: prog(gl, FX_V, FX_F)?, fx_vao, fx_vbo, empty: gl.create_vertex_array()?, mask: None, ms: None, blit: prog(gl, EDGE_V, "in vec2 uv; uniform sampler2D tex; out vec4 o; void main(){ o=texture(tex,uv); }")?,
             })
         }
@@ -264,6 +294,82 @@ impl Renderer {
         })().ok();
     }
 
+    /// Draw the scene as the sun sees it, if anything moved since last time.
+    unsafe fn shadows(&mut self, gl: &glow::Context, f: &Frame, dir: Vec3) -> bool {
+        use std::hash::{Hash, Hasher};
+        let mut b: Option<(Vec3, Vec3)> = None;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        dir.to_array().map(f32::to_bits).hash(&mut h);
+        for o in &f.objs {
+            (o.id, o.ver, o.model.to_cols_array().map(f32::to_bits)).hash(&mut h);
+            o.mats.iter().for_each(|m| (m.color[3] < 0.5).hash(&mut h));
+            for i in 0..8 { let p = o.model.transform_point3(Vec3::new(if i & 1 == 0 { o.bb.0.x } else { o.bb.1.x }, if i & 2 == 0 { o.bb.0.y } else { o.bb.1.y }, if i & 4 == 0 { o.bb.0.z } else { o.bb.1.z })); if p.is_finite() { b = Some(b.map_or((p, p), |(a, c)| (a.min(p), c.max(p)))); } }
+        }
+        let Some((lo, hi)) = b else { return false };
+        if self.sun.is_none() {
+            self.sun = (|| -> Result<_, String> {
+                let (fb, t) = (gl.create_framebuffer()?, gl.create_texture()?);
+                gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, SUN_PX, SUN_PX, 0, glow::DEPTH_COMPONENT, glow::UNSIGNED_INT, glow::PixelUnpackData::Slice(None));
+                for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE), (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE), (glow::TEXTURE_COMPARE_MODE, glow::COMPARE_REF_TO_TEXTURE), (glow::TEXTURE_COMPARE_FUNC, glow::LEQUAL)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); }
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(t), 0);
+                gl.draw_buffers(&[glow::NONE]);
+                gl.read_buffer(glow::NONE);
+                if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE { return Err("no shadows here".into()); }
+                Ok((fb, t))
+            })().ok();
+            self.sun_key = 0;
+        }
+        let Some((fb, _)) = self.sun else { return false };
+        let key = h.finish() | 1;
+        if key == self.sun_key { return true; }
+        self.sun_key = key;
+        let (c, r) = ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.1) * 1.02);
+        self.sun_r = r;
+        self.sun_mat = Mat4::orthographic_rh_gl(-r, r, -r, r, 0.0, r * 4.0) * Mat4::look_to_rh(c + dir * r * 2.0, -dir, if dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z });
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+        gl.disable(glow::SCISSOR_TEST);
+        gl.viewport(0, 0, SUN_PX, SUN_PX);
+        gl.depth_mask(true);
+        gl.enable(glow::DEPTH_TEST);
+        gl.depth_func(glow::LEQUAL);
+        gl.disable(glow::CULL_FACE);
+        gl.clear_depth_f32(1.0);
+        gl.clear(glow::DEPTH_BUFFER_BIT);
+        gl.enable(glow::POLYGON_OFFSET_FILL);
+        gl.polygon_offset(2.0, 4.0);
+        gl.use_program(Some(self.flat));
+        gl.uniform_1_f32(gl.get_uniform_location(self.flat, "bias").as_ref(), 0.0);
+        for o in &f.objs {
+            let Some(g) = self.objs.get(&o.id) else { continue };
+            gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(self.flat, "mvp").as_ref(), false, &(self.sun_mat * o.model).to_cols_array());
+            gl.bind_vertex_array(Some(g.vao));
+            for b in &g.batches { if o.mats.get(b.0 as usize).or(o.mats.last()).is_none_or(|m| m.color[3] >= 0.5) { gl.draw_arrays(glow::TRIANGLES, b.1, b.2); } }
+        }
+        gl.disable(glow::POLYGON_OFFSET_FILL);
+        true
+    }
+    /// Hand a program everything about the light.
+    unsafe fn lights(&self, gl: &glow::Context, p: glow::Program, f: &Frame, d: &crate::light::Day, sh: bool) {
+        let u = |n: &str| gl.get_uniform_location(p, n);
+        for (n, v) in [("sund", d.dir), ("sunc", d.sun), ("ambu", d.up), ("ambd", d.down), ("top", d.top), ("low", d.low)] { gl.uniform_3_f32(u(n).as_ref(), v.x, v.y, v.z); }
+        gl.uniform_1_i32(u("sh").as_ref(), sh as i32);
+        // Shadow samplers and picture samplers may not share a unit, even unused.
+        gl.uniform_1_i32(u("sm").as_ref(), 1);
+        gl.active_texture(glow::TEXTURE1);
+        gl.bind_texture(glow::TEXTURE_2D, self.sun.map(|s| s.1));
+        gl.active_texture(glow::TEXTURE0);
+        gl.uniform_1_f32(u("soff").as_ref(), self.sun_r * 3.0 / SUN_PX as f32);
+        gl.uniform_matrix_4_f32_slice(u("smat").as_ref(), false, &self.sun_mat.to_cols_array());
+        gl.uniform_1_i32(u("nl").as_ref(), f.lamps.len() as i32);
+        for (i, l) in f.lamps.iter().enumerate() {
+            gl.uniform_4_f32(u(&format!("lp[{i}]")).as_ref(), l.pos.x, l.pos.y, l.pos.z, l.range);
+            gl.uniform_4_f32(u(&format!("lc[{i}]")).as_ref(), l.col.x, l.col.y, l.col.z, l.cone);
+            gl.uniform_3_f32(u(&format!("ld[{i}]")).as_ref(), l.dir.x, l.dir.y, l.dir.z);
+        }
+    }
+
     /// `vp`: viewport in pixels from the bottom-left. `target`: framebuffer to return to.
     pub fn paint(&mut self, gl: &glow::Context, f: &Frame, vp: [i32; 4], target: Option<glow::Framebuffer>) {
         let [x, y, w, h] = vp;
@@ -311,6 +417,9 @@ impl Renderer {
                     }
                 }
             }
+            let day = f.sky.day();
+            let lit = f.shading != Shading::Wire;
+            let sh = lit && f.sky.shadows && !f.xray && self.shadows(gl, f, day.dir);
             self.target(gl, w, h);
             gl.bind_framebuffer(glow::FRAMEBUFFER, self.ms.as_ref().map(|m| m.fb));
             gl.disable(glow::SCISSOR_TEST);
@@ -326,7 +435,31 @@ impl Renderer {
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             if !gl.version().is_embedded { gl.enable(glow::PROGRAM_POINT_SIZE); }
-            if f.shading != Shading::Wire {
+            if lit {
+                gl.depth_mask(false);
+                gl.disable(glow::DEPTH_TEST);
+                gl.use_program(Some(self.sky));
+                gl.uniform_matrix_4_f32_slice(u(self.sky, "ivp").as_ref(), false, &m.inverse().to_cols_array());
+                for (n, v) in [("top", day.top), ("low", day.low), ("sund", day.dir), ("sunc", day.sun)] { gl.uniform_3_f32(u(self.sky, n).as_ref(), v.x, v.y, v.z); }
+                gl.bind_vertex_array(Some(self.empty));
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                gl.enable(glow::DEPTH_TEST);
+                gl.depth_mask(true);
+                // From underneath, the plate would only be in the way.
+                if f.sky.base && if f.cam.ortho { f.cam.forward().z < 0.0 } else { f.cam.eye().z > 0.0 } {
+                    let p = self.plate;
+                    gl.use_program(Some(p));
+                    self.lights(gl, p, f, &day, sh);
+                    gl.uniform_matrix_4_f32_slice(u(p, "vp").as_ref(), false, &mf);
+                    let e = f.cam.eye();
+                    gl.uniform_3_f32(u(p, "eye").as_ref(), e.x, e.y, e.z);
+                    gl.uniform_1_f32(u(p, "fog").as_ref(), (f.cam.dist * 4.0).max(260.0));
+                    // Things standing on it win where they touch.
+                    gl.enable(glow::POLYGON_OFFSET_FILL);
+                    gl.polygon_offset(1.0, 2.0);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                    gl.disable(glow::POLYGON_OFFSET_FILL);
+                }
                 let p = self.lit;
                 gl.use_program(Some(p));
                 gl.uniform_matrix_4_f32_slice(u(p, "vp").as_ref(), false, &mf);
@@ -336,6 +469,7 @@ impl Renderer {
                 gl.uniform_1_i32(u(p, "checker").as_ref(), f.checker as i32);
                 gl.uniform_1_i32(u(p, "ortho").as_ref(), f.cam.ortho as i32);
                 gl.uniform_1_i32(u(p, "tex").as_ref(), 0);
+                self.lights(gl, p, f, &day, sh);
                 gl.uniform_1_f32(u(p, "alpha").as_ref(), if f.xray { 0.45 } else { 1.0 });
                 let (ul, un, uc, um, ut) = (u(p, "model"), u(p, "nm"), u(p, "color"), u(p, "mre"), u(p, "has_tex"));
                 gl.active_texture(glow::TEXTURE0);
@@ -374,6 +508,7 @@ impl Renderer {
                 gl.uniform_matrix_4_f32_slice(u(self.grid, "vp").as_ref(), false, &mf);
                 gl.uniform_matrix_4_f32_slice(u(self.grid, "ivp").as_ref(), false, &m.inverse().to_cols_array());
                 let cell = 10f32.powf((f.cam.dist * 0.12).log10().floor());
+                gl.uniform_1_i32(u(self.grid, "day").as_ref(), (lit && f.sky.time > 5.5 && f.sky.time < 18.5) as i32);
                 gl.uniform_1_f32(u(self.grid, "cell").as_ref(), cell);
                 gl.uniform_1_f32(u(self.grid, "dist").as_ref(), f.cam.dist.max(1.0) * 1.5);
                 let t = f.cam.target;

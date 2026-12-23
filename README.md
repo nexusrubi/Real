@@ -4,6 +4,8 @@ A 3D building and modeling app written in Rust.
 
 ![Editor](docs/screenshots/editor.png)
 
+![Animator](docs/screenshots/animate.png)
+
 ![VFX studio](docs/screenshots/vfx.png)
 
 | | |
@@ -36,6 +38,8 @@ On a phone, projects save inside the app. Use Save As to put a copy somewhere el
 - **Edit mode:** extrude, inset, bevel, loop cut, straight-line knife, bridge, fill, merge, dissolve, spin, proportional editing, snapping, UV unwrapping
 - **Sculpt mode:** nine brushes, mirroring, masking, remeshing
 - **VFX studio:** twelve effects to start from, such as fire, explosions, magic and rain, each made of particle layers you can tune live, with play, pause and scrubbing
+- **Animator:** a timeline with keyframes for every part, nine easings, parts that follow other parts, and joints to turn around. Move a part and it keys itself
+- **Lighting:** time of day, sun, shadows, lamps and spotlights, over a checkered baseplate
 - **Modifiers:** 18, including subdivision surface, mirror, array, boolean, solidify, decimate and remesh
 - **Materials:** color, metal, roughness, glow, opacity and textures
 - **Import:** GLB, GLTF, FBX, OBJ, STL, RBXM, RBXMX
@@ -62,6 +66,16 @@ Windows narrower than 700 points switch to a layout made for touch. Turn the pho
 
 The note button on the main menu turns the music on or off and lets you add your own songs or videos. Fill in the name and who made it, and a "Now playing" popup shows them when the song starts. Songs stay on your device.
 
+## Animating
+
+1. Open **Animate** and pick a part.
+2. Drag the playhead to a time, then move, turn or scale the part. That adds a keyframe.
+3. Drag keyframes to change their timing, and pick an easing for how it moves to the next one.
+
+To make a hand follow an arm, select the hand, then the arm, and choose **Attach to last selected**. Set **Joint** in the properties to turn an arm around the shoulder.
+
+GLB files keep the animation and the lights. RBXM files keep the lights. Other formats leave both out.
+
 ## Roblox
 
 RBXM files can't hold custom meshes. Plain blocks, wedges, balls and cylinders export as real Parts; other shapes are rebuilt from wedges. For a clean mesh, export GLB and use the 3D importer in Roblox Studio. If the mesh is already uploaded, enter its asset ID on the object and it exports as one MeshPart.
@@ -70,7 +84,7 @@ Effects export to RBXM as ParticleEmitters using Roblox's own particle textures,
 
 ## Build with ChatGPT, Claude or Gemini
 
-Real comes with an MCP server that lets ChatGPT, Claude, Gemini and other AIs see, build and make effects in your open project. See [mcp](mcp/README.md).
+Real comes with an MCP server that lets ChatGPT, Claude, Gemini and other AIs see, build, animate, light and make effects in your open project. See [mcp](mcp/README.md).
 
 ## Convert without opening a window
 

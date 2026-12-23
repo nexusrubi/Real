@@ -1,5 +1,5 @@
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod agent; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sculpt; mod sound; mod theme; mod vfx; mod viewport;
+mod agent; mod anim; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sculpt; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
 
@@ -61,6 +61,7 @@ impl Fps {
     }
     fn draw(&self, p: &Painter, at: Pos2) {
         let ms = self.shown.max(1e-5) * 1000.0;
+        p.rect_filled(Rect::from_min_size(at - vec2(8.0, 4.0), vec2(68.0, 26.0)), 5.0, Color32::from_black_alpha(190));
         let r = p.text(at, Align2::LEFT_TOP, format!("{:.0}", 1000.0 / ms), mono(15.0), if ms < 20.0 { GREEN } else if ms < 40.0 { YELLOW } else { RED });
         p.text(pos2(r.right() + 5.0, r.bottom() - 1.0), Align2::LEFT_BOTTOM, "FPS", mono(10.5), DIM);
     }
@@ -90,6 +91,9 @@ struct App {
     shot: Option<Shot>,
     view_rect: Rect,
     sheet: Option<Sheet>,
+    time: timeline::Timeline,
+    sun_open: bool,
+    sun_drag: bool,
     find: String,
     fps: Fps,
     fx: Option<Fx>,
@@ -128,7 +132,7 @@ fn starter(s: Start) -> Scene {
     let mut add = |p: Prim, pos: [f32; 3], size: f32, col: [f32; 3]| { let mut o = Object::new(p.name(), build(p, &PrimOpts { size: glam::Vec3::splat(size), ..p.defaults() })); o.prim = Some(p); o.pos = pos.into(); o.mats[0].color = [col[0], col[1], col[2], 1.0]; sc.objects.push(o); };
     match s {
         Start::Cube => add(Prim::Cube, [0., 0., 1.], 2.0, [0.8; 3]),
-        Start::Vfx => { let mut o = Object::effect("Fire", vfx::preset("Fire").unwrap()); o.pos.z = 0.1; sc.objects.push(o); }
+        Start::Vfx => { let mut o = Object::effect("Fire", vfx::preset("Fire").unwrap()); o.pos.z = 0.1; sc.objects.push(o); /* Glowing things need the dark to show. */ sc.sky.time = 21.0; }
         Start::Sculpt => { let mut m = build(Prim::Cube, &Prim::Cube.defaults()); for _ in 0..5 { m = modifiers::catmull_clark(&m); } let r = 1.2; m.pos.iter_mut().for_each(|p| *p = p.normalize() * r); let mut o = Object::new("Clay", m); o.pos.z = 1.2; o.mats[0].color = [0.76, 0.62, 0.55, 1.0]; sc.objects.push(o); }
         Start::Empty => {}
     }
@@ -144,7 +148,7 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), refused: (String::new(), -99.0) };
+        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), refused: (String::new(), -99.0) };
         a.send_songs();
         a
     }
@@ -279,6 +283,8 @@ impl App {
             self.ed.set_mode(if fits & cmds::OBJ != 0 { Mode::Object } else if fits & cmds::EDT != 0 { Mode::Edit } else { Mode::Sculpt });
             if fits & cmds::bit(self.ed.mode) == 0 { return; }
         }
+        // With keyframes picked, Delete means those.
+        if self.ed.anim && c == C::Delete && !self.time.sel.is_empty() { return self.time.delete(&mut self.ed); }
         if cmds::run(&mut self.ed, c, self.view.mouse) { return; }
         match c {
             C::New => self.leave(After::New(Start::Cube), ctx, now),
@@ -293,6 +299,7 @@ impl App {
             C::Sound => { self.set.mute ^= true; self.set.save(); let s = if self.set.mute { "Sounds off" } else { "Sounds on" }; self.ed.say(s); }
             C::Music => self.music_open = true,
             C::Link => self.link_open = !self.link_open,
+            C::Lighting => self.sun_open = !self.sun_open,
             C::Keys => self.keys = !self.keys,
             C::UvWin => self.uv = !self.uv,
             C::Panel => self.side = !self.side,
@@ -334,7 +341,7 @@ impl App {
 
     fn editor(&mut self, ctx: &Context, now: f64) {
         self.ed.now = now;
-        if self.ed.scene.objects.iter().any(|o| o.visible && o.fx.is_some()) && self.ed.fx_play { self.ed.fx_t += ctx.input(|i| i.stable_dt).min(0.1) as f64; ctx.request_repaint(); }
+        if self.ed.scene.objects.iter().any(|o| o.visible && o.fx.is_some()) && self.ed.fx_play && !self.ed.anim { self.ed.fx_t += ctx.input(|i| i.stable_dt).min(0.1) as f64; ctx.request_repaint(); }
         let mut act = None;
         let typing = ctx.wants_keyboard_input();
         // Shortcuts
@@ -377,9 +384,9 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary(ui, "Export").clicked() { act = Some(C::Export); }
                     ui.add_space(6.0);
-                    for (g, c, t) in [(ph::SIDEBAR_SIMPLE, C::Panel, "Side panel (N)"), (ph::PLUGS_CONNECTED, C::Link, "Connect an AI"), (ph::MAGNIFYING_GLASS, C::Search, "Search commands (F3)"), (ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, c == C::Link && self.link.as_ref().is_some_and(|l| l.state() == link::State::On), 32.0, t).clicked() { act = Some(c); } }
+                    for (g, c, t) in [(ph::SIDEBAR_SIMPLE, C::Panel, "Side panel (N)"), (ph::SUN_HORIZON, C::Lighting, "Lighting"), (ph::PLUGS_CONNECTED, C::Link, "Connect an AI"), (ph::MAGNIFYING_GLASS, C::Search, "Search commands (F3)"), (ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, c == C::Link && self.link.as_ref().is_some_and(|l| l.state() == link::State::On), 32.0, t).clicked() { act = Some(c); } }
                     // Mode switch sits centred when there is room for it.
-                    let w = 262.0;
+                    let w = 345.0;
                     let x = (full.center().x - w / 2.0).max(used + 14.0);
                     if x + w < ui.min_rect().left() - 6.0 {
                         ui.allocate_new_ui(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x, full.top()), vec2(w, 44.0))).layout(Layout::left_to_right(Align::Center)), |ui| self.modes(ui));
@@ -388,6 +395,8 @@ impl App {
             });
         });
         self.status(ctx); }
+        self.ed.tick_anim(ctx.input(|i| i.stable_dt).min(0.1));
+        if self.ed.anim && (!phone || side || self.sheet.is_none()) && !(side && typing) { self.time.show(ctx, &mut self.ed, phone); }
         if self.ed.vfx && (!phone || self.sheet.is_none()) && !(side && typing) { self.clock(ctx, phone); }
         let edge = |m: Margin| egui::Frame::new().fill(PANEL).inner_margin(m);
         SidePanel::right("side").default_width(312.0).width_range(268.0..=460.0).frame(edge(Margin::same(12))).show_animated(ctx, self.side && !small && !phone, |ui| { if let Some(c) = self.panels.show(ui, &mut self.ed, false) { act = Some(c); } });
@@ -410,6 +419,7 @@ impl App {
             let r = egui::Area::new(egui::Id::new("add_at")).order(egui::Order::Foreground).fixed_pos(p).constrain(true).show(ctx, |ui| egui::Frame::popup(ui.style()).show(ui, |ui| self.menu_items(ui, "Add", &mut act)));
             if act.is_some() || r.response.clicked_elsewhere() || ctx.input(|i| i.key_pressed(Key::Escape)) { self.add_at = None; }
         }
+        self.sun_window(ctx);
         self.sheets(ctx, now, &mut act);
         if let Some(c) = act {
             self.fx = Some(match c { C::Search | C::AddMenu | C::Export | C::Link | C::Keys => Fx::Open, C::Tab | C::Sculpt | C::ObjMode => Fx::Toggle, _ => Fx::Click });
@@ -420,15 +430,42 @@ impl App {
     /// Object, Edit, Sculpt and VFX.
     fn modes(&mut self, ui: &mut Ui) {
         let ed = &mut self.ed;
-        let cur = if ed.vfx { C::Vfx } else { match ed.mode { Mode::Object => C::ObjMode, Mode::Edit => C::Tab, Mode::Sculpt => C::Sculpt } };
-        let l = [(C::ObjMode, "Object", "Place and arrange whole objects"), (C::Tab, "Edit", "Shape points, edges and faces (Tab)"), (C::Sculpt, "Sculpt", "Push and pull like clay"), (C::Vfx, "VFX", "Fire, smoke, magic and other effects")];
+        let cur = if ed.anim { C::Anim } else if ed.vfx { C::Vfx } else { match ed.mode { Mode::Object => C::ObjMode, Mode::Edit => C::Tab, Mode::Sculpt => C::Sculpt } };
+        let l = [(C::ObjMode, "Object", "Place and arrange whole objects"), (C::Tab, "Edit", "Shape points, edges and faces (Tab)"), (C::Sculpt, "Sculpt", "Push and pull like clay"), (C::Vfx, "VFX", "Fire, smoke, magic and other effects"), (C::Anim, "Animate", "Move things over time with keyframes")];
         match segments(ui, "mode", cur, &l.map(|(c, n, t)| (c, n.to_string(), t)), 34.0) {
-            Some(C::ObjMode) => { ed.leave_vfx(); ed.set_mode(Mode::Object); }
+            Some(C::ObjMode) => { ed.leave_vfx(); ed.leave_anim(); ed.set_mode(Mode::Object); }
             Some(C::Tab) => ed.set_mode(Mode::Edit),
             Some(C::Sculpt) => ed.set_mode(Mode::Sculpt),
+            Some(C::Anim) => ed.enter_anim(),
             Some(_) => ed.enter_vfx(),
             None => {}
         }
+    }
+    fn sun_window(&mut self, ctx: &Context) {
+        if !self.sun_open { return; }
+        let (mut open, mut sky) = (true, self.ed.scene.sky);
+        let r = self.view_rect;
+        Window::new(RichText::new("Lighting").font(bold(16.0))).collapsible(false).resizable(false).pivot(Align2::RIGHT_TOP).default_pos(r.right_top() + vec2(-10.0, 10.0)).constrain_to(ctx.screen_rect().shrink(4.0)).open(&mut open).show(ctx, |ui| {
+            ui.set_width(236.0);
+            ui.spacing_mut().slider_width = 236.0;
+            let h = sky.time.floor();
+            ui.horizontal(|ui| { ui.label("Time of day"); ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(format!("{:02}:{:02}", h, ((sky.time - h) * 60.0) as u32)).font(mono(12.0)).color(Color32::WHITE))); });
+            ui.add(Slider::new(&mut sky.time, 0.0..=23.99).show_value(false));
+            ui.horizontal(|ui| for (n, t) in [("Morning", 7.5), ("Day", 14.0), ("Sunset", 17.6), ("Night", 22.0)] { ui.spacing_mut().item_spacing.x = 4.0; if ui.small_button(n).clicked() { sky.time = t; } });
+            ui.add_space(4.0);
+            ui.label("Sun strength");
+            ui.add(Slider::new(&mut sky.sun, 0.0..=3.0).show_value(false));
+            ui.horizontal(|ui| { ui.checkbox(&mut sky.shadows, "Shadows"); ui.checkbox(&mut sky.base, "Baseplate"); });
+            ui.horizontal(|ui| { if btn(ui, "Add light").clicked() { self.ed.add_lamp(light::Bulb::Point); } if btn(ui, "Add spotlight").clicked() { self.ed.add_lamp(light::Bulb::Spot); } });
+        });
+        self.sun_open = open;
+        if sky != self.ed.scene.sky {
+            // One undo step for a whole drag.
+            if !std::mem::replace(&mut self.sun_drag, true) { self.ed.push("Lighting"); }
+            self.ed.scene.sky = sky;
+            self.ed.dirty = true;
+        }
+        if !ctx.input(|i| i.pointer.any_down()) { self.sun_drag = false; }
     }
     /// Play, restart and scrub the effects.
     fn clock(&mut self, ctx: &Context, phone: bool) {
@@ -476,7 +513,7 @@ impl App {
         }); });
     }
     /// Is this toggle on?
-    fn live(&self, c: C) -> bool { match c { C::Fps => !self.set.hide_fps, C::Sound => !self.set.mute, C::Music => !self.set.no_music, C::Panel => self.side, C::Grid => self.ed.grid, C::Wire => self.ed.wire, C::Xray => self.ed.xray, C::Ortho => self.ed.cam.ortho, C::Vfx => self.ed.vfx, C::Snap => self.ed.snap, C::Prop => self.ed.prop_edit, C::ShadeW => self.ed.shading == render::Shading::Wire, C::ShadeS => self.ed.shading == render::Shading::Solid, C::ShadeM => self.ed.shading == render::Shading::Material, _ => false } }
+    fn live(&self, c: C) -> bool { match c { C::Fps => !self.set.hide_fps, C::Sound => !self.set.mute, C::Music => !self.set.no_music, C::Panel => self.side, C::Grid => self.ed.grid, C::Wire => self.ed.wire, C::Xray => self.ed.xray, C::Ortho => self.ed.cam.ortho, C::Vfx => self.ed.vfx, C::Anim => self.ed.anim, C::Base => self.ed.scene.sky.base, C::Shadows => self.ed.scene.sky.shadows, C::Lighting => self.sun_open, C::Snap => self.ed.snap, C::Prop => self.ed.prop_edit, C::ShadeW => self.ed.shading == render::Shading::Wire, C::ShadeS => self.ed.shading == render::Shading::Solid, C::ShadeM => self.ed.shading == render::Shading::Material, _ => false } }
 
     /// Phone chrome: modes on top; tools, five big buttons and a pull-up sheet within thumb reach.
     fn phone_bars(&mut self, ctx: &Context, act: &mut Option<C>) {
@@ -493,7 +530,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 for (g, c, t) in [(ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, false, 38.0, t).clicked() { *act = Some(c); } }
                 if !side { return; }
-                for (g, c, t) in [(ph::EXPORT, C::Export, "Export"), (ph::DOWNLOAD_SIMPLE, C::Import, "Import"), (ph::FLOPPY_DISK, C::Save, "Save")] { if icon(ui, g, false, 38.0, t).clicked() { *act = Some(c); } }
+                for (g, c, t) in [(ph::EXPORT, C::Export, "Export"), (ph::DOWNLOAD_SIMPLE, C::Import, "Import"), (ph::FLOPPY_DISK, C::Save, "Save"), (ph::SUN_HORIZON, C::Lighting, "Lighting")] { if icon(ui, g, c == C::Lighting && self.sun_open, 38.0, t).clicked() { *act = Some(c); } }
                 ui.add_space(6.0);
                 let on = self.link.as_ref().is_some_and(|l| l.state() == link::State::On);
                 if primary(ui, if on { "AI connected" } else { "Connect AI" }).clicked() { *act = Some(C::Link); }
@@ -968,7 +1005,7 @@ pub fn desktop() -> eframe::Result {
         Some("--convert") => {
             let r = (|| -> Result<String, String> {
                 let (a, b) = (args.get(1).ok_or(HELP)?, args.get(2).ok_or(HELP)?);
-                let s = Scene { objects: io::import(Path::new(a))? };
+                let s = Scene { objects: io::import(Path::new(a))?, ..Default::default() };
                 let e = Path::new(b).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
                 if e == "real" { s.save(Path::new(b))?; return Ok(format!("{} objects", s.objects.len())); }
                 io::export(&s, Path::new(b), io::Fmt::ALL.into_iter().find(|f| f.ext() == e).ok_or(format!("Can't write .{e}"))?, &Default::default())

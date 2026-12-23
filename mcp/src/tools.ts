@@ -42,14 +42,16 @@ const step = {
   properties: {
     op: {
       type: "string",
-      enum: ["mesh", "outline", "lathe", "pipe", "add", "text", "edit", "faces", "modifier", "boolean", "duplicate", "delete", "effect"],
+      enum: ["mesh", "outline", "lathe", "pipe", "add", "text", "edit", "faces", "modifier", "boolean", "duplicate", "delete", "effect", "attach", "animate", "light", "lighting"],
       description:
         "mesh: your own vertices and faces, the main way to build. outline: draw a flat outline with points and give it thickness, for walls, blades, panels and logos. " +
         "lathe: spin a profile around the up axis, for vases, wheels, barrels and columns. pipe: a round tube along a path of vertices, for cables, limbs, handles and branches. " +
         "add: a plain primitive, only for something that really is one or as a cutter for boolean. text: 3D letters. edit: move, resize or recolor an object. " +
         "faces: change the faces of an object that point one way. modifier: add a non-destructive modifier. " +
         "boolean: cut, join or intersect with another object. duplicate: copy an object. delete: remove an object. " +
-        "effect: a particle effect such as fire, smoke or magic, made from a preset, layers or both. Give object to change an existing one.",
+        "effect: a particle effect such as fire, smoke or magic, made from a preset, layers or both. Give object to change an existing one. " +
+        "attach: make a part follow another, like a hand on an arm, and set the joint it turns around. animate: give an object keyframes, replacing any it had. " +
+        "light: a lamp or spotlight. Give object to change an existing one. lighting: the sun, time of day, shadows and baseplate.",
     },
     object: str("The object to act on, by name. Needed by every op that changes an existing object."),
     name: str("Name for the new object, or a new name when editing."),
@@ -86,8 +88,37 @@ const step = {
     },
     preset: { type: "string", enum: ["Fire", "Smoke", "Explosion", "Sparks", "Magic", "Portal", "Aura", "Fountain", "Rain", "Snow", "Fireflies", "Confetti"], description: "For effect: what to start from. On an existing effect it replaces its layers." },
     layers: { type: "array", items: layer, maxItems: 20, description: "For effect: layers to add or change, up to 8 in one effect. They are played together." },
-    length: num("For effect: seconds before bursts repeat."),
+    length: num("For effect: seconds before bursts repeat. For animate: length of the whole animation in seconds, shared by every object, 2 by default."),
     scale: num("For effect: overall scale, 1 by default."),
+    keys: {
+      type: "array",
+      maxItems: 1000,
+      description: "For animate: keyframes. Everything in them is measured from where the object normally is, so a key with only a time is its normal pose.",
+      items: {
+        type: "object",
+        required: ["time"],
+        additionalProperties: false,
+        properties: {
+          time: num("Seconds from the start, 0 to 120."),
+          move: vec("How far it has moved, along the scene's x, y and z."),
+          turn: vec("Degrees turned around the scene's x, y and z axes, about its joint. Less than 180 from one key to the next."),
+          scale: vec("Times its normal size, such as [1.2, 1.2, 0.8] for a squash."),
+          ease: { type: "string", enum: ["Linear", "Sine", "Quad", "Cubic", "Expo", "Back", "Bounce", "Elastic", "Hold"], description: "How it goes from this key to the next. Sine by default." },
+          way: { type: "string", enum: ["In", "Out", "InOut"], description: "In starts slowly, Out ends slowly. InOut by default." },
+        },
+      },
+    },
+    looped: { type: "boolean", description: "For animate: whether the whole animation repeats." },
+    to: str("For attach: the object to follow, or an empty string to let go."),
+    joint: vec("For attach and animate: the point in the scene the part turns around, such as the shoulder for an arm. Measured in the normal pose."),
+    light: { type: "string", enum: ["Point", "Spot"], description: "For light. Spots shine straight down until rotated." },
+    brightness: num("For light: 0 to 100, usually 1 to 5."),
+    range: num("For light: how far it reaches."),
+    angle: num("For light: width of a spot's cone in degrees."),
+    time_of_day: num("For lighting: hour from 0 to 24. 14 is a bright afternoon, 17.6 sunset, 22 night."),
+    sun: num("For lighting: sun strength, 1 is normal."),
+    shadows: { type: "boolean", description: "For lighting." },
+    baseplate: { type: "boolean", description: "For lighting: show the checkered floor at z = 0. It is only a backdrop and isn't exported." },
     with: str("For boolean: the other object. It is used up."),
     how: { type: "string", enum: ["subtract", "union", "intersect"], description: "For boolean." },
   },
@@ -113,8 +144,8 @@ export const TOOLS = [
   {
     name: "screenshot",
     title: "See the 3D view",
-    description: "Take a picture of the 3D view. Choosing a view other than current moves the user's camera and frames the whole scene. Give time to freeze particle effects at that moment.",
-    inputSchema: { type: "object", properties: { view: { type: "string", enum: ["current", "corner", "front", "back", "left", "right", "top"], default: "current" }, time: num("Seconds into the effects, such as 0.3 for the peak of an explosion. Pauses them there.") }, additionalProperties: false },
+    description: "Take a picture of the 3D view. Choosing a view other than current moves the user's camera and frames the whole scene. Give time to freeze animations and particle effects at that moment.",
+    inputSchema: { type: "object", properties: { view: { type: "string", enum: ["current", "corner", "front", "back", "left", "right", "top"], default: "current" }, time: num("Seconds into the animation or effects, such as 0.3 for the peak of an explosion. Pauses them there.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -143,4 +174,11 @@ export const INSTRUCTIONS =
   "3. Change size, color and opacity over life. Hot things go from pale to saturated to dark, and everything should fade out.\n" +
   "4. Effects point up. Use rotation to aim them, and position to put them at the source, such as the tip of a torch.\n" +
   "5. Take screenshots at several times, such as 0.1, 0.4 and 1, because one moment says little about an effect. After the last picture, run any build step or tell the user to press play.\n" +
-  "get_scene lists every effect with all its layers and settings.";
+  "get_scene lists every effect with all its layers and settings.\n\n" +
+  "To animate, work like a character animator:\n" +
+  "1. Build moving parts as separate objects. Attach each to the part it hangs from, hand to forearm to upper arm to torso, and give it a joint where it really bends. Moving a part carries everything attached to it.\n" +
+  "2. Send all the parts' keys in one build. Start loops and end them on the same pose, so they repeat without a jump.\n" +
+  "3. Block the main poses first, then add anticipation before big moves, overshoot after them, and offset the timing of arms, head and tail by a few hundredths of a second so nothing moves in lockstep.\n" +
+  "4. Pick easing on purpose: Sine for living things, Quad In for falling, Back or Elastic Out for snappy arrivals, Bounce Out for landing, Linear for wheels and machines.\n" +
+  "5. Keep feet on the floor and weight believable. Take screenshots at several times from the side and front, then fix the poses.\n\n" +
+  "For mood, use lighting for the time of day and light for lamps, torches, screens and spotlights. Up to 8 lights are drawn at once.";
