@@ -181,7 +181,9 @@ impl App {
         self.agent(ctx, now);
         if let Some(s) = self.shot.take() {
             for _ in 0..400 { if !self.ed.cam.tick(0.05) { break; } }
-            let a = (self.view.size.x / self.view.size.y).clamp(0.6, 2.4);
+            // Left from the main menu, the 3D view has never had a size.
+            let v = self.view.size;
+            let a = if v.min_element() > 1.0 { (v.x / v.y).clamp(0.6, 2.4) } else { 16.0 / 9.0 };
             let i = soft::picture(&self.ed.frame(), if a > 1.0 { 960 } else { (960.0 * a) as usize }, if a > 1.0 { (960.0 / a) as usize } else { 960 });
             match agent::jpeg(&i) { Ok(b) => self.reply(&s.id, true, "The 3D view in Real.".into(), Some(b)), Err(e) => self.reply(&s.id, false, e, None) }
         }
@@ -1097,7 +1099,7 @@ mod away {
         let ctx = Context::default();
         let mut a = App::new(&ctx, vec![], true);
         a.set = Settings { link_host: format!("localhost:{port}"), link_key: "ab".repeat(20), link_on: true, link_ok: vec!["Try".into()], ..Default::default() };
-        a.view.size = glam::Vec2::new(800.0, 400.0);
+        a.stage = Stage::Menu;
         let t = std::time::Instant::now();
         while !ai.is_finished() && t.elapsed().as_secs() < 30 { assert!(a.work(&ctx, t.elapsed().as_secs_f64())); std::thread::sleep(std::time::Duration::from_millis(20)); }
         assert!(ai.is_finished(), "no answer, link {:?}, {} done", a.link.as_ref().map(|l| l.state()), a.away.done);

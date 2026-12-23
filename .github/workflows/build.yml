@@ -103,7 +103,7 @@ jobs:
           # Leave again, and have the AI build meanwhile.
           xcrun simctl launch "$id" com.apple.Preferences; sleep 5
           ok=0; mcp/try.sh build target/ai.json target/try || ok=1
-          xcrun simctl launch "$id" app.real.studio; sleep 3; pic 7-built
+          xcrun simctl launch "$id" app.real.studio; sleep 8; pic 7-built
           head -c 6000 target/try/err.txt
           [ $ok = 0 ] || exit 1
           # A black screen squeezes down to almost nothing.

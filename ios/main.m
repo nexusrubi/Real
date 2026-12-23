@@ -228,7 +228,7 @@ bool real_ask(char *buf, size_t len);
         CGSize z = m.view.bounds.size; CGFloat k = m.view.contentScaleFactor;
         float x = z.width * 0.55 * k, y = z.height * 0.3 * k;
         real_touch(0, 7, x, y); m.screen.dirty = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{ real_touch(2, 7, x, y); m.screen.dirty = YES; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC * 3 / 2), dispatch_get_main_queue(), ^{ real_touch(2, 7, x, y); m.screen.dirty = YES; });
     });
     notify_register_dispatch("app.real.try.export", &t, dispatch_get_main_queue(), ^(int _) {
         NSString *f = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Try.glb"];
