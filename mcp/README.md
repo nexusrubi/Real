@@ -10,16 +10,17 @@ Real connects out to the Worker, so nothing on your computer is opened to the in
 
 ## Set it up
 
-You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account and [Node.js](https://nodejs.org) 22 or newer.
+You need a free [Cloudflare](https://dash.cloudflare.com/sign-up) account. This works from a phone, and adds the bindings for you:
 
-```
-cd mcp
-npm install
-npx wrangler login
-npm run deploy
-```
+1. In the Cloudflare dashboard, open **Workers & Pages**, choose **Create**, then import a repository from GitHub.
+2. Pick this repository. Keep the name `real-mcp` and leave the build settings as they are. The deploy command should be `npx wrangler deploy`.
+3. Deploy. Later pushes to `main` update it.
 
-The last command prints an address like `real-mcp.yourname.workers.dev`.
+Pasting the code into the dashboard editor doesn't work, because that leaves out the bindings.
+
+From a computer with [Node.js](https://nodejs.org) 22 or newer, you can use `cd mcp && npm install && npx wrangler login && npm run deploy` instead.
+
+Either way you get an address like `real-mcp.yourname.workers.dev`. Opening it should say that the server is running. Then:
 
 1. In Real, choose **View > Connect Claude**, paste that address and press **Connect**.
 2. Press **Copy link**.
