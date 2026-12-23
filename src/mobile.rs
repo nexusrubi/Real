@@ -30,7 +30,20 @@ fn start(load: impl FnMut(&str) -> *const c_void) {
     });
 }
 /// Pixels, pixels per point, and the edges covered by bars, notches and the keyboard: left, top, right, bottom.
-fn resize(w: f32, h: f32, scale: f32, inset: [f32; 4]) { with(|a| { a.size = [w.max(1.0), h.max(1.0)]; a.scale = scale.max(0.5); a.inset = inset; }) }
+fn resize(w: f32, h: f32, scale: f32, mut inset: [f32; 4]) {
+    with(|a| {
+        let scale = scale.max(0.5);
+        let phone = w.min(h) / scale < 500.0;
+        crate::PHONE.store(phone, std::sync::atomic::Ordering::Relaxed);
+        // Bars and keyboards never cover nearly everything. If they claim to, the system is mid-change.
+        if w - inset[0] - inset[2] < w * 0.4 { (inset[0], inset[2]) = (0.0, 0.0); }
+        if h - inset[1] - inset[3] < h * 0.2 { (inset[1], inset[3]) = (0.0, 0.0); }
+        a.size = [w.max(1.0), h.max(1.0)];
+        // A phone's screen is small, so fit more on it.
+        a.scale = if phone { scale * 0.8 } else { scale };
+        a.inset = inset;
+    })
+}
 
 /// Phase: 0 down, 1 move, 2 up, 3 cancelled. The first finger also acts as the mouse.
 fn touch(phase: i32, id: u64, x: f32, y: f32) {
@@ -43,7 +56,7 @@ fn touch(phase: i32, id: u64, x: f32, y: f32) {
             TouchPhase::Start if a.finger.is_none() => { a.finger = Some(id); a.events.extend([Event::PointerMoved(pos), press(true)]); }
             TouchPhase::Move if a.finger == Some(id) => a.events.push(Event::PointerMoved(pos)),
             TouchPhase::End if a.finger == Some(id) => { a.finger = None; a.events.extend([press(false), Event::PointerGone]); }
-            TouchPhase::Cancel if a.finger == Some(id) => { a.finger = None; a.events.push(Event::PointerGone); }
+            TouchPhase::Cancel if a.finger == Some(id) => { a.finger = None; /* Let go somewhere harmless, or the press would last forever. */ a.events.extend([Event::PointerMoved(pos2(-1e4, -1e4)), Event::PointerButton { pos: pos2(-1e4, -1e4), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }, Event::PointerGone]); }
             _ => {}
         }
     })

@@ -118,9 +118,12 @@ struct App {
 }
 
 /// Phones get a layout made for thumbs, upright or on their side. Tablets and computers are bigger than this either way.
-fn is_phone(ctx: &Context) -> bool { let s = ctx.screen_rect().size(); s.x < 700.0 || is_side(ctx) }
+/// Set by the phone shells, which know the real size of the screen.
+pub(crate) static PHONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn known() -> bool { PHONE.load(std::sync::atomic::Ordering::Relaxed) }
+fn is_phone(ctx: &Context) -> bool { let s = ctx.screen_rect().size(); known() || s.x < 700.0 || is_side(ctx) }
 /// A phone on its side. The height is less still while the keyboard is up.
-fn is_side(ctx: &Context) -> bool { let s = ctx.screen_rect().size(); s.y < 480.0 && s.x < 980.0 && s.x > s.y && s.x > 480.0 }
+fn is_side(ctx: &Context) -> bool { let s = ctx.screen_rect().size(); if known() { return s.x > s.y; } s.y < 480.0 && s.x < 980.0 && s.x > s.y && s.x > 480.0 }
 #[derive(Clone, Copy, PartialEq)]
 enum Sheet { Menu(&'static str), Props }
 /// Every command there is, by group.
@@ -1017,6 +1020,7 @@ pub fn desktop() -> eframe::Result {
     }
     let skip = args.iter().any(|a| a == "--skip-intro");
     // The phone layout in a phone-sized window, for working on it from a computer.
+    if args.iter().any(|a| a == "--phone") { PHONE.store(true, std::sync::atomic::Ordering::Relaxed); }
     let size = if args.iter().any(|a| a == "--phone") { [390.0, 844.0] } else { [1440.0, 900.0] };
     let files = args.into_iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
     let ic = image::load_from_memory(include_bytes!("../assets/icon.png")).unwrap().to_rgba8();

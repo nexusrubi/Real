@@ -97,7 +97,7 @@ impl Panels {
 
     fn outliner(&mut self, ui: &mut Ui, ed: &mut Editor) {
         ui.spacing_mut().item_spacing.y = 1.0;
-        let phone = ui.ctx().screen_rect().width() < 700.0;
+        let phone = crate::is_phone(ui.ctx());
         let q = if phone { String::new() } else { self.filter.to_lowercase() };
         let rows: Vec<(usize, u64, String, bool, bool, Option<Prim>, bool, u8)> = ed.scene.objects.iter().enumerate().filter(|o| q.is_empty() || o.1.name.to_lowercase().contains(&q)).map(|(i, o)| (i, o.id, o.name.clone(), o.visible, o.locked, o.prim, !o.mods.is_empty(), if o.fx.is_some() { 1 } else if o.lamp.is_some() { 2 } else { 0 })).collect();
         if rows.is_empty() { ui.add_space(14.0); ui.vertical_centered(|ui| ui.label(RichText::new(if q.is_empty() { "The scene is empty. Use Add to place a shape." } else { "Nothing matches" }).color(DIM))); }

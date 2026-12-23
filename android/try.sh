@@ -22,12 +22,12 @@ adb shell input keyevent HOME; sleep 3
 adb shell am start -n app.real.studio/.MainActivity; sleep 4; pic 9-back
 adb shell input keyevent 4; sleep 2
 # Effects use a shader of their own, so draw one here too.
-tap 333 60 3; tap 955 190 3; pic a-effects
-tap 560 420 6; pic b-fire
+tap 278 60 3; tap 955 190 3; pic a-effects
+tap 700 420 6; pic b-fire
 tap 955 924 3; pic c-all
-tap 955 924 2; tap 390 60 3; pic d-animate
-tap 690 60 3; pic e-light
-tap 690 60 2; tap 640 60 3; pic f-connect
+tap 955 924 2; tap 334 60 3; pic d-animate
+tap 811 60 3; pic e-light
+tap 811 60 2; tap 745 60 3; pic f-connect
 adb logcat -d > $o/log.txt; grep -E " Real |FATAL|F DEBUG|AndroidRuntime" $o/log.txt | head -60
 adb shell pidof app.real.studio || { echo "Real is not running"; exit 1; }
 ! grep -qE "FATAL EXCEPTION|Fatal signal.*real" $o/log.txt

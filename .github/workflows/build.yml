@@ -87,9 +87,19 @@ jobs:
           xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" target/sim/Real.app
           xcrun simctl launch --stdout="$PWD/target/try/out.txt" --stderr="$PWD/target/try/err.txt" "$id" app.real.studio
-          sleep 15; xcrun simctl io "$id" screenshot target/try/1-menu.png
-          sips -Z 900 -s format jpeg -s formatOptions 60 target/try/1-menu.png --out target/try/s.jpg >/dev/null; echo PICTURE; base64 -b 200 -i target/try/s.jpg; echo END
-          head -c 3000 target/try/err.txt
+          pic() { xcrun simctl io "$id" screenshot "target/try/$1.png"; sips -Z 900 -s format jpeg -s formatOptions 60 "target/try/$1.png" --out "target/try/$1.jpg" >/dev/null; echo "PICTURE $1"; base64 -b 200 -i "target/try/$1.jpg"; echo END; }
+          say() { xcrun simctl spawn "$id" notifyutil -p "app.real.try.$1"; sleep "$2"; }
+          sleep 15; pic 1-menu
+          say tap 10; pic 2-editor
+          # Leave for another app and come back.
+          xcrun simctl launch "$id" com.apple.Preferences; sleep 8; pic 3-away
+          xcrun simctl launch "$id" app.real.studio; sleep 8; pic 4-back
+          # Open the file picker that exporting uses, and close it.
+          say export 10; pic 5-export
+          say close 8; pic 6-closed
+          head -c 6000 target/try/err.txt
+          # A black screen squeezes down to almost nothing.
+          for n in 2-editor 4-back 6-closed; do [ "$(stat -f %z "target/try/$n.jpg")" -gt 25000 ] || { echo "$n is black"; exit 1; }; done
           xcrun simctl spawn "$id" launchctl list | grep app.real.studio
       - uses: actions/upload-artifact@v4
         if: always()

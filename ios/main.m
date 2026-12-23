@@ -6,6 +6,14 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+// What the build test reads. Silent on real devices.
+#if TARGET_OS_SIMULATOR
+#import <notify.h>
+#define NOTE(...) NSLog(__VA_ARGS__)
+#else
+#define NOTE(...)
+#endif
+
 void real_init(const char *settings, const char *projects, const char *scratch);
 void real_start(void);
 void real_resize(float w, float h, float scale, float left, float top, float right, float bottom);
@@ -73,11 +81,25 @@ bool real_ask(char *buf, size_t len);
     [n addObserver:self selector:@selector(leave) name:UIApplicationWillResignActiveNotification object:nil];
     [n addObserver:self selector:@selector(back) name:UIApplicationDidBecomeActiveNotification object:nil];
 }
-- (void)leave { self.link.paused = YES; [EAGLContext setCurrentContext:self.screen.context]; real_pause(); glFinish(); }
-- (void)back { self.link.paused = NO; self.screen.dirty = YES; }
+- (void)leave { NOTE(@"leave"); self.link.paused = YES; [EAGLContext setCurrentContext:self.screen.context]; real_pause(); glFinish(); }
+- (void)back {
+    NOTE(@"back");
+    // The system may have taken the picture's memory while the app was away, so ask for it anew.
+    [EAGLContext setCurrentContext:self.screen.context];
+    [self.screen deleteDrawable];
+    if (!self.screen.isFirstResponder) self.screen.keyboard = 0;
+    self.link.paused = NO;
+    [self size];
+}
+- (void)viewDidAppear:(BOOL)a { [super viewDidAppear:a]; [self back]; }
 - (void)keyboard:(NSNotification *)n {
-    CGRect k = [self.view convertRect:[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromView:nil];
-    self.screen.keyboard = MAX(0, CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(k));
+    CGRect k = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    NOTE(@"keyboard %@ typing %d", NSStringFromCGRect(k), self.screen.isFirstResponder);
+    // Leaving the app or closing a file picker reports an empty keyboard at the top left. Taken at its word, that
+    // covers the whole screen. Pickers also report keyboards of their own.
+    BOOL ours = self.screen.isFirstResponder && self.view.window && !CGRectIsEmpty(k);
+    k = ours ? CGRectIntersection(self.view.bounds, [self.view convertRect:k fromView:nil]) : CGRectNull;
+    self.screen.keyboard = CGRectIsEmpty(k) ? 0 : CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(k);
     [self size];
 }
 - (void)viewDidLayoutSubviews { [super viewDidLayoutSubviews]; [self size]; }
@@ -86,10 +108,12 @@ bool real_ask(char *buf, size_t len);
     CGFloat s = self.screen.contentScaleFactor;
     CGSize z = self.view.bounds.size;
     UIEdgeInsets e = self.view.safeAreaInsets;
+    NOTE(@"size %@ insets %@ keyboard %g", NSStringFromCGSize(z), NSStringFromUIEdgeInsets(e), self.screen.keyboard);
+    if (z.width < 50 || z.height < 50) return;
     real_resize(z.width * s, z.height * s, s, e.left * s, e.top * s, e.right * s, MAX(e.bottom, self.screen.keyboard) * s);
     self.screen.dirty = YES;
 }
-- (void)tick { if (self.screen.dirty || CACurrentMediaTime() >= self.next) { self.screen.dirty = NO; [self.screen display]; } }
+- (void)tick { if (!self.view.window) return; if (self.screen.dirty || CACurrentMediaTime() >= self.next) { self.screen.dirty = NO; [self.screen display]; } }
 - (void)glkView:(GLKView *)v drawInRect:(CGRect)r {
     int f = real_frame();
     self.next = CACurrentMediaTime() + (f & 1023) / 1000.0;
@@ -158,6 +182,24 @@ bool real_ask(char *buf, size_t len);
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [Main new];
     [self.window makeKeyAndVisible];
+#if TARGET_OS_SIMULATOR
+    // The build test can't touch the screen, so it asks for things by name.
+    Main *m = (Main *)self.window.rootViewController;
+    int t;
+    notify_register_dispatch("app.real.try.tap", &t, dispatch_get_main_queue(), ^(int _) {
+        CGSize z = m.view.bounds.size; CGFloat k = m.view.contentScaleFactor;
+        float x = z.width * 0.55 * k, y = z.height * 0.3 * k;
+        real_touch(0, 7, x, y); m.screen.dirty = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{ real_touch(2, 7, x, y); m.screen.dirty = YES; });
+    });
+    notify_register_dispatch("app.real.try.export", &t, dispatch_get_main_queue(), ^(int _) {
+        NSString *f = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Try.glb"];
+        [@"try" writeToFile:f atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NOTE(@"picker opens");
+        [m ask:[@"give:" stringByAppendingString:f]];
+    });
+    notify_register_dispatch("app.real.try.close", &t, dispatch_get_main_queue(), ^(int _) { NOTE(@"picker closes"); [m dismissViewControllerAnimated:YES completion:nil]; });
+#endif
     return YES;
 }
 @end
