@@ -1,0 +1,9 @@
+name: Publish iPhone 1.0.1
+on: { push: { branches: [main], paths: [".github/workflows/publish.yml"] } }
+permissions: { contents: write, actions: read }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+    steps:
+      - run: gh run download 51396546201 -n Real-iOS -D out && gh release upload v1.0.1 out/Real.ipa
