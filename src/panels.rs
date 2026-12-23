@@ -5,17 +5,16 @@ use egui_phosphor::regular as ph;
 use glam::Vec3;
 
 #[derive(Clone, Copy, PartialEq, Default)]
-pub enum Tab { #[default] Object, Mods, Mat, Sculpt, Scene }
+pub enum Tab { #[default] Object, Mods, Mat, Sculpt, Scene, Fx }
 #[derive(Default)]
-pub struct Panels { pub tab: Tab, sculpting: bool, filter: String, rename: Option<(u64, String)>, snap: Option<Snap>, open: bool, mat: usize, drag_from: Option<usize> }
+pub struct Panels { pub tab: Tab, sculpting: bool, filter: String, rename: Option<(u64, String)>, snap: Option<Snap>, open: bool, mat: usize, drag_from: Option<usize>, layer: usize, was: Option<u64> }
 
 fn label(ui: &mut Ui, s: &str) { ui.allocate_ui_with_layout(vec2(94.0, 26.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_size(vec2(94.0, 26.0)); ui.add(Label::new(RichText::new(s).color(DIM)).truncate()); }); }
 fn row<R>(ui: &mut Ui, s: &str, f: impl FnOnce(&mut Ui) -> R) -> R { ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::left_to_right(Align::Center), |ui| { label(ui, s); f(ui) }).inner }
 fn head(ui: &mut Ui, s: &str) {
     // The first heading needs no rule above it.
     if ui.min_rect().height() > 12.0 { ui.add_space(6.0); ui.add(Separator::default().spacing(10.0)); }
-    let g = match s { "Transform" => ph::ARROWS_OUT_CARDINAL, "Surface" => ph::CIRCLE_HALF, "Origin" => ph::CROSSHAIR, "Roblox" => ph::CUBE, "Presets" => ph::PALETTE, "Mask" => ph::MASK_HAPPY, "Detail" => ph::GRID_FOUR, "Credit" => ph::LINK, _ => ph::PAINT_BRUSH };
-    ui.horizontal(|ui| { let q = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover()).0; glyph(ui.painter(), q.center(), g, 16.0, tint(g)); ui.label(RichText::new(s).font(bold(13.5)).color(TEXT)); });
+    ui.label(RichText::new(s).font(bold(13.5)).color(TEXT));
 }
 fn slide(ui: &mut Ui, s: &str, v: &mut f32, r: std::ops::RangeInclusive<f32>) -> bool { row(ui, s, |ui| { ui.spacing_mut().slider_width = (ui.available_width() - 62.0).max(40.0); ui.add(Slider::new(v, r).max_decimals(3).clamping(SliderClamping::Edits)).changed() }) }
 fn islide(ui: &mut Ui, s: &str, v: &mut u32, r: std::ops::RangeInclusive<u32>) -> bool { row(ui, s, |ui| { ui.spacing_mut().slider_width = (ui.available_width() - 62.0).max(40.0); ui.add(Slider::new(v, r)).changed() }) }
@@ -36,6 +35,11 @@ fn vec3(ui: &mut Ui, s: &str, v: &mut Vec3, sp: f32, suf: &str) -> bool {
 }
 fn axis(ui: &mut Ui, id: &str, a: &mut u8) -> bool { row(ui, "Axis", |ui| if let Some(x) = segments(ui, id, *a, &[(0, "X".into(), ""), (1, "Y".into(), ""), (2, "Z".into(), "")], 26.0) { *a = x; true } else { false }) }
 
+fn choice<T: PartialEq + Copy + std::fmt::Debug>(ui: &mut Ui, id: &str, v: &mut T, l: &[T]) -> bool {
+    let old = *v;
+    ComboBox::from_id_salt(id).width(ui.available_width()).selected_text(format!("{old:?}")).show_ui(ui, |ui| for x in l { ui.selectable_value(v, *x, format!("{x:?}")); });
+    *v != old
+}
 impl Panels {
     /// Call before any property widgets each frame.
     fn track(&mut self, ui: &Ui, ed: &Editor) {
@@ -62,20 +66,27 @@ impl Panels {
         ui.add_space(8.0); }
         if ed.mode == Mode::Sculpt { if !matches!(self.tab, Tab::Mat | Tab::Scene) || !self.sculpting { self.tab = Tab::Sculpt; } } else if self.tab == Tab::Sculpt { self.tab = Tab::Object; }
         self.sculpting = ed.mode == Mode::Sculpt;
+        // An effect has its own settings in place of modifiers and materials.
+        let fx = ed.active().is_some_and(|o| o.fx.is_some());
+        if !self.sculpting {
+            let id = ed.sel.last().copied();
+            if fx && self.was != id { self.tab = Tab::Fx; self.layer = 0; }
+            if ed.vfx && !fx && self.tab != Tab::Scene { self.tab = Tab::Fx; }
+            if !fx && !ed.vfx && self.tab == Tab::Fx || fx && matches!(self.tab, Tab::Mods | Tab::Mat) { self.tab = if fx { Tab::Fx } else { Tab::Object }; }
+            self.was = id;
+        }
         if !phone && self.tab == Tab::Scene { self.tab = Tab::Object; }
-        let mut t = if ed.mode == Mode::Sculpt { vec![(Tab::Sculpt, ph::PAINT_BRUSH, "Brush")] } else { vec![(Tab::Object, ph::CUBE, "Object"), (Tab::Mods, ph::WRENCH, "Modifiers")] };
-        t.push((Tab::Mat, ph::PALETTE, "Material"));
-        if phone { t.insert(0, (Tab::Scene, ph::STACK, "Scene")); }
+        let mut t = if ed.mode == Mode::Sculpt { vec![(Tab::Sculpt, "Brush")] } else { if fx { vec![(Tab::Fx, "Effect"), (Tab::Object, "Object")] } else if ed.vfx { vec![(Tab::Fx, "Effects")] } else { vec![(Tab::Object, "Object"), (Tab::Mods, "Modifiers")] } };
+        if !fx && !ed.vfx { t.push((Tab::Mat, "Material")); }
+        if phone { t.insert(0, (Tab::Scene, "Scene")); }
         if let Some(x) = tabs(ui, "tabs", self.tab, &t) { self.tab = x; }
         if self.tab == Tab::Scene { ui.add_space(6.0); ScrollArea::vertical().id_salt("scene").auto_shrink([false, false]).show(ui, |ui| self.outliner(ui, ed)); return act; }
         ui.add_space(4.0);
         ScrollArea::vertical().id_salt("props").auto_shrink([false, false]).show(ui, |ui| {
-            let k = ease(since(ui.ctx(), Id::new(("tab", self.tab as u8))) / 0.22);
-            ui.set_opacity(k);
-            ui.add_space((1.0 - k) * 14.0);
             if self.tab == Tab::Sculpt { return self.sculpt(ui, ed, &mut act); }
+            if self.tab == Tab::Fx && !fx { return Self::presets(ui, &mut act); }
             let Some(mut o) = ed.active().cloned() else { ui.add_space(20.0); ui.vertical_centered(|ui| ui.label(RichText::new("Select an object to see its settings").color(DIM))); return; };
-            let ch = match self.tab { Tab::Object => self.object(ui, ed, &mut o, &mut act), Tab::Mods => self.mods(ui, ed, &mut o), _ => self.mats(ui, ed, &mut o) };
+            let ch = match self.tab { Tab::Object => self.object(ui, ed, &mut o, &mut act), Tab::Mods => self.mods(ui, ed, &mut o), Tab::Fx => self.effect(ui, &mut o), _ => self.mats(ui, ed, &mut o) };
             if let Some(w) = ch { self.changed(ed, w); if let Some(x) = ed.scene.get_mut(o.id) { *x = o; } }
             ui.add_space(20.0);
         });
@@ -86,19 +97,19 @@ impl Panels {
         ui.spacing_mut().item_spacing.y = 1.0;
         let phone = ui.ctx().screen_rect().width() < 700.0;
         let q = if phone { String::new() } else { self.filter.to_lowercase() };
-        let rows: Vec<(usize, u64, String, bool, bool, Option<Prim>, bool)> = ed.scene.objects.iter().enumerate().filter(|o| q.is_empty() || o.1.name.to_lowercase().contains(&q)).map(|(i, o)| (i, o.id, o.name.clone(), o.visible, o.locked, o.prim, !o.mods.is_empty())).collect();
+        let rows: Vec<(usize, u64, String, bool, bool, Option<Prim>, bool, bool)> = ed.scene.objects.iter().enumerate().filter(|o| q.is_empty() || o.1.name.to_lowercase().contains(&q)).map(|(i, o)| (i, o.id, o.name.clone(), o.visible, o.locked, o.prim, !o.mods.is_empty(), o.fx.is_some())).collect();
         if rows.is_empty() { ui.add_space(14.0); ui.vertical_centered(|ui| ui.label(RichText::new(if q.is_empty() { "The scene is empty. Use Add to place a shape." } else { "Nothing matches" }).color(DIM))); }
-        for (i, id, name, vis, lock, prim, mods) in rows {
+        for (i, id, name, vis, lock, prim, mods, fx) in rows {
             let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), if phone { 40.0 } else { 28.0 }), Sense::click_and_drag());
             if !ui.is_rect_visible(r) { continue; }
             let sel = ed.sel.contains(&id);
             let act = ed.sel.last() == Some(&id);
             let hov = ui.rect_contains_pointer(r);
             if hov { ui.painter().rect_filled(r, 7.0, RAISED); }
-            hilite(ui.painter(), r, ui.ctx().animate_bool_with_time(Id::new(("row", id)), sel, 0.16));
+            if sel { hilite(ui.painter(), r, 1.0); }
             let c = if !vis { fade(DIM, 0.6) } else if act { Color32::WHITE } else { TEXT };
-            let g = prim.map(prim_icon).unwrap_or(ph::POLYGON);
-            glyph(ui.painter(), r.left_center() + vec2(16.0, 0.0), g, 16.0, fade(tint(g), if vis { 1.0 } else { 0.4 }));
+            let g = if fx { ph::SPARKLE } else { prim.map(prim_icon).unwrap_or(ph::POLYGON) };
+            glyph(ui.painter(), r.left_center() + vec2(16.0, 0.0), g, 16.0, fade(DIM, if vis { 1.0 } else { 0.5 }));
             if self.rename.as_ref().is_some_and(|x| x.0 == id) {
                 let t = &mut self.rename.as_mut().unwrap().1;
                 let e = ui.put(Rect::from_min_max(r.min + vec2(30.0, 2.0), r.max - vec2(60.0, 2.0)), TextEdit::singleline(t).margin(vec2(5.0, 2.0)));
@@ -107,8 +118,8 @@ impl Panels {
                 continue;
             }
             ui.painter().with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(58.0, 0.0))).text(r.left_center() + vec2(31.0, 0.0), Align2::LEFT_CENTER, &name, font(13.5), c);
-            if mods { glyph(ui.painter(), r.right_center() - vec2(64.0, 0.0), ph::WRENCH, 13.0, PURPLE); }
-            let side = |k: f32, g: &str, show: bool, tip: &str| { let q = Rect::from_center_size(r.right_center() - vec2(k, 0.0), vec2(24.0, 24.0)); let s = ui.interact(q, ui.id().with((id, k as i32)), Sense::click()).on_hover_text(tip); if show || hov { glyph(ui.painter(), q.center(), g, 14.5, if s.hovered() { Color32::WHITE } else { tint(g) }); } s.clicked() };
+            if mods { glyph(ui.painter(), r.right_center() - vec2(64.0, 0.0), ph::WRENCH, 13.0, DIM); }
+            let side = |k: f32, g: &str, show: bool, tip: &str| { let q = Rect::from_center_size(r.right_center() - vec2(k, 0.0), vec2(24.0, 24.0)); let s = ui.interact(q, ui.id().with((id, k as i32)), Sense::click()).on_hover_text(tip); if show || hov { glyph(ui.painter(), q.center(), g, 14.5, if s.hovered() { Color32::WHITE } else { DIM }); } s.clicked() };
             let (v, l) = (side(16.0, if vis { ph::EYE } else { ph::EYE_SLASH }, !vis, "Show or hide"), side(41.0, if lock { ph::LOCK_SIMPLE } else { ph::LOCK_SIMPLE_OPEN }, lock, "Lock or unlock"));
             if v { ed.push("Visibility"); ed.scene.get_mut(id).unwrap().visible = !vis; } else if l { ed.push("Lock"); ed.scene.get_mut(id).unwrap().locked = !lock; } else if s.double_clicked() { self.rename = Some((id, name)); } else if s.clicked() { ed.select(id, ui.input(|i| i.modifiers.command || i.modifiers.shift)); }
             // Drag to reorder
@@ -118,6 +129,78 @@ impl Panels {
         if ui.input(|i| i.pointer.any_released()) { self.drag_from = None; }
     }
 
+    fn presets(ui: &mut Ui, act: &mut Option<C>) {
+        ui.add_space(4.0);
+        ui.label(RichText::new("Pick an effect to start from").color(DIM));
+        ui.add_space(4.0);
+        for x in table().iter().filter(|x| x.menu == "Effects") {
+            let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+            if s.hovered() { hilite(ui.painter(), r, 1.0); }
+            glyph(ui.painter(), r.left_center() + vec2(16.0, 0.0), x.icon, 17.0, DIM);
+            ui.painter().text(r.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, &x.name, font(13.5), if s.hovered() { Color32::WHITE } else { TEXT });
+            s.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &x.name));
+            if s.clicked() { *act = Some(x.c); }
+        }
+    }
+    /// The VFX studio: a stack of particle layers and the settings of one of them.
+    fn effect(&mut self, ui: &mut Ui, o: &mut Object) -> Option<&'static str> {
+        use crate::vfx::*;
+        let mut ch = None;
+        let mut e = (**o.fx.as_ref()?).clone();
+        head(ui, "Layers");
+        let (mut del, mut dup) = (None, None);
+        self.layer = self.layer.min(e.layers.len().saturating_sub(1));
+        for (i, l) in e.layers.iter_mut().enumerate() {
+            let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+            s.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, i == self.layer, &l.name));
+            if i == self.layer { hilite(ui.painter(), r, 1.0); }
+            ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, &l.name, font(13.5), if !l.on { fade(DIM, 0.6) } else if i == self.layer { Color32::WHITE } else { TEXT });
+            let side = |k: f32, g: &str, tip: &str| { let q = Rect::from_center_size(r.right_center() - vec2(k, 0.0), vec2(28.0, 28.0)); let s = ui.interact(q, ui.id().with(("layer", i, k as i32)), Sense::click()); glyph(ui.painter(), q.center(), g, 15.0, if s.hovered() { Color32::WHITE } else { DIM }); s.on_hover_text(tip).clicked() };
+            if side(16.0, ph::TRASH, "Delete layer") { del = Some(i); }
+            if side(46.0, ph::COPY, "Copy layer") { dup = Some(i); }
+            if side(76.0, if l.on { ph::EYE } else { ph::EYE_SLASH }, "Show or hide") { l.on = !l.on; ch = Some("Show Layer"); }
+            if s.clicked() { self.layer = i; }
+        }
+        if let Some(i) = del { e.layers.remove(i); ch = Some("Delete Layer"); }
+        if e.layers.len() < MAX_LAYERS {
+            if let Some(i) = dup { let l = e.layers[i].clone(); e.layers.insert(i + 1, l); self.layer = i + 1; ch = Some("Copy Layer"); }
+            if btn(ui, "Add layer").clicked() { e.layers.push(Layer::default()); self.layer = e.layers.len() - 1; ch = Some("Add Layer"); }
+        }
+        if slide(ui, "Loop length", &mut e.length, 0.2..=10.0) { ch = Some("Effect"); }
+        if let Some(l) = e.layers.get_mut(self.layer) {
+            let mut c = false;
+            let pair = |ui: &mut Ui, s: &str, v: &mut [f32; 2], sp: f32, suf: &str| row(ui, s, |ui| { let w = (ui.available_width() - 4.0) / 2.0; ui.spacing_mut().item_spacing.x = 4.0; let mut c = false; for x in v.iter_mut() { c |= ui.add_sized([w, 26.0], DragValue::new(x).speed(sp).max_decimals(2).range(0.0..=500.0).suffix(suf)).changed(); } c });
+            let three = |ui: &mut Ui, s: &str, v: &mut [f32; 3], sp: f32, hi: f32| row(ui, s, |ui| { let w = (ui.available_width() - 8.0) / 3.0; ui.spacing_mut().item_spacing.x = 4.0; let mut c = false; for x in v.iter_mut() { c |= ui.add_sized([w, 26.0], DragValue::new(x).speed(sp).max_decimals(2).range(0.0..=hi)).changed(); } c });
+            head(ui, "Look");
+            c |= row(ui, "Name", |ui| ui.add(TextEdit::singleline(&mut l.name).char_limit(40).desired_width(f32::INFINITY).margin(vec2(8.0, 4.0))).changed());
+            c |= row(ui, "Particle", |ui| choice(ui, "look", &mut l.look, &Look::ALL));
+            row(ui, "", |ui| { let w = (ui.available_width() - 8.0) / 3.0; ui.spacing_mut().item_spacing.x = 4.0; for s in ["Start", "Middle", "End"] { ui.add_sized([w, 18.0], Label::new(RichText::new(s).color(DIM).small())); } });
+            c |= row(ui, "Color", |ui| { let w = (ui.available_width() - 8.0) / 3.0; ui.spacing_mut().item_spacing.x = 4.0; ui.spacing_mut().interact_size.x = w; let mut c = false; for x in &mut l.colors { c |= ui.color_edit_button_rgb(x).changed(); } c });
+            c |= three(ui, "Size", &mut l.size, 0.01, 100.0);
+            c |= three(ui, "Opacity", &mut l.opacity, 0.01, 1.0);
+            c |= slide(ui, "Glow", &mut l.glow, 0.0..=1.0);
+            c |= slide(ui, "Color variety", &mut l.vary, 0.0..=1.0);
+            head(ui, "Emission");
+            c |= slide(ui, "Per second", &mut l.rate, 0.0..=500.0);
+            c |= islide(ui, "Burst", &mut l.burst, 0..=500);
+            if l.burst > 0 { c |= slide(ui, "Burst delay", &mut l.delay, 0.0..=10.0); }
+            c |= pair(ui, "Lifetime", &mut l.life, 0.02, " s");
+            c |= row(ui, "Start from", |ui| choice(ui, "source", &mut l.source, &Source::ALL));
+            if l.source != Source::Point { c |= vec3(ui, "Area", &mut l.area, 0.02, ""); }
+            head(ui, "Motion");
+            c |= pair(ui, "Speed", &mut l.speed, 0.05, "");
+            c |= slide(ui, "Spread", &mut l.spread, 0.0..=180.0);
+            c |= slide(ui, "Gravity", &mut l.gravity, -30.0..=30.0);
+            c |= slide(ui, "Drag", &mut l.drag, 0.0..=10.0);
+            c |= slide(ui, "Swirl", &mut l.swirl, 0.0..=10.0);
+            c |= slide(ui, "Spin", &mut l.spin, -720.0..=720.0);
+            c |= slide(ui, "Stretch", &mut l.stretch, 0.0..=5.0);
+            if c { ch = Some("Effect"); }
+        }
+        if ch.is_some() { e.limit(); o.fx = Some(std::sync::Arc::new(e)); }
+        ch
+    }
+
     fn object(&mut self, ui: &mut Ui, ed: &mut Editor, o: &mut Object, act: &mut Option<C>) -> Option<&'static str> {
         let mut ch = None;
         head(ui, "Transform");
@@ -125,6 +208,7 @@ impl Panels {
         let mut d = o.rot * (180.0 / std::f32::consts::PI);
         if vec3(ui, "Rotation", &mut d, 0.5, "°") { o.rot = d / (180.0 / std::f32::consts::PI); ch = Some("Rotate"); }
         if vec3(ui, "Scale", &mut o.scale, 0.01, "") { for i in 0..3 { if o.scale[i] == 0.0 { o.scale[i] = 0.001; } } ch = Some("Scale"); }
+        if o.fx.is_some() { return ch; }
         let (a, b) = o.mesh.bounds();
         let base = b - a;
         let mut size = base * o.scale.abs();
@@ -156,7 +240,7 @@ impl Panels {
                 ui.horizontal(|ui| {
                     if icon(ui, if md.on { ph::EYE } else { ph::EYE_SLASH }, false, 24.0, "Turn on or off").clicked() { md.on = !md.on; ch = Some("Toggle Modifier"); }
                     let q = ui.allocate_exact_size(vec2(20.0, 24.0), Sense::hover()).0;
-                    glyph(ui.painter(), q.center(), mod_icon(&md.m), 17.0, fade(PURPLE, if md.on { 1.0 } else { 0.4 }));
+                    glyph(ui.painter(), q.center(), mod_icon(&md.m), 15.0, fade(DIM, if md.on { 1.0 } else { 0.4 }));
                     ui.label(RichText::new(md.m.name()).font(bold(13.5)).color(if md.on { TEXT } else { DIM }));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 1.0;

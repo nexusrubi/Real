@@ -1,4 +1,4 @@
-// MCP server for Real. Claude calls /mcp/<key>; the app holds a WebSocket open on /app with the same key.
+// MCP server for Real. ChatGPT, Claude, Gemini or any other MCP client calls /mcp/<key>; the app holds a WebSocket open on /app with the same key.
 // The key is made by the app, 160 random bits, and picks the room the two meet in.
 import { DurableObject } from "cloudflare:workers";
 import { INSTRUCTIONS, TOOLS } from "./tools";
@@ -17,7 +17,7 @@ export default {
     const path = new URL(req.url).pathname;
     // Pasting this code into the dashboard leaves out its storage, and nothing works without it.
     if (!env.ROOMS) return new Response("This Worker is missing its ROOMS binding. Deploy it from the GitHub repository, which adds it for you. The steps are in mcp/README.md.\n", { status: 500 });
-    if (path === "/") return new Response("Real MCP server is running. Open Real and choose View > Connect Claude to get your private link.\n");
+    if (path === "/") return new Response("Real MCP server is running. Open Real and choose View > Connect an AI to get your private link.\n");
     const viaLink = path.match(/^\/mcp\/([^/]+)\/?$/);
     const key = viaLink ? viaLink[1] : path === "/app" ? (req.headers.get("Authorization") ?? "").replace(/^Bearer /, "") : "";
     if (!KEY.test(key)) return new Response("Not found\n", { status: 404 });
@@ -79,7 +79,7 @@ export class Room extends DurableObject<Env> {
 
   private ask(tool: string, args: unknown): Promise<Reply> {
     const ws = this.ctx.getWebSockets().filter((w) => w.readyState === WebSocket.OPEN).at(-1);
-    if (!ws) return Promise.resolve({ ok: false, text: "Real isn't connected. Ask the user to open Real and turn on View > Connect Claude." });
+    if (!ws) return Promise.resolve({ ok: false, text: "Real isn't connected. Ask the user to open Real and turn on View > Connect an AI." });
     const id = crypto.randomUUID();
     return new Promise((done) => {
       const end = (r: Reply) => { clearTimeout(t); this.waiting.delete(id); done(r); };

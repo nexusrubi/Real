@@ -23,7 +23,7 @@ impl Fmt {
             Fmt::Fbx => "For Blender, Unity, Unreal and Maya. Keeps materials and names.",
             Fmt::Obj => "Simple geometry with an .mtl file alongside.",
             Fmt::Stl => "For 3D printing. Shape only.",
-            Fmt::Rbxm => "Roblox model you can drag into Studio. Basic shapes become real parts.",
+            Fmt::Rbxm => "Roblox model you can drag into Studio. Basic shapes become real parts and effects become ParticleEmitters.",
             Fmt::Rbxmx => "Same as RBXM, in readable XML.",
         }
     }
@@ -40,7 +40,10 @@ fn items<'a>(s: &'a Scene, op: &ExportOpts) -> Vec<Item<'a>> {
 /// Returns a short human summary.
 pub fn export(s: &Scene, path: &Path, f: Fmt, op: &ExportOpts) -> Res<String> {
     let it = items(s, op);
-    if it.is_empty() { return Err("Nothing to export: no visible geometry".into()); }
+    let fx: Vec<&Object> = s.objects.iter().filter(|o| o.fx.is_some() && match &op.only { Some(l) => l.contains(&o.id), None => o.visible }).collect();
+    let roblox = matches!(f, Fmt::Rbxm | Fmt::Rbxmx);
+    if it.is_empty() && !fx.is_empty() && !roblox { return Err(format!("{} files can't hold effects. RBXM can", f.ext().to_uppercase())); }
+    if it.is_empty() && fx.is_empty() { return Err("Nothing to export: no visible geometry".into()); }
     let n = it.len();
     let tris: usize = it.iter().map(|i| i.m.tri_count()).sum();
     let mut note = format!("{n} object{}, {tris} triangles", if n == 1 { "" } else { "s" });
@@ -50,7 +53,7 @@ pub fn export(s: &Scene, path: &Path, f: Fmt, op: &ExportOpts) -> Res<String> {
         Fmt::Obj => obj(&it, op.scale, path)?,
         Fmt::Fbx => std::fs::write(path, fbx(&it, op.scale)).map_err(es)?,
         Fmt::Rbxm | Fmt::Rbxmx => {
-            let (dom, c) = rbx(&it, op);
+            let (dom, c) = rbx(&it, &fx, op);
             let mut b = vec![];
             let kids = dom.root().children().to_vec();
             if f == Fmt::Rbxm { rbx_binary::to_writer(&mut b, &dom, &kids).map_err(es)? } else { rbx_xml::to_writer_default(&mut b, &dom, &kids).map_err(es)? }
@@ -59,6 +62,7 @@ pub fn export(s: &Scene, path: &Path, f: Fmt, op: &ExportOpts) -> Res<String> {
             if c.reduced > 0 { note += &format!(", {} simplified to fit", c.reduced); }
         }
     }
+    if !fx.is_empty() { note += &if roblox { format!(", {} effect{}", fx.len(), if fx.len() == 1 { "" } else { "s" }) } else { ". Effects were left out, since this format can't hold them".into() }; }
     Ok(note)
 }
 
@@ -506,7 +510,32 @@ fn fbx(it: &[Item], k: f32) -> Vec<u8> {
 // ------------------------------------------------------------------ Roblox
 
 struct RbxCount { parts: usize, reduced: usize }
-fn rbx(it: &[Item], op: &ExportOpts) -> (rbx_dom_weak::WeakDom, RbxCount) {
+/// A Roblox emitter for one layer. Swirl and colour variety have no equivalent there.
+fn emitter(l: &crate::vfx::Layer, k: f32) -> rbx_dom_weak::InstanceBuilder {
+    use crate::vfx::{Look, Source};
+    use rbx_dom_weak::types::*;
+    let seq = |v: [f32; 3], f: &dyn Fn(f32) -> f32| NumberSequence { keypoints: [0.0, 0.5, 1.0].iter().zip(v).map(|(t, v)| NumberSequenceKeypoint::new(*t, f(v), 0.0)).collect() };
+    let tex = match l.look { Look::Smoke => "smoke_main", Look::Flame => "fire_main", Look::Ring => "explosion01_shockwave_main", Look::Soft => "forcefield_glow_main", _ => "sparkles_main" };
+    let mut a = Attributes::new();
+    if l.burst > 0 { a.insert("EmitCount".into(), Variant::Float64(l.burst as f64)); a.insert("EmitDelay".into(), Variant::Float64(l.delay as f64)); }
+    rbx_dom_weak::InstanceBuilder::new("ParticleEmitter").with_name(l.name.as_str())
+        .with_property("Texture", ContentId::from(format!("rbxasset://textures/particles/{tex}.dds")))
+        .with_property("Color", ColorSequence { keypoints: [0.0, 0.5, 1.0].iter().zip(l.colors).map(|(t, c)| ColorSequenceKeypoint::new(*t, Color3::new(c[0], c[1], c[2]))).collect() })
+        .with_property("Size", seq(l.size, &|v| v * k)).with_property("Transparency", seq(l.opacity, &|v| 1.0 - v))
+        .with_property("Lifetime", NumberRange::new(l.life[0], l.life[1])).with_property("Speed", NumberRange::new(l.speed[0] * k, l.speed[1] * k))
+        .with_property("Rate", l.rate).with_property("Enabled", l.on && l.rate > 0.0)
+        .with_property("SpreadAngle", Vector2::new(l.spread, l.spread)).with_property("Acceleration", Vector3::new(0.0, l.gravity * k, 0.0))
+        // Roblox counts drag in halvings a second.
+        .with_property("Drag", l.drag / std::f32::consts::LN_2)
+        .with_property("RotSpeed", NumberRange::new(l.spin, l.spin)).with_property("Rotation", if l.spin != 0.0 || l.look == Look::Smoke { NumberRange::new(0.0, 360.0) } else { NumberRange::new(0.0, 0.0) })
+        .with_property("LightEmission", l.glow).with_property("LightInfluence", 0.0f32)
+        .with_property("EmissionDirection", Enum::from_u32(1))
+        .with_property("Orientation", Enum::from_u32(if l.stretch > 0.0 { 2 } else { 0 }))
+        .with_property("Shape", Enum::from_u32(match l.source { Source::Ball => 1, Source::Disc | Source::Ring => 2, _ => 0 }))
+        .with_property("ShapeStyle", Enum::from_u32((l.source == Source::Ring) as u32))
+        .with_property("Attributes", a)
+}
+fn rbx(it: &[Item], fx: &[&Object], op: &ExportOpts) -> (rbx_dom_weak::WeakDom, RbxCount) {
     use rbx_dom_weak::{types::*, InstanceBuilder as B, WeakDom};
     let mut cnt = RbxCount { parts: 0, reduced: 0 };
     let k = op.scale;
@@ -522,6 +551,17 @@ fn rbx(it: &[Item], op: &ExportOpts) -> (rbx_dom_weak::WeakDom, RbxCount) {
     };
     let mut model = B::new("Model").with_name("Real Model");
     let conv = |q: Quat| glam::Mat3::from_quat(Quat::from_xyzw(q.x, q.z, -q.y, q.w));
+    for o in fx {
+        // An emitter fills the part it sits in, so each layer gets its own unseen one.
+        let mut g = B::new("Model").with_name(o.name.as_str());
+        let s = o.even() * k;
+        for l in &o.fx.as_ref().unwrap().layers {
+            let a = if l.source == crate::vfx::Source::Point { Vec3::ZERO } else { l.area * s };
+            let hide = Material { color: [1.0, 1.0, 1.0, 0.0], ..Default::default() };
+            g.add_child(part("Part", &l.name, up(o.pos * k), conv(o.quat()), Vec3::new(a.x, a.z, a.y).max(Vec3::splat(0.05)), &hide).with_property("CanCollide", false).with_property("CanQuery", false).with_property("CanTouch", false).with_property("CastShadow", false).with_child(emitter(l, s)));
+        }
+        model.add_child(g);
+    }
     for i in it {
         let o = i.o;
         let mt = o.mats.first().cloned().unwrap_or_default();
@@ -717,7 +757,7 @@ mod t {
         // A torus has no native part: its wedges must sit on the surface.
         let mut s = Scene::default();
         s.objects.push(Object::new("T", build(Prim::Torus, &Prim::Torus.defaults())));
-        let (dom, c) = rbx(&items(&s, &ExportOpts { max_tris: 100000, ..Default::default() }), &ExportOpts { max_tris: 100000, ..Default::default() });
+        let (dom, c) = rbx(&items(&s, &ExportOpts { max_tris: 100000, ..Default::default() }), &[], &ExportOpts { max_tris: 100000, ..Default::default() });
         let mut b = vec![];
         rbx_binary::to_writer(&mut b, &dom, dom.root().children()).unwrap();
         let r = imp_rbx(&b, false).unwrap();
@@ -726,6 +766,22 @@ mod t {
         let (a2, z2, _) = world(&s.objects);
         assert!(a.distance(a2) < 0.05 && z.distance(z2) < 0.05, "{a} {a2} {z} {z2}");
         assert!(r.iter().all(|o| o.prim == Some(Prim::Wedge) || o.prim == Some(Prim::Cube)));
+    }
+    #[test]
+    fn effects_reach_roblox() {
+        let mut s = Scene::default();
+        for p in crate::vfx::PRESETS { s.objects.push(Object::effect(p, crate::vfx::preset(p).unwrap())); }
+        let d = std::env::temp_dir();
+        assert!(export(&s, &d.join("fx.glb"), Fmt::Glb, &Default::default()).is_err());
+        for f in [Fmt::Rbxm, Fmt::Rbxmx] {
+            let p = d.join(format!("fx.{}", f.ext()));
+            assert!(export(&s, &p, f, &Default::default()).unwrap().contains("12 effects"));
+            let b = std::fs::read(&p).unwrap();
+            let dom = if f == Fmt::Rbxm { rbx_binary::from_reader(&b[..]).unwrap() } else { rbx_xml::from_reader_default(&b[..]).unwrap() };
+            let l: Vec<_> = dom.descendants().filter(|i| i.class == "ParticleEmitter").collect();
+            assert_eq!(l.len(), s.objects.iter().map(|o| o.fx.as_ref().unwrap().layers.len()).sum::<usize>());
+            for i in &l { for k in ["Color", "Size", "Transparency", "Lifetime", "Speed", "Rate", "Texture", "SpreadAngle", "Acceleration"] { assert!(i.properties.contains_key(&k.into()), "{} has no {k}", i.name); } }
+        }
     }
     #[test]
     fn bad_files_fail_cleanly() {

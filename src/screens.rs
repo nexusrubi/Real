@@ -88,17 +88,6 @@ fn glow(p: &Painter, c: Pos2, r: f32, col: Color32) {
     for i in 0..N { let j = (i + 1) % N; m.add_triangle(0, 1 + i, 1 + j); m.add_triangle(1 + i, 1 + N + i, 1 + j); m.add_triangle(1 + j, 1 + N + i, 1 + N + j); }
     p.add(m);
 }
-/// Little turning floor under a card's model, fading out at the rim.
-fn floor(p: &Painter, c: Pos2, w: f32, a: f32, t: f32) {
-    let (sn, cs) = t.sin_cos();
-    let k = w * 0.085;
-    let at = |x: f32, y: f32| c + vec2(x * cs - y * sn, (x * sn + y * cs) * 0.36) * k;
-    for i in -6i32..=6 { for j in -6i32..6 { for flip in [false, true] {
-        let (i, j) = (i as f32, j as f32);
-        let l = (1.0 - (i * i + (j + 0.5) * (j + 0.5)).sqrt() / 6.0).max(0.0);
-        if l > 0.0 { let q = if flip { [at(j, i), at(j + 1.0, i)] } else { [at(i, j), at(i, j + 1.0)] }; p.line_segment(q, Stroke::new(1.0, fade(Color32::from_gray(120), a * l * 0.55))); }
-    } } }
-}
 
 pub const LOAD_TIME: f32 = 2.3;
 /// `done` is real progress, 0..1. Returns true once finished.
@@ -131,16 +120,13 @@ pub fn loading(ui: &mut Ui, tex: TextureId, t: f32, done: f32, what: &str) -> bo
 #[derive(Clone, PartialEq, Debug)]
 pub enum MenuAct { New(Start), Open, Import, Recent(String), Music, Quit }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Start { Cube, Empty, Sculpt, Parts }
+pub enum Start { Cube, Empty, Sculpt, Vfx }
 
 pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool) -> Option<MenuAct> {
     let r = ui.max_rect();
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, BG);
-    // The scene leans a little toward the pointer.
-    let look = ui.input(|i| i.pointer.hover_pos()).map(|q| ((q - r.center()) / r.size() * 2.0).clamp(vec2(-1.0, -1.0), vec2(1.0, 1.0))).unwrap_or_default();
-    let lean = vec2(ui.ctx().animate_value_with_time(Id::new("lean-x"), look.x, 0.5), ui.ctx().animate_value_with_time(Id::new("lean-y"), look.y, 0.5));
-    ribbons(&p, r, t, ease(t / 1.4), lean);
+    ribbons(&p, r, t, ease(t / 1.4), Vec2::ZERO);
     let narrow = r.width() < 860.0;
     let pad = (r.width() * 0.075).clamp(24.0, 130.0);
     let short = if narrow { 0.72 } else { (r.height() / 760.0).clamp(0.62, 1.0) };
@@ -150,29 +136,21 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
     let enter = |i: f32| ease((t - 0.08 - i * 0.055) / 0.55);
     let top = if narrow { r.top() + 22.0 } else { r.center().y - 300.0 * short };
     let ls = 150.0 * short;
-    logo(&p, tex, Rect::from_min_size(pos2(x - ls * 0.11, top) + lean * 5.0, Vec2::splat(ls)), ease(t / 0.9), t, fade(Color32::WHITE, ease(t / 0.5)));
-    p.text(pos2(x + (1.0 - enter(1.0)) * -30.0 - 3.0, top + ls + 50.0 * short) + lean * 2.5, Align2::LEFT_CENTER, "Real", wide(70.0 * short), fade(Color32::WHITE, enter(1.0)));
+    logo(&p, tex, Rect::from_min_size(pos2(x - ls * 0.11, top), Vec2::splat(ls)), ease(t / 0.9), t, fade(Color32::WHITE, ease(t / 0.5)));
+    p.text(pos2(x - 3.0, top + ls + 50.0 * short), Align2::LEFT_CENTER, "Real", wide(70.0 * short), fade(Color32::WHITE, enter(1.0)));
     let mut y = top + ls + 118.0 * short;
     let rows = [(ph::PLUS, "New project", MenuAct::New(Start::Cube)), (ph::FOLDER_OPEN, "Open project", MenuAct::Open), (ph::DOWNLOAD_SIMPLE, "Import a model", MenuAct::Import), (ph::POWER, "Quit", MenuAct::Quit)];
     for (i, (g, s, a)) in rows.into_iter().enumerate() {
         let e = enter(2.0 + i as f32);
         if (narrow || crate::files::MOBILE) && a == MenuAct::Quit { continue; }
         let h = if narrow { 46.0 } else { 46.0 * short };
-        let col = tint(g);
         let w = if narrow { r.width() - pad * 2.0 } else { 310.0 };
         let rc = Rect::from_min_size(pos2(x, y), vec2(w, h));
         let q = ui.interact(rc, ui.id().with(("menu", i)), Sense::click());
         q.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, s));
-        let o = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.16);
-        let dx = (1.0 - e) * -46.0;
-        // A plate in the icon's colour wipes in from the left on hover.
-        let plate = Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2((w + 16.0) * ease(o), h));
-        let full = Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2(w + 16.0, h));
-        p.with_clip_rect(plate).add(cut(full.shrink(1.0), 11.0, BG, Stroke::new(1.5, col)));
-        let c = mix(if i == 0 { Color32::WHITE } else { Color32::from_gray(205) }, Color32::WHITE, o);
-        glyph(&p, rc.left_center() + vec2(dx + 13.0 + o * 6.0, 0.0), g, 25.0 * short.max(0.9), fade(col, e));
-        p.text(rc.left_center() + vec2(dx + 40.0 + o * 6.0, 0.0), Align2::LEFT_CENTER, s, font(20.0 * short.max(0.9)), fade(c, e));
-        p.text(rc.right_center() + vec2(dx - 18.0 - (1.0 - o) * 14.0, 0.0), Align2::CENTER_CENTER, ph::ARROW_RIGHT, font(18.0 * short), fade(col, o));
+        let c = fade(if q.hovered() || q.has_focus() { Color32::WHITE } else { Color32::from_gray(190) }, e);
+        glyph(&p, rc.left_center() + vec2(11.0, 0.0), g, 21.0 * short.max(0.9), c);
+        p.text(rc.left_center() + vec2(38.0, 0.0), Align2::LEFT_CENTER, s, font(19.0 * short.max(0.9)), c);
         if q.clicked() { out = Some(a); }
         if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         y += h + 4.0;
@@ -185,26 +163,18 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
         let mut cy = if narrow { y + 22.0 } else { top + 10.0 * short };
         p.text(pos2(cx, cy), Align2::LEFT_CENTER, "Start with", wide(13.5), fade(TEXT, enter(3.0)));
         cy += 24.0;
-        let cards = [(Start::Cube, "Cube", "A block to shape"), (Start::Parts, "Roblox parts", "Block, wedge, ball"), (Start::Sculpt, "Sculpt", "A soft ball of clay"), (Start::Empty, "Empty", "Nothing but the grid")];
+        let cards = [(Start::Cube, "Cube", "A block to shape"), (Start::Sculpt, "Sculpt", "A soft ball of clay"), (Start::Vfx, "VFX", "Fire, smoke and magic"), (Start::Empty, "Empty", "Nothing but the grid")];
         for (i, (st, n, d)) in cards.into_iter().enumerate() {
             let e = enter(3.5 + i as f32);
             let rc = Rect::from_min_size(pos2(cx + (i % 2) as f32 * (cw + 14.0), cy + (i / 2) as f32 * (ch + 14.0)), vec2(cw, ch));
             let q = ui.interact(rc, ui.id().with(("card", i)), Sense::click());
             q.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, n));
             let o = ease(ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.18));
-            let b = rc.translate(vec2(0.0, (1.0 - e) * 40.0 - o * 4.0));
-            let b = b.translate(lean * -3.0);
-            if o > 0.0 { p.add(Shadow { offset: [0, 14], blur: 40, spread: 0, color: fade(HOT, 0.13 * o) }.as_shape(b, 12.0)); }
-            p.rect_filled(b, 12.0, fade(BG, e));
+            let b = rc;
+            p.rect_filled(b, 6.0, fade(BG, e));
             let inside = p.with_clip_rect(b.shrink(1.0));
-            // Light pools under the pointer.
-            let spot = ui.input(|i| i.pointer.hover_pos()).filter(|_| q.hovered()).unwrap_or(b.center());
-            glow(&inside, spot, 190.0, fade(Color32::from_rgb(74, 66, 60), o * e));
-            glow(&inside, b.center() - vec2(0.0, 18.0 * short), 120.0 * short, fade(Color32::from_rgb(34, 34, 38), e));
-            let c = b.center() - vec2(0.0, 24.0 * short);
-            floor(&inside, c + vec2(0.0, 34.0 * short), b.width(), e * (0.5 + o * 0.5), t * 0.12);
-            art(&inside, st, c, 40.0 * short * (1.0 + o * 0.08), t * 0.35 + o * 0.9, e, o);
-            p.rect_stroke(b, 12.0, Stroke::new(1.0, fade(mix(Color32::from_rgb(38, 38, 42), HOT, o), e)), StrokeKind::Inside);
+            art(&inside, st, b.center() - vec2(0.0, 24.0 * short), 40.0 * short, t * 0.35, e, 0.0);
+            p.rect_stroke(b, 6.0, Stroke::new(1.0, fade(mix(LINE, Color32::from_gray(120), o), e)), StrokeKind::Inside);
             let mut m = Mesh::default();
             let f = Rect::from_min_max(pos2(b.left() + 2.0, b.bottom() - 66.0), b.right_bottom() - vec2(2.0, 12.0));
             for (q, a) in [(f.left_top(), 0.0), (f.right_top(), 0.0), (f.right_bottom(), 0.9), (f.left_bottom(), 0.9)] { m.colored_vertex(q, fade(BG, a * e)); }
@@ -212,7 +182,6 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
             p.add(m);
             p.text(b.left_bottom() + vec2(16.0, -35.0), Align2::LEFT_CENTER, n, bold(17.0), fade(TEXT, e));
             p.text(b.left_bottom() + vec2(16.0, -16.0), Align2::LEFT_CENTER, d, font(if narrow { 11.5 } else { 13.0 }), fade(DIM, e));
-            p.text(b.right_bottom() + vec2(-22.0 - (1.0 - o) * 8.0, -26.0), Align2::CENTER_CENTER, ph::ARROW_RIGHT, font(17.0), fade(HOT, o));
             if q.clicked() { out = Some(MenuAct::New(st)); }
             if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         }
@@ -235,27 +204,12 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
             }
         }
     }
-    // Music switch, with bars that dance while it plays.
     let q = Rect::from_center_size(pos2(r.right() - pad.min(60.0) - 6.0, r.top() + 42.0), vec2(44.0, 44.0));
     let s = ui.interact(q, ui.id().with("music"), Sense::click());
     s.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, music, "Menu music"));
-    let e = enter(2.0);
-    let hit = hop(ripple(ui, &s, q, 12.0, PINK));
-    plate(&p, q, 12.0, if music { PINK } else { LINE }, e);
-    glyph_tilt(&p, q.center(), ph::MUSIC_NOTES, 25.0 * (1.0 + hit), fade(Color32::WHITE, if music { e } else { 0.35 * e }), hit + if music { (t * 3.0).sin() * 0.10 } else { 0.0 });
-    if music { for i in 0..4 { let h = 4.0 + 13.0 * ((t * (3.1 + i as f32 * 1.3) + i as f32 * 1.9).sin() * 0.5 + 0.5); p.rect_filled(Rect::from_min_max(pos2(q.left() - 34.0 + i as f32 * 6.0, q.center().y + 9.0 - h), pos2(q.left() - 31.0 + i as f32 * 6.0, q.center().y + 9.0)), 1.0, fade(PINK, e)); } }
+    glyph(&p, q.center(), if music { ph::MUSIC_NOTES } else { ph::SPEAKER_SLASH }, 22.0, fade(if s.hovered() { Color32::WHITE } else { DIM }, enter(2.0)));
     if s.on_hover_text("Menu music").clicked() { out = Some(MenuAct::Music); }
-    // One useful tip at a time along the foot.
-    const TOUCH: [&str; 3] = ["Drag with one finger to look around", "Pinch to zoom, two fingers to pan", "Double-tap a shape to edit it"];
-    const TIPS: [&str; 6] = ["Press F3 to search every command", "Drag the joystick to fly around your scene", "Press Tab to edit a shape's points, edges and faces", "Drop a model file onto the window to import it", "Export GLB for the cleanest meshes in Roblox Studio", "Ctrl R cuts a loop around a shape"];
-    let (n, f) = ((t / 6.0) as usize % TIPS.len(), (t % 6.0) / 6.0);
-    let a = ease(f * 12.0) * ease((1.0 - f) * 12.0) * enter(9.0);
-    let at = pos2(x, r.bottom() - 30.0);
-    if y + 24.0 < at.y {
-        let g = p.text(at, Align2::LEFT_CENTER, ph::LIGHTBULB, font(15.0), fade(HOT, a));
-        p.text(pos2(g.right() + 8.0 + (1.0 - ease(f * 12.0)) * 10.0, at.y), Align2::LEFT_CENTER, if narrow { TOUCH[n % 3] } else { TIPS[n] }, font(13.5), fade(DIM, a));
-        p.text(pos2(r.right() - pad, at.y), Align2::RIGHT_CENTER, concat!("v", env!("CARGO_PKG_VERSION")), mono(11.0), fade(DIM, 0.7 * enter(9.0)));
-    }
+    p.text(pos2(r.right() - pad, r.bottom() - 26.0), Align2::RIGHT_CENTER, concat!("v", env!("CARGO_PKG_VERSION")), mono(11.0), fade(DIM, 0.7 * enter(9.0)));
     ui.ctx().request_repaint();
     out
 }
@@ -296,7 +250,12 @@ fn art(p: &Painter, s: Start, c: Pos2, k: f32, t: f32, a: f32, hot: f32) {
     match s {
         Start::Cube => show(Prim::Cube, d(Prim::Cube), c, k * 0.86, t + 0.5, [0.80; 3], 0.55),
         Start::Sculpt => show(Prim::IcoSphere, PrimOpts { seg: 4, ..d(Prim::IcoSphere) }, c, k * 1.12, t, [0.80, 0.62, 0.54], 0.045),
-        Start::Parts => for (i, (pr, o, col)) in [(Prim::Cube, d(Prim::Cube), [0.66, 0.66, 0.68]), (Prim::Wedge, d(Prim::Wedge), [0.10, 0.48, 0.78]), (Prim::UvSphere, PrimOpts { seg: 28, rings: 16, ..d(Prim::UvSphere) }, [0.96, 0.78, 0.18]), (Prim::Cylinder, PrimOpts { seg: 28, ..d(Prim::Cylinder) }, [0.80, 0.20, 0.14])].into_iter().enumerate() { show(pr, o, c + vec2((i as f32 - 1.5) * k * 1.32, 0.0), k * 0.46, t + 0.5 + i as f32, col, 0.06); },
+        Start::Vfx => {
+            // The real thing, drawn small.
+            let mut l = vec![];
+            crate::vfx::preset("Fire").unwrap().at(t as f64 * 2.9 + 2.0, glam::Vec3::ZERO, glam::Quat::IDENTITY, 1.0, &mut l);
+            for q in &l { if q.look != crate::vfx::Look::Smoke { let [r, g, b, o] = q.col; let v = Color32::from_rgba_premultiplied((r * o * 110.0) as u8, (g * o * 110.0) as u8, (b * o * 110.0) as u8, 0); glow(p, c + vec2(q.pos.x, 0.75 - q.pos.z) * k * 1.05, (q.size * k * 0.85).max(1.5), fade(v, a)); } }
+        }
         Start::Empty => { let n = c + vec2(0.0, k * 0.3); for (v, col) in [(glam::Vec3::X, AXIS[0]), (glam::Vec3::Y, AXIS[1]), (glam::Vec3::Z, AXIS[2])] { let (sn, cs) = (t + 0.5).sin_cos(); let v = glam::Vec3::new(v.x * cs - v.y * sn, v.x * sn + v.y * cs, v.z); let e = n + vec2(v.x, -v.z * 0.93 - v.y * 0.37) * k * 1.25; p.line_segment([n, e], Stroke::new(2.0, fade(col, a))); p.circle_filled(e, 4.0, fade(col, a)); } p.circle_filled(n, 3.0, fade(Color32::WHITE, a)); }
     }
 }

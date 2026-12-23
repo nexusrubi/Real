@@ -4,6 +4,8 @@ A 3D building and modeling app written in Rust.
 
 ![Editor](docs/screenshots/editor.png)
 
+![VFX studio](docs/screenshots/vfx.png)
+
 | | |
 |---|---|
 | ![Menu](docs/screenshots/menu.png) | ![Sculpting](docs/screenshots/sculpt.png) |
@@ -31,6 +33,7 @@ On a phone, projects save inside the app. Use Save As to put a copy somewhere el
 - **Shapes:** 19 primitives plus 3D text, with settings you can still change after placing them
 - **Edit mode:** extrude, inset, bevel, loop cut, straight-line knife, bridge, fill, merge, dissolve, spin, proportional editing, snapping, UV unwrapping
 - **Sculpt mode:** nine brushes, mirroring, masking, remeshing
+- **VFX studio:** twelve effects to start from, such as fire, explosions, magic and rain, each made of particle layers you can tune live, with play, pause and scrubbing
 - **Modifiers:** 18, including subdivision surface, mirror, array, boolean, solidify, decimate and remesh
 - **Materials:** color, metal, roughness, glow, opacity and textures
 - **Import:** GLB, GLTF, FBX, OBJ, STL, RBXM, RBXMX
@@ -61,9 +64,11 @@ The note button on the main menu turns the music on or off and lets you add your
 
 RBXM files can't hold custom meshes. Plain blocks, wedges, balls and cylinders export as real Parts; other shapes are rebuilt from wedges. For a clean mesh, export GLB and use the 3D importer in Roblox Studio. If the mesh is already uploaded, enter its asset ID on the object and it exports as one MeshPart.
 
-## Build with Claude
+Effects export to RBXM as ParticleEmitters using Roblox's own particle textures, so they look close but not identical, and swirl and color variety are left out. Bursts store their size as an `EmitCount` attribute, to use with `:Emit()`. GLB, FBX, OBJ and STL can't hold effects.
 
-Real comes with an MCP server that lets Claude see and build in your open project. See [mcp](mcp/README.md).
+## Build with ChatGPT, Claude or Gemini
+
+Real comes with an MCP server that lets ChatGPT, Claude, Gemini and other AIs see, build and make effects in your open project. See [mcp](mcp/README.md).
 
 ## Convert without opening a window
 

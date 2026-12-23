@@ -6,7 +6,7 @@ use glam::Vec2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum C {
-    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Music, Link, Keys,
+    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Music, Link, Keys, Vfx, Effect(u8), FxPlay,
     Add(Prim), Text, Dup, Delete, DelV, DelE, DelF, Dissolve, DissolveFlat, Join, SepLoose, Separate, Hide, Unhide, Apply, ApplyMods, OriginCenter, OriginCursor, CursorSel, CursorZero,
     Smooth, Flat, Sub, Union, Inter, AddMod(u8), Tab, Sculpt, ObjMode, SV, SE, SF, All, None, Invert, Grow, Shrink, Linked, Bounds, NonManifold, BoxSel,
     Move, Rotate, Scale, Extrude, ExtrudeEach, Inset, Bevel, BevelV, Loop, Knife, Subdivide, Bridge, Fill, GridFill, FillHoles, Connect, MergeC, MergeF, MergeL, MergeAll, MergeD, Split, Tri, Quads, Poke, FlipN, RecalcN, Fatten, SmoothV, ToSphere, Random, Spin, Slice,
@@ -39,6 +39,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::Keys, "Keyboard shortcuts", ph::KEYBOARD, "Edit", ANY, Some((n, K::F1)));
         for p in Prim::ALL { add(C::Add(p), p.name(), prim_icon(p), "Add", ANY, None); }
         add(C::Text, "Text", ph::TEXT_T, "Add", ANY, None);
+        for (i, n) in crate::vfx::PRESETS.iter().enumerate() { add(C::Effect(i as u8), n, fx_icon(n), "Effects", ANY, None); }
         add(C::Move, "Move", ph::ARROWS_OUT_CARDINAL, "Object", OBJ, Some((n, K::G)));
         add(C::Rotate, "Rotate", ph::ARROW_CLOCKWISE, "Object", OBJ, Some((n, K::R)));
         add(C::Scale, "Scale", ph::RESIZE, "Object", OBJ, Some((n, K::S)));
@@ -119,6 +120,8 @@ pub fn table() -> &'static [Cmd] {
         add(C::NonManifold, "Problem edges", ph::WARNING, "Select", EDT, None);
         add(C::Tab, "Toggle Edit mode", ph::VECTOR_THREE, "View", ANY, Some((n, K::Tab)));
         add(C::Sculpt, "Sculpt mode", ph::PAINT_BRUSH, "View", OBJ | EDT, Some((Modifiers::CTRL, K::Tab)));
+        add(C::Vfx, "VFX studio", ph::SPARKLE, "View", ANY, None);
+        add(C::FxPlay, "Play or pause effects", ph::PLAY, "View", ANY, None);
         add(C::ObjMode, "Object mode", ph::CUBE, "View", EDT | SCU, None);
         add(C::SV, "Vertex select", ph::DOT, "View", EDT, Some((n, K::Num1)));
         add(C::SE, "Edge select", ph::LINE_SEGMENT, "View", EDT, Some((n, K::Num2)));
@@ -143,12 +146,15 @@ pub fn table() -> &'static [Cmd] {
         add(C::Fps, "FPS counter", ph::GAUGE, "View", ANY, None);
         add(C::Sound, "Interface sounds", ph::SPEAKER_HIGH, "View", ANY, None);
         add(C::Music, "Menu music", ph::MUSIC_NOTES, "View", ANY, None);
-        add(C::Link, "Connect Claude", ph::PLUGS_CONNECTED, "View", ANY, None);
+        add(C::Link, "Connect an AI", ph::PLUGS_CONNECTED, "View", ANY, None);
         add(C::Panel, "Side panel", ph::SIDEBAR_SIMPLE, "View", ANY, Some((n, K::N)));
         add(C::Prop, "Proportional editing", ph::WAVES, "View", EDT, Some((n, K::O)));
         add(C::Snap, "Snapping", ph::MAGNET, "View", OBJ | EDT, None);
         v
     })
+}
+pub fn fx_icon(n: &str) -> &'static str {
+    match n { "Fire" => ph::FLAME, "Smoke" => ph::CLOUD, "Explosion" => ph::FIRE, "Sparks" => ph::LIGHTNING, "Magic" => ph::MAGIC_WAND, "Portal" => ph::CIRCLE_DASHED, "Aura" => ph::SUN, "Fountain" => ph::DROP, "Rain" => ph::CLOUD_RAIN, "Snow" => ph::SNOWFLAKE, "Confetti" => ph::CONFETTI, _ => ph::SPARKLE }
 }
 pub fn prim_icon(p: Prim) -> &'static str {
     use Prim::*;
@@ -171,6 +177,7 @@ pub fn run(ed: &mut Editor, c: C, mouse: Vec2) -> bool {
     if ed.mode == Mode::Sculpt && matches!(c, C::Add(_) | C::Text) { ed.set_mode(Mode::Object); }
     match c {
         C::Undo => ed.undo(), C::Redo => ed.redo(),
+        C::AddMod(_) | C::Remesh | C::OriginCenter | C::OriginCursor if ed.active().is_some_and(|o| o.fx.is_some()) => ed.err("That works on shapes, not effects"),
         C::Add(p) => { let mut o = p.defaults(); if edit { o.size *= unit * 0.25; } let at = ed.cursor; ed.run(Op::Add { prim: p, o, at }); }
         C::Text => { let at = ed.cursor; ed.run(Op::Text { s: "Real".into(), size: 1.5, depth: 0.3, at }); }
         C::Dup => if edit { ed.do_edit("Duplicate", |m, s| if s.any() { ops::duplicate(m, s); Ok(()) } else { Err("Nothing is selected") }); if ed.esel.any() { ed.begin(Xf::Move, None, mouse, false); } } else if ed.duplicate() { ed.begin(Xf::Move, None, mouse, false) },
@@ -188,7 +195,10 @@ pub fn run(ed: &mut Editor, c: C, mouse: Vec2) -> bool {
         C::Mirror(a) => { ed.push("Mirror"); let Some(p) = ed.pivot_point() else { return true }; for i in ed.sel.clone() { if let Some(o) = ed.scene.get_mut(i) { let mut s = glam::Vec3::ONE; s[a as usize] = -1.0; let t = glam::Mat4::from_translation(p) * glam::Mat4::from_scale(s) * glam::Mat4::from_translation(-p); let m = t * o.mat(); o.set_mat(m); if o.rot != glam::Vec3::ZERO || !matches!(o.prim, Some(Prim::Cube | Prim::UvSphere | Prim::Cylinder)) { o.prim = None; } } } }
         C::AddMod(i) => if ed.active().is_some() { ed.push("Add Modifier"); let mut m = Mod::all()[i as usize].clone(); if let Mod::Bevel { width, .. } = &mut m { *width = unit * 0.04; } ed.active_mut().unwrap().mods.push(Modifier { on: true, m }); } else { ed.err("Select an object first") },
         C::Tab => { let m = if ed.mode == Mode::Object { Mode::Edit } else { Mode::Object }; ed.set_mode(m) }
-        C::Sculpt => ed.set_mode(Mode::Sculpt), C::ObjMode => ed.set_mode(Mode::Object),
+        C::Sculpt => ed.set_mode(Mode::Sculpt), C::ObjMode => { ed.leave_vfx(); ed.set_mode(Mode::Object) }
+        C::Vfx => ed.enter_vfx(),
+        C::Effect(i) => ed.add_effect(crate::vfx::PRESETS[i as usize]),
+        C::FxPlay => ed.fx_play = !ed.fx_play,
         C::SV => ed.set_smode(SelMode::Vert), C::SE => ed.set_smode(SelMode::Edge), C::SF => ed.set_smode(SelMode::Face),
         C::All => ed.select_all(true), C::None => ed.select_all(false), C::Invert => ed.invert_sel(), C::Grow => ed.grow(true), C::Shrink => ed.grow(false), C::Linked => ed.linked(),
         C::Bounds => { ed.set_smode(SelMode::Edge); ed.select_by(|m| ops::Sel::from_edges(m, m.edge_faces().iter().filter(|x| x.1.len() == 1).map(|x| *x.0))) }

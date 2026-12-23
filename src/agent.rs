@@ -1,5 +1,5 @@
-//! The commands Claude can use, checked and applied to the open project. None of them touch files.
-use crate::{editor::*, mesh::Mesh, modifiers::*, ops, prims::*, scene::*};
+//! The commands a connected AI can use, checked and applied to the open project. None of them touch files.
+use crate::{editor::*, mesh::Mesh, modifiers::*, ops, prims::*, scene::*, vfx::Effect};
 use base64::Engine;
 use glam::Vec3;
 use serde::Deserialize;
@@ -19,6 +19,7 @@ struct Step {
     side: Option<String>, action: Option<String>, amount: Option<f32>,
     modifier: Option<String>, settings: Option<serde_json::Map<String, Value>>,
     with: Option<String>, how: Option<String>,
+    preset: Option<String>, layers: Vec<serde_json::Map<String, Value>>, length: Option<f32>, scale: Option<f32>,
 }
 type R<T> = Result<T, String>;
 
@@ -30,6 +31,7 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
             use std::f32::consts::{FRAC_PI_2 as Q, PI};
             let v = match args["view"].as_str().unwrap_or("current") { "current" => None, "corner" => Some((-0.9, 0.5)), "front" => Some((-Q, 0.0)), "back" => Some((Q, 0.0)), "right" => Some((0.0, 0.0)), "left" => Some((PI, 0.0)), "top" => Some((-Q, 1.5607)), x => return Err(format!("There is no view called {x}")) };
             if let Some((y, p)) = v { ed.cam.view(y, p); ed.frame_all(); }
+            if let Some(t) = args.get("time").filter(|t| !t.is_null()) { ed.fx_t = t.as_f64().filter(|t| (0.0..=600.0).contains(t)).ok_or("time must be from 0 to 600 seconds")?; ed.fx_play = false; }
             Ok(Out::Shot)
         }
         "build" => {
@@ -38,7 +40,7 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
             let steps: Vec<Step> = l.iter().enumerate().map(|(i, v)| Step::deserialize(v).map_err(|e| format!("Step {}: {e}. Nothing was changed.", i + 1))).collect::<R<_>>()?;
             let n = steps.len();
             let empty = ed.scene.objects.is_empty();
-            let done = ed.atomic("Claude Build", |ed| {
+            let done = ed.atomic("AI Build", |ed| {
                 let (mut names, mut ids) = (vec![], vec![]);
                 for (i, s) in steps.into_iter().enumerate() {
                     let what = s.op.clone();
@@ -47,6 +49,7 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
                 }
                 ids.retain(|i| ed.scene.get(*i).is_some());
                 for i in &ids { names.push(ed.scene.get(*i).unwrap().name.clone()); }
+                if ids.last().is_some_and(|i| ed.scene.get(*i).unwrap().fx.is_some()) { ed.enter_vfx(); ed.fx_play = true; }
                 ed.sel = ids;
                 Ok(names)
             })?;
@@ -65,6 +68,23 @@ fn find(ed: &Editor, n: &Option<String>) -> R<u64> {
     })
 }
 fn sane(v: Vec3, what: &str) -> R<Vec3> { if v.is_finite() && v.abs().max_element() <= 1e5 { Ok(v) } else { Err(format!("{what} is out of range")) } }
+/// Changes an effect's layers. A layer that is already there keeps whatever isn't mentioned.
+fn effect(e: &mut Effect, l: Vec<serde_json::Map<String, Value>>, length: Option<f32>) -> R<()> {
+    if let Some(n) = length { e.length = n; }
+    for mut set in l {
+        let name = set.get("name").and_then(Value::as_str).ok_or("every layer needs a name")?.trim().to_string();
+        let old = e.layers.iter().position(|x| x.name.eq_ignore_ascii_case(&name));
+        if set.remove("remove") == Some(Value::Bool(true)) { e.layers.remove(old.ok_or_else(|| format!("there is no layer called \"{name}\""))?); continue; }
+        let mut v = serde_json::to_value(old.map(|i| e.layers[i].clone()).unwrap_or_default()).unwrap();
+        for (k, x) in set { v[k] = x; }
+        let n = serde_json::from_value(v).map_err(|m| format!("layer \"{name}\": {m}"))?;
+        match old { Some(i) => e.layers[i] = n, None => e.layers.push(n) }
+    }
+    if e.layers.is_empty() { return Err("an effect needs a preset or at least one layer".into()); }
+    if e.layers.len() > crate::vfx::MAX_LAYERS { return Err(format!("an effect can have {} layers at most", crate::vfx::MAX_LAYERS)); }
+    e.limit();
+    Ok(())
+}
 fn unit(v: f32, what: &str) -> R<f32> { if (0.0..=1.0).contains(&v) { Ok(v) } else { Err(format!("{what} must be from 0 to 1")) } }
 fn color(s: &str) -> R<[f32; 3]> {
     let h = s.trim_start_matches('#');
@@ -79,6 +99,11 @@ fn dress(ed: &mut Editor, id: u64, s: &Step, rename: bool) -> R<()> {
     let o = ed.scene.get_mut(id).unwrap();
     if let Some(n) = name { o.name = n; }
     if let Some(r) = s.rotation { o.rot = sane(r, "rotation")? / (180.0 / std::f32::consts::PI); }
+    if let Some(k) = s.scale {
+        if o.fx.is_none() { return Err("scale is for effects. Use size for other objects".into()); }
+        o.scale = Vec3::splat(Some(k).filter(|k| (0.01..=100.0).contains(k)).ok_or("scale must be from 0.01 to 100")?);
+    }
+    if o.fx.is_some() && (s.size.is_some() || s.color.is_some()) { return Err("effects take scale and layer colors, not size and color".into()); }
     if let Some(z) = s.size {
         let z = sane(z, "size")?;
         if z.min_element() < 0.0 { return Err("size can't be negative".into()); }
@@ -174,7 +199,7 @@ fn modifier(name: &str, set: Option<serde_json::Map<String, Value>>) -> R<Mod> {
 }
 
 fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
-    if ed.scene.objects.len() >= 5000 && matches!(s.op.as_str(), "add" | "text" | "mesh" | "outline" | "lathe" | "pipe" | "duplicate") { return Err("the scene is full".into()); }
+    if ed.scene.objects.len() >= 5000 && matches!(s.op.as_str(), "add" | "text" | "mesh" | "outline" | "lathe" | "pipe" | "duplicate" | "effect") { return Err("the scene is full".into()); }
     match s.op.as_str() {
         "add" => {
             let p = s.shape.ok_or("say which shape to add")?;
@@ -257,6 +282,22 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
             if m.faces.is_empty() { return Err("that path has no length".into()); }
             put(ed, "Pipe", m, None, &s)
         }
+        "effect" => {
+            let start = match s.preset.as_deref() { Some(p) => Some(crate::vfx::preset(p).ok_or_else(|| format!("there is no preset called \"{p}\". There are: {}", crate::vfx::PRESETS.join(", ")))?), None => None };
+            let id = match &s.object {
+                Some(_) => { let id = find(ed, &s.object)?; if ed.scene.get(id).unwrap().fx.is_none() { return Err("that object isn't an effect. Leave object out to make a new one".into()); } id }
+                None => {
+                    if ed.scene.objects.iter().filter(|o| o.fx.is_some()).count() >= 40 { return Err("there are already 40 effects".into()); }
+                    let o = Object::effect(&ed.scene.unique_name(s.preset.as_deref().unwrap_or("Effect")), Effect { length: 3.0, layers: vec![] });
+                    let id = o.id; ed.scene.objects.push(o); id
+                }
+            };
+            let mut e = start.unwrap_or_else(|| (**ed.scene.get(id).unwrap().fx.as_ref().unwrap()).clone());
+            effect(&mut e, s.layers.clone(), s.length)?;
+            ed.scene.get_mut(id).unwrap().fx = Some(Arc::new(e));
+            dress(ed, id, &s, true)?;
+            Ok(Some(id))
+        }
         "edit" => { let id = find(ed, &s.object)?; dress(ed, id, &s, true)?; Ok(Some(id)) }
         "duplicate" => {
             let mut o = ed.scene.get(find(ed, &s.object)?).unwrap().clone();
@@ -270,6 +311,7 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
         "delete" => { let id = find(ed, &s.object)?; ed.scene.objects.retain(|o| o.id != id); ed.sel.retain(|i| *i != id); Ok(None) }
         "modifier" => {
             let id = find(ed, &s.object)?;
+            if ed.scene.get(id).unwrap().fx.is_some() { return Err("effects can't have modifiers".into()); }
             let m = modifier(s.modifier.as_deref().ok_or("say which modifier")?, s.settings)?;
             let o = ed.scene.get_mut(id).unwrap();
             if o.mods.len() >= 12 { return Err("that object already has 12 modifiers".into()); }
@@ -294,6 +336,7 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
         }
         "faces" => {
             let id = find(ed, &s.object)?;
+            if ed.scene.get(id).unwrap().fx.is_some() { return Err("effects have no faces".into()); }
             let side = s.side.as_deref().unwrap_or("all");
             let d = match side { "top" => Vec3::Z, "bottom" => -Vec3::Z, "right" => Vec3::X, "left" => -Vec3::X, "back" => Vec3::Y, "front" => -Vec3::Y, "all" => Vec3::ZERO, x => return Err(format!("there is no side called \"{x}\"")) };
             let m = ed.scene.get(id).unwrap().mesh.clone();
@@ -338,6 +381,7 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
 fn describe(ed: &Editor) -> String {
     let r = |v: Vec3| v.to_array().map(|x| (x as f64 * 1000.0).round() / 1000.0);
     let l: Vec<Value> = ed.scene.objects.iter().take(400).map(|o| {
+        if let Some(e) = &o.fx { return json!({ "name": o.name, "position": r(o.pos), "rotation": r(o.rot * (180.0 / std::f32::consts::PI)), "scale": o.even(), "visible": o.visible, "selected": ed.sel.contains(&o.id), "effect": **e }); }
         let (a, b) = o.mesh.bounds();
         let c = o.mats.first().map(|m| m.color).unwrap_or([1.0; 4]);
         json!({
@@ -402,6 +446,27 @@ mod t {
         let b = e.scene.objects.last().unwrap();
         assert!((b.mesh.bounds().1.z - 3.0).abs() < 1e-3 && (e.scene.objects[0].mesh.volume() - 2.5).abs() < 1e-3);
         for bad in [json!({ "op": "outline", "points": [[0, 0], [1, 1], [1, 0], [0, 1]] }), json!({ "op": "lathe", "points": [[-1, 0], [1, 1]] }), json!({ "op": "pipe", "vertices": [[0, 0, 0]] })] { assert!(go(&mut e, json!([bad])).is_err()); }
+    }
+    #[test]
+    fn effects_can_be_made_and_tuned() {
+        let mut e = Editor::new(Scene::default());
+        go(&mut e, json!([
+            { "op": "effect", "preset": "Fire", "name": "Torch", "position": [0, 0, 2], "scale": 0.5, "layers": [{ "name": "Smoke", "remove": true }, { "name": "flames", "rate": 90, "colors": ["#80FFFF", "#2080FF", "#1020A0"] }] },
+            { "op": "effect", "name": "Beam", "length": 2, "layers": [{ "name": "Core", "look": "Star", "source": "Ring", "rate": 1e9 }] },
+        ])).unwrap();
+        let f = e.scene.objects[0].fx.clone().unwrap();
+        assert_eq!((f.layers.len(), f.layers[0].rate, f.layers[0].look), (2, 90.0, crate::vfx::Look::Flame));
+        assert_eq!(e.scene.objects[1].fx.as_ref().unwrap().layers[0].rate, 500.0);
+        assert!(e.vfx && describe(&e).contains("#2080FF"));
+        go(&mut e, json!([{ "op": "effect", "object": "Torch", "layers": [{ "name": "Embers", "gravity": 3 }] }])).unwrap();
+        assert_eq!((e.scene.objects.len(), e.scene.objects[0].fx.as_ref().unwrap().layers[1].gravity, e.scene.objects[0].scale.x), (2, 3.0, 0.5));
+        assert!(!e.frame().fx.is_empty() || e.fx_t == 0.0);
+        run(&mut e, "screenshot", &json!({ "view": "front", "time": 1.5 })).unwrap();
+        assert!(!e.fx_play && !e.frame().fx.is_empty());
+        for bad in [json!({ "op": "effect" }), json!({ "op": "effect", "preset": "Soup" }), json!({ "op": "effect", "layers": [{ "name": "A", "wobble": 1 }] }), json!({ "op": "effect", "layers": [{ "rate": 1 }] }), json!({ "op": "modifier", "object": "Torch", "modifier": "Subsurf" }), json!({ "op": "faces", "object": "Torch", "action": "extrude" }), json!({ "op": "edit", "object": "Torch", "size": [1, 1, 1] })] { assert!(go(&mut e, json!([bad])).is_err(), "{bad}"); }
+        let p = std::env::temp_dir().join("real-fx-test.real");
+        e.scene.save(&p).unwrap();
+        assert!(Scene::load(&p).unwrap().objects[0].fx == e.scene.objects[0].fx);
     }
     #[test]
     fn bad_steps_change_nothing() {

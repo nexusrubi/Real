@@ -118,6 +118,11 @@ pub struct Editor {
     pub dirty: bool,
     pub toast: Vec<(String, bool, f64)>,
     pub now: f64,
+    /// In the VFX studio.
+    pub vfx: bool,
+    /// The effects clock, in seconds.
+    pub fx_t: f64,
+    pub fx_play: bool,
     cache: HashMap<u64, Cached>,
     ver: u64,
     ov: Option<(Arc<Mesh>, u64, Arc<Overlay>)>,
@@ -128,7 +133,7 @@ impl Editor {
         Editor {
             sel: scene.objects.last().map(|o| o.id).into_iter().collect(), scene, mode: Mode::Object, smode: SelMode::Vert, esel: Sel::default(), undo: vec![], redo: vec![], last: None, modal: None, tool: Tool::Move,
             cam: Camera::default(), shading: Shading::Solid, xray: false, wire: false, grid: true, checker: false, snap: false, snap_vert: false, snap_step: 0.25, pivot: Pivot::Median, local: false, prop_edit: false, prop_r: 1.0, cursor: Vec3::ZERO,
-            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, cache: HashMap::new(), ver: 1, ov: None,
+            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, cache: HashMap::new(), ver: 1, ov: None,
         }
     }
     pub fn say(&mut self, s: impl Into<String>) { self.toast.push((s.into(), false, self.now)); }
@@ -445,11 +450,13 @@ impl Editor {
         if self.modal.is_some() { self.confirm(); }
         if m != Mode::Object {
             let Some(o) = self.active() else { return self.err("Select an object first") };
+            if o.fx.is_some() { return self.err("That's an effect. Its settings are in the VFX tab"); }
             if o.locked { return self.err("That object is locked"); }
             let id = o.id;
             self.sel = vec![id];
         }
         self.mode = m;
+        if m != Mode::Object { self.leave_vfx(); }
         self.last = None;
         self.mask.clear();
         self.mask_ver += 1;
@@ -534,6 +541,7 @@ impl Editor {
         let mut best: Option<(f32, u64, Vec3)> = None;
         for o in self.scene.objects.iter().filter(|o| o.visible) {
             let mesh = self.cache.get(&o.id).map(|c| c.eval.clone()).unwrap_or(o.mesh.clone());
+            if o.fx.is_some() { if self.cam.project(o.pos, size).is_some_and(|s| s.distance(mouse) < 20.0) { let d = (o.pos - ro).dot(rd); if best.map_or(true, |b| d < b.0) { best = Some((d, o.id, Vec3::Z)); } } continue; }
             let i = o.mat().inverse();
             let (lo, ld) = (i.transform_point3(ro), i.transform_vector3(rd));
             let mut h = mesh.raycast(lo, ld).map(|h| (h.0, mesh.face_normal(&mesh.faces[h.1])));
@@ -600,7 +608,26 @@ impl Editor {
         self.sel = ns;
         true
     }
+    /// Tools that need meshes stop here when an effect is selected.
+    fn has_fx(&mut self) -> bool { let y = self.sel.iter().any(|i| self.scene.get(*i).is_some_and(|o| o.fx.is_some())); if y { self.err("Effects can't be joined or cut"); } y }
+    pub fn add_effect(&mut self, name: &str) {
+        let Some(e) = crate::vfx::preset(name) else { return };
+        if self.mode != Mode::Object { self.set_mode(Mode::Object); }
+        self.push(&format!("Add {name}"));
+        let mut o = Object::effect(&self.scene.unique_name(name), e);
+        o.pos = self.cursor;
+        // Weather falls from above.
+        if matches!(name, "Rain" | "Snow") { o.pos.z += 5.0; } else if matches!(name, "Magic" | "Fireflies" | "Explosion") { o.pos.z += 1.0; }
+        self.sel = vec![o.id];
+        self.scene.objects.push(o);
+        self.enter_vfx();
+        (self.fx_t, self.fx_play) = (0.0, true);
+    }
+    /// Starts without the arrows, which would sit right on top of the effect.
+    pub fn enter_vfx(&mut self) { self.set_mode(Mode::Object); if !self.vfx { self.tool = Tool::Select; } self.vfx = true; }
+    pub fn leave_vfx(&mut self) { if self.vfx { self.tool = Tool::Move; } self.vfx = false; }
     pub fn join(&mut self) {
+        if self.has_fx() { return; }
         if self.sel.len() < 2 { return self.err("Select two or more objects to join"); }
         self.push("Join");
         let id = *self.sel.last().unwrap();
@@ -657,7 +684,7 @@ impl Editor {
     }
     pub fn apply_xform(&mut self) {
         self.push("Apply Transforms");
-        for id in self.sel.clone() { if let Some(o) = self.scene.get_mut(id) { if o.rot != Vec3::ZERO { o.prim = None; } let m = Mat4::from_scale_rotation_translation(o.scale, o.quat(), Vec3::ZERO); Arc::make_mut(&mut o.mesh).transform(m); o.rot = Vec3::ZERO; o.scale = Vec3::ONE; } }
+        for id in self.sel.clone() { if let Some(o) = self.scene.get_mut(id).filter(|o| o.fx.is_none()) { if o.rot != Vec3::ZERO { o.prim = None; } let m = Mat4::from_scale_rotation_translation(o.scale, o.quat(), Vec3::ZERO); Arc::make_mut(&mut o.mesh).transform(m); o.rot = Vec3::ZERO; o.scale = Vec3::ONE; } }
     }
     pub fn apply_mods(&mut self) {
         self.push("Apply Modifiers");
@@ -677,6 +704,7 @@ impl Editor {
     }
     /// Cut, join or intersect the active object with the others right away.
     pub fn quick_bool(&mut self, op: BoolOp) {
+        if self.has_fx() { return; }
         if self.sel.len() < 2 { return self.err("Select the cutters first, then the object to keep"); }
         self.push(match op { BoolOp::Difference => "Subtract", BoolOp::Union => "Union", BoolOp::Intersect => "Intersect" });
         let id = *self.sel.last().unwrap();
@@ -793,6 +821,7 @@ impl Editor {
         let edit_id = (self.mode != Mode::Object).then(|| self.sel.last().copied()).flatten();
         let mut objs = vec![];
         for o in self.scene.objects.iter().filter(|o| o.visible) {
+            if o.fx.is_some() { continue; }
             let lines = self.shading == Shading::Wire || self.wire || o.mesh.faces.is_empty();
             let deps: Vec<(Arc<Mesh>, Mat4)> = o.mods.iter().filter_map(|m| if let Mod::Boolean { target: Some(t), .. } = m.m { self.scene.get(t) } else { None }).flat_map(|t| std::iter::once((t.mesh.clone(), o.mat().inverse() * t.mat())).chain(t.mods.iter().filter_map(|m| if let Mod::Boolean { target: Some(t), .. } = m.m { self.scene.get(t) } else { None }).map(|t| (t.mesh.clone(), t.mat())))).collect();
             let sculpting = self.mode == Mode::Sculpt && edit_id == Some(o.id);
@@ -812,7 +841,10 @@ impl Editor {
         let ids: std::collections::HashSet<u64> = self.scene.objects.iter().map(|o| o.id).collect();
         self.cache.retain(|k, _| ids.contains(k));
         let overlay = if self.mode == Mode::Edit { self.overlay() } else { Arc::default() };
-        Frame { cam: self.cam, objs, overlay, shading: self.shading, xray: self.xray, grid: self.grid, checker: self.checker, point_size: 8.0, outline: self.mode == Mode::Object }
+        let mut l = vec![];
+        for o in self.scene.objects.iter().filter(|o| o.visible) { if let Some(e) = &o.fx { e.at(self.fx_t, o.pos, o.quat(), o.even(), &mut l); } }
+        let fx = crate::vfx::quads(l, self.cam.eye(), self.cam.right(), self.cam.up(), self.cam.forward());
+        Frame { cam: self.cam, objs, overlay, shading: self.shading, xray: self.xray, grid: self.grid, checker: self.checker, point_size: 8.0, outline: self.mode == Mode::Object, fx }
     }
     fn overlay(&mut self) -> Arc<Overlay> {
         let Some(o) = self.active() else { return Arc::default() };

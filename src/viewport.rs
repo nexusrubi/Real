@@ -201,6 +201,8 @@ impl View {
     fn overlays(&mut self, ui: &mut Ui, ed: &mut Editor, resp: &Response, r: Rect) {
         let p = ui.painter().with_clip_rect(r);
         let s = self.size;
+        // Effects have nothing solid to grab, so mark where they start.
+        if ed.vfx { for o in ed.scene.objects.iter().filter(|o| o.visible && o.fx.is_some()) { if let Some(c) = ed.cam.project(o.pos, s) { p.circle_stroke(e(c, r), 9.0, Stroke::new(1.0, if ed.sel.contains(&o.id) { Color32::WHITE } else { DIM })); } } }
         // 3D cursor
         if let Some(c) = ed.cam.project(ed.cursor, s) { if ed.cursor != V3::ZERO || ed.tool == Tool::Cursor { let c = e(c, r); p.circle_stroke(c, 8.0, Stroke::new(1.5, Color32::WHITE)); for d in [vec2(1., 0.), vec2(-1., 0.), vec2(0., 1.), vec2(0., -1.)] { p.line_segment([c + d * 5.0, c + d * 13.0], Stroke::new(1.0, DIM)); } } }
         let modal = ed.modal.as_ref().and_then(|m| if let ModalKind::Xform { con, pivot, k, .. } = &m.kind { Some((*con, *pivot, *k)) } else { None });

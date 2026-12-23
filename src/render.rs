@@ -69,6 +69,8 @@ pub struct Frame {
     pub checker: bool,
     pub point_size: f32,
     pub outline: bool,
+    /// Particles, see `vfx::quads`.
+    pub fx: Vec<f32>,
 }
 
 struct Gpu { ver: u64, vao: glow::VertexArray, vbo: glow::Buffer, lvao: glow::VertexArray, lvbo: glow::Buffer, batches: Vec<(u16, i32, i32)>, lines: i32 }
@@ -84,6 +86,9 @@ pub struct Renderer {
     tex: HashMap<u64, Option<glow::Texture>>,
     dyn_vao: glow::VertexArray,
     dyn_vbo: glow::Buffer,
+    fx: glow::Program,
+    fx_vao: glow::VertexArray,
+    fx_vbo: glow::Buffer,
     empty: glow::VertexArray,
     mask: Option<(glow::Framebuffer, glow::Texture, i32, i32)>,
     ms: Option<Ms>,
@@ -134,6 +139,25 @@ void main(){ float t=-a.z/(b.z-a.z); if(t<0.||t>1.) discard; vec3 p=a+t*(b-a); v
   vec3 col=vec3(.75); vec2 d=fwidth(p.xy); float ax=1.-min(abs(p.y)/d.y/1.4,1.), ay=1.-min(abs(p.x)/d.x/1.4,1.);
   if(ax>0.){ col=mix(col,vec3(.93,.27,.32),ax); v=max(v,ax*.8); } if(ay>0.){ col=mix(col,vec3(.46,.78,.25),ay); v=max(v,ay*.8); }
   v*=f; if(v<.004) discard; o=vec4(col*v,v); }";
+const FX_V: &str = "layout(location=0) in vec3 p; layout(location=1) in vec2 q; layout(location=2) in vec4 c; layout(location=3) in vec3 k; uniform mat4 vp; out vec2 uv; out vec4 vc; flat out vec3 vk; void main(){ gl_Position=vp*vec4(p,1.); uv=q; vc=c; vk=k; }";
+/// Every particle look is drawn from maths, so there are no pictures to load.
+const FX_F: &str = "in vec2 uv; in vec4 vc; flat in vec3 vk; out vec4 o;
+float h(vec2 p){ p=fract(p*vec2(.1031,.1030)); p+=dot(p,p.yx+33.33); return fract((p.x+p.y)*p.x); }
+float n2(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
+float fbm(vec2 p){ return n2(p)*.55+n2(p*2.1+7.)*.3+n2(p*4.3+19.)*.15; }
+void main(){
+  float r=length(uv), a=0., core=0.; int k=int(vk.x+.5); vec2 s=vec2(vk.z*83.,vk.z*47.);
+  if(k==0){ a=pow(max(1.-r,0.),1.6); core=smoothstep(.45,0.,r); }
+  else if(k==1){ a=pow(max(1.-r,0.),1.1); a=min(a*1.8,1.); core=smoothstep(.7,.1,r); }
+  else if(k==2){ float f=fbm(uv*1.9+s); a=smoothstep(1.,.15,r+(f-.5)*.95)*(.55+.6*f); a*=smoothstep(1.,.8,r); }
+  else if(k==3){ vec2 q=uv; q.x+=(fbm(vec2(uv.y*1.6,s.x))-.5)*.5; float w=mix(.72,.1,smoothstep(-.7,.95,q.y)); float d=length(vec2(q.x/w,min(q.y+.25,0.)*1.5)); a=smoothstep(1.,.1,d)*smoothstep(1.,.35,uv.y)*smoothstep(1.,.75,r); a*=.6+.6*fbm(uv*2.2+s); core=smoothstep(.6,0.,d)*smoothstep(.3,-.6,uv.y); }
+  else if(k==4){ vec2 q=abs(uv); float g=max(1.-q.x*9.*(q.y+.12)-q.y,0.)+max(1.-q.y*9.*(q.x+.12)-q.x,0.); a=clamp(g*.8,0.,1.)*smoothstep(1.,.6,r); core=smoothstep(.25,0.,r); }
+  else if(k==5){ a=smoothstep(.16,0.,abs(r-.8)); }
+  else { vec2 q=abs(uv); a=1.-smoothstep(.92,1.,max(q.x,q.y)); }
+  a=clamp(a,0.,1.)*vc.a; if(a<.003) discard;
+  vec3 c=mix(vc.rgb,vec3(1.),core*.55*vk.y);
+  o=vec4(c*a,a*(1.-vk.y));
+}";
 const EDGE_V: &str = "out vec2 uv; void main(){ vec2 q=vec2(gl_VertexID==1?3.:-1., gl_VertexID==2?3.:-1.); uv=q*.5+.5; gl_Position=vec4(q,0.,1.); }";
 const EDGE_F: &str = "in vec2 uv; uniform sampler2D tex; uniform vec2 px; out vec4 o;
 void main(){ vec2 c=texture(tex,uv).rg; if(c.r>.5) discard; vec2 m=vec2(0.); for(int i=0;i<16;i++){ float t=float(i)*.3927; for(int k=1;k<=2;k++) m=max(m,texture(tex,uv+vec2(cos(t),sin(t))*px*float(k)).rg/(k==1?1.:1.35)); }
@@ -165,10 +189,14 @@ impl Renderer {
             gl.bind_vertex_array(Some(dyn_vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(dyn_vbo));
             attr(gl, &[3, 4]);
+            let (fx_vao, fx_vbo) = (gl.create_vertex_array()?, gl.create_buffer()?);
+            gl.bind_vertex_array(Some(fx_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(fx_vbo));
+            attr(gl, &[3, 2, 4, 3]);
             gl.bind_vertex_array(None);
             Ok(Renderer {
                 lit: prog(gl, LIT_V, LIT_F)?, flat: prog(gl, FLAT_V, FLAT_F)?, col: prog(gl, COL_V, COL_F)?, grid: prog(gl, GRID_V, GRID_F)?, edge: prog(gl, EDGE_V, EDGE_F)?,
-                objs: HashMap::new(), tex: HashMap::new(), dyn_vao, dyn_vbo, empty: gl.create_vertex_array()?, mask: None, ms: None, blit: prog(gl, EDGE_V, "in vec2 uv; uniform sampler2D tex; out vec4 o; void main(){ o=texture(tex,uv); }")?,
+                objs: HashMap::new(), tex: HashMap::new(), dyn_vao, dyn_vbo, fx: prog(gl, FX_V, FX_F)?, fx_vao, fx_vbo, empty: gl.create_vertex_array()?, mask: None, ms: None, blit: prog(gl, EDGE_V, "in vec2 uv; uniform sampler2D tex; out vec4 o; void main(){ o=texture(tex,uv); }")?,
             })
         }
     }
@@ -366,6 +394,16 @@ impl Renderer {
                 gl.uniform_4_f32(u(self.flat, "color").as_ref(), c[0], c[1], c[2], c[3]);
                 gl.bind_vertex_array(Some(g.lvao));
                 gl.draw_arrays(glow::LINES, 0, g.lines);
+            }
+            if !f.fx.is_empty() {
+                gl.use_program(Some(self.fx));
+                gl.uniform_matrix_4_f32_slice(u(self.fx, "vp").as_ref(), false, &mf);
+                gl.depth_mask(false);
+                gl.bind_vertex_array(Some(self.fx_vao));
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.fx_vbo));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&f.fx), glow::STREAM_DRAW);
+                gl.draw_arrays(glow::TRIANGLES, 0, (f.fx.len() / crate::vfx::STRIDE) as i32);
+                gl.depth_mask(true);
             }
             // Edit overlay
             if f.xray || f.shading == Shading::Wire { gl.disable(glow::DEPTH_TEST); }

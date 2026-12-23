@@ -1,7 +1,39 @@
-// What Claude can do in Real. The app checks every value again before using it.
+// What a connected AI (ChatGPT, Claude, Gemini or any other MCP client) can do in Real. The app checks every value again before using it.
 const vec = (d: string) => ({ type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: d });
 const str = (d: string) => ({ type: "string", description: d });
 const num = (d: string) => ({ type: "number", description: d });
+
+const three = (d: string) => ({ type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: d });
+const pair = (d: string) => ({ type: "array", items: { type: "number" }, minItems: 2, maxItems: 2, description: d });
+const layer = {
+  type: "object",
+  required: ["name"],
+  additionalProperties: false,
+  properties: {
+    name: str("Name of the layer. Using the name of a layer the effect already has changes only the settings you give."),
+    remove: { type: "boolean", description: "Take this layer out." },
+    on: { type: "boolean" },
+    look: { type: "string", enum: ["Soft", "Spark", "Smoke", "Flame", "Star", "Ring", "Square"], description: "What one particle looks like." },
+    source: { type: "string", enum: ["Point", "Disc", "Ring", "Ball", "Box"], description: "The shape particles start from." },
+    area: vec("Full width, depth and height of the source."),
+    rate: num("Particles a second, nonstop. Up to 500. Set 0 for burst only."),
+    burst: { type: "integer", description: "Particles let out all at once on every loop. Up to 1000." },
+    delay: num("Seconds into the loop that the burst happens."),
+    life: pair("Shortest and longest life in seconds."),
+    speed: pair("Slowest and fastest start speed, in units a second."),
+    spread: num("Degrees away from straight up: 0 is a beam, 180 is every direction."),
+    gravity: num("Upward pull. -9.8 falls like water, a small positive value rises like heat."),
+    drag: num("Slows particles down. 0 to 20."),
+    swirl: num("Drifting and wandering. 0 to 50, usually below 3."),
+    spin: num("Degrees a second."),
+    stretch: num("Lengthens particles along their path, for sparks and rain. Usually 0 to 2."),
+    size: three("Size at the start, middle and end of life."),
+    colors: { type: "array", items: { type: "string" }, minItems: 3, maxItems: 3, description: "Hex colors at the start, middle and end of life." },
+    opacity: three("Opacity at the start, middle and end of life, 0 to 1. Start and end at 0 to avoid popping."),
+    glow: num("0 covers what is behind it, like smoke. 1 adds light, like fire and magic."),
+    vary: num("0 to 1. How much hue differs between particles."),
+  },
+};
 
 const step = {
   type: "object",
@@ -10,13 +42,14 @@ const step = {
   properties: {
     op: {
       type: "string",
-      enum: ["mesh", "outline", "lathe", "pipe", "add", "text", "edit", "faces", "modifier", "boolean", "duplicate", "delete"],
+      enum: ["mesh", "outline", "lathe", "pipe", "add", "text", "edit", "faces", "modifier", "boolean", "duplicate", "delete", "effect"],
       description:
         "mesh: your own vertices and faces, the main way to build. outline: draw a flat outline with points and give it thickness, for walls, blades, panels and logos. " +
         "lathe: spin a profile around the up axis, for vases, wheels, barrels and columns. pipe: a round tube along a path of vertices, for cables, limbs, handles and branches. " +
         "add: a plain primitive, only for something that really is one or as a cutter for boolean. text: 3D letters. edit: move, resize or recolor an object. " +
         "faces: change the faces of an object that point one way. modifier: add a non-destructive modifier. " +
-        "boolean: cut, join or intersect with another object. duplicate: copy an object. delete: remove an object.",
+        "boolean: cut, join or intersect with another object. duplicate: copy an object. delete: remove an object. " +
+        "effect: a particle effect such as fire, smoke or magic, made from a preset, layers or both. Give object to change an existing one.",
     },
     object: str("The object to act on, by name. Needed by every op that changes an existing object."),
     name: str("Name for the new object, or a new name when editing."),
@@ -51,6 +84,10 @@ const step = {
         "Solidify {thickness}. Bevel {width, segs, angle}. Decimate {ratio}. Remesh {res}. Smooth {factor, iters}. SimpleDeform {kind:Twist|Bend|Taper|Stretch, axis, amount}. " +
         "Displace {strength, scale, seed}. Cast {factor}. Wireframe {thickness}. Skin {radius, sides, smooth}. Screw {angle, steps, height}. Weld {dist}.",
     },
+    preset: { type: "string", enum: ["Fire", "Smoke", "Explosion", "Sparks", "Magic", "Portal", "Aura", "Fountain", "Rain", "Snow", "Fireflies", "Confetti"], description: "For effect: what to start from. On an existing effect it replaces its layers." },
+    layers: { type: "array", items: layer, maxItems: 20, description: "For effect: layers to add or change, up to 8 in one effect. They are played together." },
+    length: num("For effect: seconds before bursts repeat."),
+    scale: num("For effect: overall scale, 1 by default."),
     with: str("For boolean: the other object. It is used up."),
     how: { type: "string", enum: ["subtract", "union", "intersect"], description: "For boolean." },
   },
@@ -76,8 +113,8 @@ export const TOOLS = [
   {
     name: "screenshot",
     title: "See the 3D view",
-    description: "Take a picture of the 3D view. Choosing a view other than current moves the user's camera and frames the whole scene.",
-    inputSchema: { type: "object", properties: { view: { type: "string", enum: ["current", "corner", "front", "back", "left", "right", "top"], default: "current" } }, additionalProperties: false },
+    description: "Take a picture of the 3D view. Choosing a view other than current moves the user's camera and frames the whole scene. Give time to freeze particle effects at that moment.",
+    inputSchema: { type: "object", properties: { view: { type: "string", enum: ["current", "corner", "front", "back", "left", "right", "top"], default: "current" }, time: num("Seconds into the effects, such as 0.3 for the peak of an explosion. Pauses them there.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -99,4 +136,11 @@ export const INSTRUCTIONS =
   "4. Cut openings with boolean, and round hard edges with a small Bevel modifier. Use Subsurf for organic forms, Mirror for symmetry, Array for repeats and Solidify for thin shells.\n" +
   "5. Add the small details that sell it: trims, seams, frames, bolts and thickness on edges, each with its own color and roughness.\n" +
   "6. Take screenshots from several views and fix what looks wrong: gaps, floating parts, wrong scale and flat or blocky areas. Do at least two rounds.\n" +
-  "Use add only for something that really is a plain primitive, or as a cutter for boolean.";
+  "Use add only for something that really is a plain primitive, or as a cutter for boolean.\n\n" +
+  "For fire, smoke, magic, weather, explosions and other VFX, use the effect op. Never model them out of meshes. Work like a VFX artist:\n" +
+  "1. Start from the closest preset, then change its layers by name to fit the idea. Presets are about 1 to 3 units across, so set scale to match the scene.\n" +
+  "2. Stack layers with different jobs: a bright glowing core, a softer body, fast stretched sparks and slow smoke without glow.\n" +
+  "3. Change size, color and opacity over life. Hot things go from pale to saturated to dark, and everything should fade out.\n" +
+  "4. Effects point up. Use rotation to aim them, and position to put them at the source, such as the tip of a torch.\n" +
+  "5. Take screenshots at several times, such as 0.1, 0.4 and 1, because one moment says little about an effect. After the last picture, run any build step or tell the user to press play.\n" +
+  "get_scene lists every effect with all its layers and settings.";

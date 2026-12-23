@@ -1,9 +1,9 @@
 # Real MCP server
 
-Lets Claude see and build in the project you have open in Real. It runs on your own Cloudflare account.
+Lets ChatGPT, Claude, Gemini or any other AI that speaks MCP see and build in the project you have open in Real. It runs on your own Cloudflare account.
 
 ```
-Claude  ->  your Worker (/mcp/<key>)  <-  Real, on your computer
+Your AI  ->  your Worker (/mcp/<key>)  <-  Real, on your computer
 ```
 
 Real connects out to the Worker, so nothing on your computer is opened to the internet.
@@ -22,24 +22,37 @@ From a computer with [Node.js](https://nodejs.org) 22 or newer, you can use `cd 
 
 Either way you get an address like `real-mcp.yourname.workers.dev`. Opening it should say that the server is running. Then:
 
-1. In Real, choose **View > Connect Claude**, paste that address and press **Connect**.
+1. In Real, choose **View > Connect an AI**, paste that address and press **Connect**.
 2. Press **Copy link**.
-3. In Claude, open **Settings > Connectors**, add a custom connector and paste the link.
+3. Add the link to the AI you use. The same link works for all of them, and there is no sign-in, so choose no authentication if you're asked.
 
-With Claude Code: `claude mcp add --transport http real <link>`
+| AI | Where to add the link |
+|---|---|
+| ChatGPT | On chatgpt.com, open **Settings > Apps** (called **Connectors** in some versions). Turn on **Developer mode** under **Advanced settings**, then create an app with the link. Which plans can use tools that make changes varies, so check yours |
+| Claude | On claude.ai, open **Settings > Connectors** and choose **Add custom connector** |
+| Gemini | On gemini.google.com, open **Connected Apps** in the settings and choose **Add a custom app**. Google limits this to some accounts and countries |
 
-Then ask for something, such as "build a small house in Real and check how it looks".
+Add it on the website first. On a phone, open the website in your browser and ask for the desktop site if you can't find the setting. These menus change often.
+
+For command line tools:
+
+```
+claude mcp add --transport http real <link>
+gemini mcp add --transport http real <link>
+```
+
+Then ask for something, such as "build a small house in Real and check how it looks" or "add a blue torch flame in Real".
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `get_scene` | Lists the objects with their position, size, color and modifiers |
-| `build` | Models meshes, outlines, turned shapes, pipes and text; extrudes, moves, colors, cuts, copies and deletes. One call is one undo |
-| `screenshot` | Takes a picture of the 3D view |
+| `build` | Models meshes, outlines, turned shapes, pipes and text; extrudes, moves, colors, cuts, copies and deletes. Makes and tunes particle effects. One call is one undo |
+| `screenshot` | Takes a picture of the 3D view, at any moment of an effect |
 | `undo` | Undoes the last change |
 
-Claude can't open, save or export files on your computer through this.
+The AI can't open, save or export files on your computer through this.
 
 ## Keep the link private
 

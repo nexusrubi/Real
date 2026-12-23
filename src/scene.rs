@@ -44,11 +44,16 @@ pub struct Object {
     #[serde(default)] pub mesh_id: String,
     /// Author and licence of imported models.
     #[serde(default)] pub credit: String,
+    /// Particles instead of a mesh.
+    #[serde(default)] pub fx: Option<Arc<crate::vfx::Effect>>,
 }
 impl Object {
     pub fn new(name: &str, mesh: Mesh) -> Self {
-        Object { id: new_id(), name: name.into(), mesh: Arc::new(mesh), pos: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE, mods: vec![], mats: vec![Material::default()], visible: true, locked: false, prim: None, smooth_angle: 60.0, mesh_id: String::new(), credit: String::new() }
+        Object { id: new_id(), name: name.into(), mesh: Arc::new(mesh), pos: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE, mods: vec![], mats: vec![Material::default()], visible: true, locked: false, prim: None, smooth_angle: 60.0, mesh_id: String::new(), credit: String::new(), fx: None }
     }
+    pub fn effect(name: &str, e: crate::vfx::Effect) -> Self { Object { fx: Some(Arc::new(e)), ..Self::new(name, Mesh::default()) } }
+    /// One number for effects, which have no separate width and height.
+    pub fn even(&self) -> f32 { let s = self.scale.abs(); (s.x + s.y + s.z) / 3.0 }
     pub fn quat(&self) -> Quat { Quat::from_euler(EulerRot::ZYX, self.rot.z, self.rot.y, self.rot.x) }
     pub fn set_quat(&mut self, q: Quat) { let (z, y, x) = q.to_euler(EulerRot::ZYX); self.rot = Vec3::new(x, y, z); }
     pub fn mat(&self) -> Mat4 { Mat4::from_scale_rotation_translation(self.scale, self.quat(), self.pos) }
@@ -91,6 +96,7 @@ impl Scene {
         let mut b: Option<(Vec3, Vec3)> = None;
         for o in self.objects.iter().filter(|o| f(o)) {
             let m = o.mat();
+            if let Some(e) = &o.fx { let (p, q) = e.bounds(o.pos, o.quat(), o.even()); b = Some(b.map_or((p, q), |(a, c)| (a.min(p), c.max(q)))); }
             for p in &o.mesh.pos { let p = m.transform_point3(*p); b = Some(b.map_or((p, p), |(a, c)| (a.min(p), c.max(p)))); }
         }
         b
@@ -105,8 +111,9 @@ impl Scene {
     }
     pub fn load(path: &std::path::Path) -> Result<Scene, String> {
         let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let s: Scene = serde_json::from_reader(std::io::BufReader::new(flate2::read::GzDecoder::new(f))).map_err(|e| format!("Not a Real project: {e}"))?;
-        for o in &s.objects {
+        let mut s: Scene = serde_json::from_reader(std::io::BufReader::new(flate2::read::GzDecoder::new(f))).map_err(|e| format!("Not a Real project: {e}"))?;
+        for o in &mut s.objects {
+            if let Some(e) = &mut o.fx { Arc::make_mut(e).limit(); }
             NEXT.fetch_max(o.id + 1, Ordering::Relaxed);
             let n = o.mesh.pos.len() as u32;
             if o.mesh.faces.iter().any(|f| f.v.len() != f.uv.len() || f.v.iter().any(|v| *v >= n)) || o.mesh.loose.iter().flatten().any(|v| *v >= n) { return Err(format!("{} is damaged", o.name)); }
