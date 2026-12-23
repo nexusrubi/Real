@@ -66,15 +66,17 @@ fn session(host: &str, key: &str, asks: &Sender<Ask>, out: &Receiver<String>, st
     let port = rq.uri().port_u16().unwrap_or(if base.starts_with("wss") { 443 } else { 80 });
     let addrs = (name.as_str(), port).to_socket_addrs().map_err(|_| "Couldn't find that address")?;
     let tcp = addrs.into_iter().find_map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(6)).ok()).ok_or("Couldn't reach the Worker")?;
-    let ctl = tcp.try_clone().map_err(|e| e.to_string())?;
-    let _ = ctl.set_nodelay(true);
-    let _ = ctl.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = ctl.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = tcp.set_nodelay(true);
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
     // Another library may have set this already, which is just as good.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let (mut ws, _) = tungstenite::client_tls(rq, tcp).map_err(|e| match e { tungstenite::HandshakeError::Failure(Error::Http(r)) if r.status() == 404 => "The Worker didn't accept this key. Is it Real's Worker?".to_string(), tungstenite::HandshakeError::Failure(Error::Http(r)) => format!("The Worker answered with an error ({})", r.status().as_u16()), _ => "Couldn't connect securely to the Worker".into() })?;
-    let _ = ctl.set_read_timeout(Some(Duration::from_millis(60)));
+    // Set on the very socket that is read: on Windows a clone keeps a time limit of its own, and replies would wait
+    // for the next request to come in.
+    let sock = match ws.get_ref() { tungstenite::stream::MaybeTlsStream::Plain(s) => s, tungstenite::stream::MaybeTlsStream::Rustls(s) => s.get_ref(), _ => return Err("This connection isn't supported".into()) };
+    sock.set_read_timeout(Some(Duration::from_millis(60))).map_err(|e| e.to_string())?;
     *st.lock().unwrap() = State::On;
     ctx.request_repaint();
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());

@@ -1100,7 +1100,7 @@ mod away {
         a.view.size = glam::Vec2::new(800.0, 400.0);
         let t = std::time::Instant::now();
         while !ai.is_finished() && t.elapsed().as_secs() < 30 { assert!(a.work(&ctx, t.elapsed().as_secs_f64())); std::thread::sleep(std::time::Duration::from_millis(20)); }
-        assert!(ai.is_finished(), "no answer");
+        assert!(ai.is_finished(), "no answer, link {:?}, {} done", a.link.as_ref().map(|l| l.state()), a.away.done);
         let (b, s) = ai.join().unwrap();
         assert_eq!((&b["ok"], &s["ok"]), (&true.into(), &true.into()), "{b} {}", s["text"]);
         assert!(s["image"].as_str().unwrap().len() > 5000);
