@@ -22,6 +22,15 @@ r = await c.callTool({ name: "screenshot", arguments: {} });
 assert.equal(r.content[0].type, "image");
 await Promise.all(Array.from({ length: 20 }, async (_, i) => assert.equal((await c.callTool({ name: "get_scene", arguments: { i } })).content[0].text, `get_scene:{"i":${i}}`)));
 
+// The app hears who is connecting, and who each later call is from.
+{
+  const k = randomBytes(20).toString("hex"), seen = [];
+  await app(k, (q, w) => { seen.push([q.tool, q.from]); w.send(JSON.stringify({ id: q.id, ok: true, text: "" })); });
+  const n = new Client({ name: "Gemini é", version: "1" }); await n.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/${k}`)));
+  await n.callTool({ name: "undo", arguments: {} });
+  assert.deepEqual(seen, [["connect", "Gemini é"], ["undo", "Gemini é"]]);
+}
+
 // Another key is another room.
 const other = await connect(randomBytes(20).toString("hex"));
 assert.ok((await other.callTool({ name: "get_scene", arguments: {} })).isError);

@@ -22,9 +22,10 @@ From a computer with [Node.js](https://nodejs.org) 22 or newer, you can use `cd 
 
 Either way you get an address like `real-mcp.yourname.workers.dev`. Opening it should say that the server is running. Then:
 
-1. In Real, choose **View > Connect an AI**, paste that address and press **Connect**.
-2. Press **Copy link**.
+1. In Real, choose **View > Connect an AI**, press **Disconnect** if it is online, and put that address under **Server**.
+2. Press **Copy link**. This also turns the connection on.
 3. Add the link to the AI you use. The same link works for all of them, and there is no sign-in, so choose no authentication if you're asked.
+4. Real shows a notification when an AI wants to connect. Press **Approve** or **Cancel**. Nothing the AI asks for runs before you approve it.
 
 | AI | Where to add the link |
 |---|---|
@@ -56,7 +57,9 @@ The AI can't open, save or export files on your computer through this.
 
 ## Keep the link private
 
-The link contains a random key, and anyone who has it can see and change your open project while Real is connected. If it gets out, press **Make a new link** in Real and update the connector.
+The link contains a random key, and anyone who has it can see and change your open project while Real is connected. If it gets out, press **New link** in Real and update the connector.
+
+Real remembers the AIs you approve, by the name they give, until you remove them or make a new link. The name is only what the AI says it is, so keep the link itself private.
 
 ## Work on it
 

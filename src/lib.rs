@@ -22,12 +22,12 @@ struct Song { file: String, title: String, artist: String }
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Settings { songs: Vec<Song>, recent: Vec<String>, hide_fps: bool, mute: bool, no_music: bool, link_host: String, link_key: String, link_on: bool }
+struct Settings { songs: Vec<Song>, recent: Vec<String>, hide_fps: bool, mute: bool, no_music: bool, link_host: String, link_key: String, link_on: bool, /** AIs the user approved for this link. */ link_ok: Vec<String> }
 impl Settings {
     fn file() -> Option<PathBuf> { files::settings() }
     fn load() -> Self {
-        #[allow(unused_mut)]
         let mut s: Self = Self::file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if s.link_host.trim().is_empty() { s.link_host = link::HOST.into(); }
         // A phone keeps projects in one folder, and that folder can move when the app updates.
         #[cfg(any(target_os = "android", target_os = "ios"))] { s.recent = files::projects(); }
         s
@@ -68,6 +68,7 @@ impl Fps {
 
 /// A picture an AI asked for: taken once the camera has settled.
 struct Shot { id: String, at: f64, asked: bool }
+const NO: &str = "The user turned this connection down in Real. Don't try again unless they ask you to.";
 
 struct App {
     stage: Stage,
@@ -104,6 +105,11 @@ struct App {
     song: (f64, u32),
     /// Back was pressed with nothing open.
     home: bool,
+    /// AIs waiting for a yes or no, with when each asked, and the requests held until then.
+    knocks: Vec<(String, f64)>,
+    held: std::collections::VecDeque<link::Ask>,
+    /// The last AI turned away. It isn't asked about again for a moment.
+    refused: (String, f64),
 }
 
 /// Narrow screens get a layout made for thumbs.
@@ -132,7 +138,7 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false };
+        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), refused: (String::new(), -99.0) };
         a.send_songs();
         a
     }
@@ -208,7 +214,7 @@ impl App {
     fn song_note(&mut self, ctx: &Context, now: f64) {
         let (n, i) = self.sound.playing();
         if self.song.1 != n { self.song = (now, n); }
-        if self.stage != Stage::Menu || self.music_open { return; }
+        if self.stage != Stage::Menu || self.music_open || !self.knocks.is_empty() { return; }
         const STAY: f32 = 5.5;
         let t = (now - self.song.0) as f32;
         if t > STAY { return; }
@@ -713,9 +719,20 @@ impl App {
     /// Requests from ChatGPT, Claude, Gemini or any other AI, relayed by the user's Cloudflare Worker.
     fn agent(&mut self, ctx: &Context, now: f64) {
         if self.set.link_on && self.link.is_none() && !self.set.link_host.is_empty() { self.link = Some(link::Link::start(&self.set.link_host, &self.set.link_key, ctx.clone())); }
-        if !self.set.link_on { self.link = None; }
+        if !self.set.link_on { self.link = None; self.knocks.clear(); self.held.clear(); }
         if self.stage == Stage::Loading { return; }
         while let Some(q) = self.link.as_ref().and_then(|l| l.next()) {
+            if !self.set.link_ok.contains(&q.from) && self.refused.0 == q.from && now - self.refused.1 < 20.0 { self.reply(&q.id, false, NO.into(), None); continue; }
+            if !self.set.link_ok.contains(&q.from) && !self.knocks.iter().any(|k| k.0 == q.from) { self.knocks.truncate(4); self.knocks.push((q.from.clone(), now)); self.sound.play(Fx::Open, now); }
+            if q.tool != "connect" { self.held.push_back(q); }
+        }
+        // Nothing an AI asks for runs before the user says yes to it.
+        for q in std::mem::take(&mut self.held) {
+            if !self.set.link_ok.contains(&q.from) {
+                if q.at.elapsed().as_secs() < 24 { self.held.push_back(q); ctx.request_repaint_after(std::time::Duration::from_secs(1)); }
+                else { self.reply(&q.id, false, "Real is asking the user to approve this connection. Ask them to tap Approve in Real, then try again. Nothing was changed.".into(), None); }
+                continue;
+            }
             if self.stage == Stage::Menu { self.start(Start::Empty, now); }
             let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::run(&mut self.ed, &q.tool, &q.args) };
             match r {
@@ -737,6 +754,35 @@ impl App {
         } else if s.asked && now - s.at > 10.0 { self.shot = None; self.reply(&id, false, "Couldn't take a picture of the view.".into(), None); }
         ctx.request_repaint();
     }
+    /// Asks about an AI that wants in, as a notification at the top of any screen.
+    fn knock(&mut self, ctx: &Context, now: f64) {
+        let Some((who, at)) = self.knocks.first().cloned() else { return };
+        let k = ease((now - at) as f32 / 0.35);
+        if k < 1.0 { ctx.request_repaint(); }
+        let w = (ctx.screen_rect().width() - 24.0).min(360.0);
+        let mut yes = None;
+        Area::new(Id::new("knock")).order(Order::Foreground).anchor(Align2::CENTER_TOP, vec2(0.0, 12.0 - (1.0 - k) * 140.0)).show(ctx, |ui| {
+            Frame::new().fill(RAISED).stroke(Stroke::new(1.0, LINE)).corner_radius(6.0).inner_margin(14.0).show(ui, |ui| {
+                ui.set_width(w - 28.0);
+                ui.label(RichText::new(format!("{who} wants to connect")).font(bold(16.0)).color(Color32::WHITE));
+                ui.add(Label::new(RichText::new("It will be able to see and change your open project.").color(DIM)).wrap());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if primary(ui, "Approve").clicked() { yes = Some(true); }
+                    if btn(ui, "Cancel").clicked() { yes = Some(false); }
+                });
+            });
+        });
+        let Some(yes) = yes else { return };
+        self.knocks.remove(0);
+        if let Some(n) = self.knocks.first_mut() { n.1 = now; }
+        if yes { self.ed.say(format!("{who} connected")); self.set.link_ok.push(who); self.set.save(); }
+        else {
+            for q in std::mem::take(&mut self.held) { if q.from == who { self.reply(&q.id, false, NO.into(), None); } else { self.held.push_back(q); } }
+            self.refused = (who, now);
+        }
+        ctx.request_repaint();
+    }
     fn reply(&self, id: &str, ok: bool, text: String, image: Option<String>) { if let Some(l) = &self.link { l.reply(serde_json::json!({ "id": id, "ok": ok, "text": text, "image": image }).to_string()); } }
 
     fn link_window(&mut self, ctx: &Context) {
@@ -746,29 +792,35 @@ impl App {
         Window::new(RichText::new("Connect an AI").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 40.0).min(460.0));
             ui.add_space(4.0);
-            ui.add(Label::new(RichText::new("Let ChatGPT, Claude or Gemini see and build in the project you have open, through your own Cloudflare Worker. The mcp folder in Real's source has the setup steps.").color(DIM)).wrap());
-            ui.add_space(8.0);
-            ui.label("Worker address");
-            let e = ui.add_enabled(!self.set.link_on, TextEdit::singleline(&mut self.set.link_host).hint_text("real-mcp.yourname.workers.dev").desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
-            if e.lost_focus() { self.set.save(); }
-            ui.add_space(4.0);
+            ui.add(Label::new(RichText::new("Copy your link and add it to ChatGPT, Claude or Gemini as a custom connector. Real asks you to approve each AI before it can do anything.").color(DIM)).wrap());
+            ui.add_space(10.0);
             let base = link::base(&self.set.link_host);
             ui.horizontal(|ui| {
-                if self.set.link_on { if btn(ui, "Disconnect").clicked() { self.set.link_on = false; self.set.save(); } } else if ui.add_enabled_ui(base.is_ok(), |ui| primary(ui, "Connect")).inner.clicked() { self.set.link_on = true; self.link = None; self.set.save(); }
-                let (c, s) = match (self.set.link_on, self.link.as_ref().map(|l| l.state())) { (false, _) => (DIM, match &base { Err(e) if !self.set.link_host.trim().is_empty() => e.clone(), _ => "Off".into() }), (_, Some(link::State::On)) => (AXIS[1], "Connected".into()), (_, Some(link::State::Failed(e))) => (HOT, e), _ => (DIM, "Connecting".into()) };
+                if ui.add_enabled_ui(base.is_ok(), |ui| primary(ui, "Copy link")).inner.clicked() { if let Ok(b) = &base { ctx.copy_text(format!("{}/mcp/{}", b.replacen("ws", "http", 1), self.set.link_key)); self.set.link_on = true; self.set.save(); self.ed.say("Link copied"); } }
+                if btn(ui, "New link").on_hover_text("The old link stops working").clicked() { self.set.link_key = link::new_key(); self.set.link_ok.clear(); self.knocks.clear(); self.held.clear(); self.link = None; self.set.save(); self.ed.say("New link made. The old one no longer works"); }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if self.set.link_on { if btn(ui, "Disconnect").clicked() { self.set.link_on = false; self.set.save(); } } else if ui.add_enabled_ui(base.is_ok(), |ui| btn(ui, "Connect")).inner.clicked() { self.set.link_on = true; self.link = None; self.set.save(); }
+                let (c, s) = match (self.set.link_on, self.link.as_ref().map(|l| l.state())) { (false, _) => (DIM, match &base { Err(e) => e.clone(), _ => "Off".into() }), (_, Some(link::State::On)) => (AXIS[1], "Online".into()), (_, Some(link::State::Failed(e))) => (HOT, e), _ => (DIM, "Connecting".into()) };
                 let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.0, c);
                 ui.add(Label::new(s).wrap());
             });
+            if !self.set.link_ok.is_empty() {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.label("Approved");
+                let mut del = None;
+                for (i, n) in self.set.link_ok.iter().enumerate() { ui.push_id(i, |ui| ui.horizontal(|ui| { if btn(ui, "Remove").clicked() { del = Some(i); } ui.label(n); })); }
+                if let Some(i) = del { self.set.link_ok.remove(i); self.set.save(); }
+            }
             ui.add_space(8.0);
             ui.separator();
-            ui.label("Private link");
-            ui.add(Label::new(RichText::new("Add it as a custom connector, called a custom app in Gemini, on the website of the AI you use. No sign-in is needed. Anyone with this link can see and change your open project, so keep it to yourself.").color(DIM)).wrap());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled_ui(base.is_ok(), |ui| btn(ui, "Copy link")).inner.clicked() { if let Ok(b) = &base { ctx.copy_text(format!("{}/mcp/{}", b.replacen("ws", "http", 1), self.set.link_key)); self.ed.say("Link copied"); } }
-                if btn(ui, "Make a new link").on_hover_text("The old link stops working").clicked() { self.set.link_key = link::new_key(); self.link = None; self.set.save(); }
-            });
+            ui.label("Server");
+            let e = ui.add_enabled(!self.set.link_on, TextEdit::singleline(&mut self.set.link_host).hint_text(link::HOST).desired_width(f32::INFINITY).margin(vec2(8.0, 6.0)));
+            if e.lost_focus() { if self.set.link_host.trim().is_empty() { self.set.link_host = link::HOST.into(); } self.set.save(); }
+            ui.add(Label::new(RichText::new("Keep your link private.").color(DIM)).wrap());
             ui.add_space(4.0);
         });
         self.link_open = open && !ctx.input(|i| i.key_pressed(Key::Escape));
@@ -840,6 +892,7 @@ impl App {
         }
         self.agent(ctx, now);
         if self.stage == Stage::Editor { self.link_window(ctx); }
+        if self.stage != Stage::Loading { self.knock(ctx, now); }
         self.sound.music(self.stage == Stage::Menu && !self.set.no_music && ctx.input(|i| i.focused));
         if self.stage != Stage::Loading { self.music_window(ctx); self.song_note(ctx, now); }
         self.sounds(ctx, now, toasts);

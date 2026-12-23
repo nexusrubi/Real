@@ -2,7 +2,17 @@
 use std::{net::{TcpStream, ToSocketAddrs}, sync::{mpsc::*, Arc, Mutex}, time::{Duration, Instant}};
 use tungstenite::{client::IntoClientRequest, http::HeaderValue, Error, Message};
 
-pub struct Ask { pub id: String, pub tool: String, pub args: serde_json::Value }
+pub struct Ask { pub id: String, pub tool: String, pub args: serde_json::Value, /// Which AI is asking, as it calls itself.
+    pub from: String, pub at: Instant }
+/// Where Real connects unless the user runs a Worker of their own.
+pub const HOST: &str = "real-mcp.dev";
+/// The everyday name of an AI, from the name its connector gives. It is only a claim, so the private link is what keeps others out.
+pub fn who(s: &str) -> String {
+    let l = s.to_lowercase();
+    for (k, n) in [("chatgpt", "ChatGPT"), ("openai", "ChatGPT"), ("claude", "Claude"), ("anthropic", "Claude"), ("gemini", "Gemini"), ("google", "Gemini")] { if l.contains(k) { return n.into(); } }
+    let s: String = s.chars().filter(|c| c.is_alphanumeric() || " .-_".contains(*c)).take(32).collect();
+    if s.trim().is_empty() { "An AI".into() } else { s.trim().into() }
+}
 #[derive(Clone, PartialEq, Debug)]
 pub enum State { Connecting, On, Failed(String) }
 pub struct Link { asks: Receiver<Ask>, out: Sender<String>, state: Arc<Mutex<State>> }
@@ -74,7 +84,7 @@ fn session(host: &str, key: &str, asks: &Sender<Ask>, out: &Receiver<String>, st
                 heard = Instant::now();
                 if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&t) {
                     let s = |k: &str| v[k].as_str().map(String::from);
-                    if let (Some(id), Some(tool)) = (s("id"), s("tool")) { if asks.send(Ask { id, tool, args: v["args"].take() }).is_err() { return Ok(()); } ctx.request_repaint(); }
+                    if let (Some(id), Some(tool)) = (s("id"), s("tool")) { if asks.send(Ask { id, tool, from: who(v["from"].as_str().unwrap_or("")), args: v["args"].take(), at: Instant::now() }).is_err() { return Ok(()); } ctx.request_repaint(); }
                 }
             }
             Ok(Message::Close(_)) => return Err("The Worker closed the connection. Trying again".into()),
@@ -96,6 +106,7 @@ mod t {
         assert_eq!(base("localhost:8787").unwrap(), "ws://localhost:8787");
         assert_eq!(base("http://evil.example").unwrap(), "wss://evil.example");
         for bad in ["", "workers", "a b.dev", "x@y.dev"] { assert!(base(bad).is_err(), "{bad}"); }
+        for (a, b) in [("openai-mcp", "ChatGPT"), ("Anthropic/ClaudeAI", "Claude"), ("gemini-cli", "Gemini"), ("my\n<bot>", "mybot"), ("", "An AI")] { assert_eq!(super::who(a), b); }
         let k = super::new_key();
         assert!(k.len() == 40 && k != super::new_key());
     }

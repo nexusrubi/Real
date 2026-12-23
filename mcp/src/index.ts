@@ -46,21 +46,26 @@ export class Room extends DurableObject<Env> {
     if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
     const body = await req.text();
     if (body.length > MAX_BODY) return new Response("Too large\n", { status: 413 });
+    const from = caller(req);
     let msg: Rpc | Rpc[];
     try { msg = JSON.parse(body); } catch { return Response.json(fail(null, -32700, "Invalid JSON"), { status: 400 }); }
-    const out = (await Promise.all((Array.isArray(msg) ? msg : [msg]).map((m) => this.rpc(m)))).filter((r) => r !== null);
+    const out = (await Promise.all((Array.isArray(msg) ? msg : [msg]).map((m) => this.rpc(m, from)))).filter((r) => r !== null);
     // Notifications and responses get no body.
     if (!out.length) return new Response(null, { status: 202 });
-    return Response.json(Array.isArray(msg) ? out : out[0]);
+    // The session id carries the AI's name, so later calls say who they are from and nothing needs storing.
+    const hello = Array.isArray(msg) ? undefined : msg.method === "initialize" ? msg : undefined;
+    return Response.json(Array.isArray(msg) ? out : out[0], hello && { headers: { "Mcp-Session-Id": `${crypto.randomUUID()}.${pack(named(hello))}` } });
   }
 
-  private async rpc(m: Rpc): Promise<object | null> {
+  private async rpc(m: Rpc, from: string): Promise<object | null> {
     if (!m || typeof m !== "object" || typeof m.method !== "string") return m && typeof m === "object" && ("result" in m || "error" in m) ? null : fail(null, -32600, "Invalid request");
     if (m.id === undefined || m.id === null) return null;
     const ok = (result: object) => ({ jsonrpc: "2.0", id: m.id, result });
     switch (m.method) {
       case "initialize": {
         const v = m.params?.protocolVersion;
+        // Real shows its Approve notification now, but the answer can take a while, so the AI isn't kept waiting for it here.
+        this.tell({ id: crypto.randomUUID(), tool: "connect", args: {}, from: named(m) });
         return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "real", title: "Real", version: "0.1.0" }, instructions: INSTRUCTIONS });
       }
       case "ping": return ok({});
@@ -68,7 +73,7 @@ export class Room extends DurableObject<Env> {
       case "tools/call": {
         const name = m.params?.name;
         if (!TOOLS.some((t) => t.name === name)) return fail(m.id, -32602, `Unknown tool: ${name}`);
-        const r = await this.ask(name, m.params?.arguments ?? {});
+        const r = await this.ask(name, m.params?.arguments ?? {}, from);
         const content: object[] = [{ type: "text", text: r.text }];
         if (r.image) content.unshift({ type: "image", data: r.image, mimeType: "image/jpeg" });
         return ok({ content, isError: !r.ok });
@@ -77,15 +82,17 @@ export class Room extends DurableObject<Env> {
     }
   }
 
-  private ask(tool: string, args: unknown): Promise<Reply> {
-    const ws = this.ctx.getWebSockets().filter((w) => w.readyState === WebSocket.OPEN).at(-1);
+  private app() { return this.ctx.getWebSockets().filter((w) => w.readyState === WebSocket.OPEN).at(-1); }
+  private tell(m: object) { try { this.app()?.send(JSON.stringify(m)); } catch { /* it asks again at the first tool call */ } }
+  private ask(tool: string, args: unknown, from: string): Promise<Reply> {
+    const ws = this.app();
     if (!ws) return Promise.resolve({ ok: false, text: "Real isn't connected. Ask the user to open Real and turn on View > Connect an AI." });
     const id = crypto.randomUUID();
     return new Promise((done) => {
       const end = (r: Reply) => { clearTimeout(t); this.waiting.delete(id); done(r); };
       const t = setTimeout(() => end({ ok: false, text: "Real didn't answer in time. Its window may be minimized or busy. The change may still go through, so check the scene before trying again." }), WAIT);
       this.waiting.set(id, end);
-      try { ws.send(JSON.stringify({ id, tool, args })); } catch { end({ ok: false, text: "Real just disconnected. Try again in a moment." }); }
+      try { ws.send(JSON.stringify({ id, tool, args, from })); } catch { end({ ok: false, text: "Real just disconnected. Try again in a moment." }); }
     });
   }
 
@@ -100,4 +107,11 @@ export class Room extends DurableObject<Env> {
   webSocketError(ws: WebSocket) { this.webSocketClose(ws); }
 }
 
+const named = (m: Rpc) => String(m.params?.clientInfo?.title ?? m.params?.clientInfo?.name ?? "").slice(0, 60);
+const pack = (s: string) => [...new TextEncoder().encode(s)].map((b) => b.toString(16).padStart(2, "0")).join("");
+/** The name given when this session began, or failing that whatever the client calls itself. */
+function caller(req: Request): string {
+  const hex = (req.headers.get("Mcp-Session-Id") ?? "").match(/^[0-9a-f-]{36}\.((?:[0-9a-f]{2})+)$/)?.[1];
+  return hex ? new TextDecoder().decode(new Uint8Array(hex.match(/../g)!.map((h) => parseInt(h, 16)))) : (req.headers.get("User-Agent") ?? "").slice(0, 60);
+}
 const fail = (id: Rpc["id"], code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
