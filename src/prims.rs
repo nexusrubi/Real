@@ -251,7 +251,7 @@ pub fn build(p: Prim, o: &PrimOpts) -> Mesh {
 
 /// Extruded text from the bundled bold font.
 pub fn text(s: &str, size: f32, depth: f32) -> Mesh {
-    let face = ttf_parser::Face::parse(include_bytes!("../assets/fonts/HankenGrotesk-Bold.ttf"), 0).unwrap();
+    let face = ttf_parser::Face::parse(include_bytes!("../assets/fonts/TitilliumWeb-Bold.ttf"), 0).unwrap();
     struct B { c: Vec<Vec<Vec2>>, x: f32, k: f32 }
     impl B { fn p(&self, x: f32, y: f32) -> Vec2 { Vec2::new(self.x + x * self.k, y * self.k) } fn last(&self) -> Vec2 { *self.c.last().unwrap().last().unwrap() } }
     impl ttf_parser::OutlineBuilder for B {

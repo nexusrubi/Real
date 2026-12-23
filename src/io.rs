@@ -268,7 +268,7 @@ fn imp_obj(path: &Path) -> Res<Vec<Object>> {
         let mut w = l.split_whitespace();
         let Some(c) = w.next() else { continue };
         let rest = l.trim()[c.len()..].trim().to_string();
-        let mut nums = || rest.split_whitespace().map(|x| x.parse().unwrap_or(0.0)).collect::<Vec<f32>>();
+        let nums = || rest.split_whitespace().map(|x| x.parse().unwrap_or(0.0)).collect::<Vec<f32>>();
         match c {
             "v" => { let n = nums(); if n.len() < 3 { return Err("Broken vertex line".into()); } v.push(Vec3::new(n[0], -n[2], n[1])); }
             "vt" => { let n = nums(); vt.push(Vec2::new(*n.first().unwrap_or(&0.), *n.get(1).unwrap_or(&0.))); }

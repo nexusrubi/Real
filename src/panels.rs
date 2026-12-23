@@ -7,21 +7,24 @@ use glam::Vec3;
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Tab { #[default] Object, Mods, Mat, Sculpt }
 #[derive(Default)]
-pub struct Panels { pub tab: Tab, filter: String, rename: Option<(u64, String)>, snap: Option<Snap>, open: bool, mat: usize, drag_from: Option<usize> }
+pub struct Panels { pub tab: Tab, sculpting: bool, filter: String, rename: Option<(u64, String)>, snap: Option<Snap>, open: bool, mat: usize, drag_from: Option<usize> }
 
-fn label(ui: &mut Ui, s: &str) { ui.add_sized([92.0, 24.0], |ui: &mut Ui| ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(s).color(DIM)).truncate())).response); }
-fn row<R>(ui: &mut Ui, s: &str, f: impl FnOnce(&mut Ui) -> R) -> R { ui.horizontal(|ui| { label(ui, s); f(ui) }).inner }
-fn head(ui: &mut Ui, s: &str) { ui.add_space(8.0); ui.label(RichText::new(s).font(bold(13.0)).color(TEXT)); ui.add_space(1.0); }
+fn label(ui: &mut Ui, s: &str) { ui.allocate_ui_with_layout(vec2(94.0, 26.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_size(vec2(94.0, 26.0)); ui.add(Label::new(RichText::new(s).color(DIM)).truncate()); }); }
+fn row<R>(ui: &mut Ui, s: &str, f: impl FnOnce(&mut Ui) -> R) -> R { ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::left_to_right(Align::Center), |ui| { label(ui, s); f(ui) }).inner }
+fn head(ui: &mut Ui, s: &str) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| { let r = ui.label(RichText::new(s).font(bold(13.0)).color(TEXT)).rect; let e = ui.max_rect().right(); ui.painter().line_segment([pos2(r.right() + 8.0, r.center().y + 1.0), pos2(e, r.center().y + 1.0)], Stroke::new(1.0, LINE)); });
+}
 fn slide(ui: &mut Ui, s: &str, v: &mut f32, r: std::ops::RangeInclusive<f32>) -> bool { row(ui, s, |ui| { ui.spacing_mut().slider_width = (ui.available_width() - 62.0).max(40.0); ui.add(Slider::new(v, r).max_decimals(3).clamping(SliderClamping::Edits)).changed() }) }
 fn islide(ui: &mut Ui, s: &str, v: &mut u32, r: std::ops::RangeInclusive<u32>) -> bool { row(ui, s, |ui| { ui.spacing_mut().slider_width = (ui.available_width() - 62.0).max(40.0); ui.add(Slider::new(v, r)).changed() }) }
-fn num(ui: &mut Ui, s: &str, v: &mut f32, sp: f32) -> bool { row(ui, s, |ui| ui.add_sized([ui.available_width(), 24.0], DragValue::new(v).speed(sp).max_decimals(3)).changed()) }
+fn num(ui: &mut Ui, s: &str, v: &mut f32, sp: f32) -> bool { row(ui, s, |ui| ui.add_sized([ui.available_width(), 26.0], DragValue::new(v).speed(sp).max_decimals(3)).changed()) }
 fn vec3(ui: &mut Ui, s: &str, v: &mut Vec3, sp: f32, suf: &str) -> bool {
     row(ui, s, |ui| {
         let w = ((ui.available_width() - 8.0) / 3.0).max(30.0);
         ui.spacing_mut().item_spacing.x = 4.0;
         let mut ch = false;
         for i in 0..3 {
-            let r = ui.add_sized([w, 24.0], DragValue::new(&mut v[i]).speed(sp).max_decimals(3).suffix(suf));
+            let r = ui.add_sized([w, 26.0], DragValue::new(&mut v[i]).speed(sp).max_decimals(3).suffix(suf));
             let c = r.rect;
             ui.painter().line_segment([c.left_top() + vec2(1.5, 7.0), c.left_bottom() + vec2(1.5, -7.0)], Stroke::new(2.0, AXIS[i]));
             ch |= r.changed();
@@ -55,11 +58,15 @@ impl Panels {
         });
         ScrollArea::vertical().id_salt("outliner").max_height(h * 0.3).min_scrolled_height(h * 0.3).auto_shrink([false, false]).show(ui, |ui| self.outliner(ui, ed));
         ui.add(Separator::default().spacing(10.0));
-        if ed.mode == Mode::Sculpt { if self.tab != Tab::Mat { self.tab = Tab::Sculpt; } } else if self.tab == Tab::Sculpt { self.tab = Tab::Object; }
+        if ed.mode == Mode::Sculpt { if self.tab != Tab::Mat || !self.sculpting { self.tab = Tab::Sculpt; } } else if self.tab == Tab::Sculpt { self.tab = Tab::Object; }
+        self.sculpting = ed.mode == Mode::Sculpt;
         let t = if ed.mode == Mode::Sculpt { vec![(Tab::Sculpt, "Brush".to_string(), ""), (Tab::Mat, "Material".into(), "")] } else { vec![(Tab::Object, "Object".to_string(), ""), (Tab::Mods, "Modifiers".into(), ""), (Tab::Mat, "Material".into(), "")] };
         if let Some(x) = segments(ui, "tabs", self.tab, &t, 32.0) { self.tab = x; }
         ui.add_space(4.0);
         ScrollArea::vertical().id_salt("props").auto_shrink([false, false]).show(ui, |ui| {
+            let k = ease(since(ui.ctx(), Id::new(("tab", self.tab as u8))) / 0.22);
+            ui.set_opacity(k);
+            ui.add_space((1.0 - k) * 14.0);
             if self.tab == Tab::Sculpt { return self.sculpt(ui, ed, &mut act); }
             let Some(mut o) = ed.active().cloned() else { ui.add_space(20.0); ui.vertical_centered(|ui| ui.label(RichText::new("Select an object to see its settings").color(DIM))); return; };
             let ch = match self.tab { Tab::Object => self.object(ui, ed, &mut o, &mut act), Tab::Mods => self.mods(ui, ed, &mut o), _ => self.mats(ui, ed, &mut o) };
@@ -80,7 +87,8 @@ impl Panels {
             let sel = ed.sel.contains(&id);
             let act = ed.sel.last() == Some(&id);
             let hov = ui.rect_contains_pointer(r);
-            ui.painter().rect_filled(r, 7.0, if sel { Color32::from_rgb(38, 38, 42) } else if hov { RAISED } else { Color32::TRANSPARENT });
+            if hov { ui.painter().rect_filled(r, 0.0, RAISED); }
+            hilite(ui.painter(), r, ui.ctx().animate_bool_with_time(Id::new(("row", id)), sel, 0.16), if act { HOT } else { DIM });
             let c = if !vis { fade(DIM, 0.6) } else if act { HOT } else { TEXT };
             ui.painter().text(r.left_center() + vec2(16.0, 0.0), Align2::CENTER_CENTER, prim.map(prim_icon).unwrap_or(ph::POLYGON), font(15.0), if act { HOT } else { DIM });
             if self.rename.as_ref().is_some_and(|x| x.0 == id) {
@@ -92,7 +100,7 @@ impl Panels {
             }
             ui.painter().with_clip_rect(Rect::from_min_max(r.min, r.max - vec2(58.0, 0.0))).text(r.left_center() + vec2(31.0, 0.0), Align2::LEFT_CENTER, &name, font(13.5), c);
             if mods { ui.painter().text(r.right_center() - vec2(64.0, 0.0), Align2::CENTER_CENTER, ph::WRENCH, font(12.0), DIM); }
-            let mut side = |k: f32, g: &str, show: bool, tip: &str| { let q = Rect::from_center_size(r.right_center() - vec2(k, 0.0), vec2(24.0, 24.0)); let s = ui.interact(q, ui.id().with((id, k as i32)), Sense::click()).on_hover_text(tip); if show || hov { ui.painter().text(q.center(), Align2::CENTER_CENTER, g, font(14.5), if s.hovered() { Color32::WHITE } else { DIM }); } s.clicked() };
+            let side = |k: f32, g: &str, show: bool, tip: &str| { let q = Rect::from_center_size(r.right_center() - vec2(k, 0.0), vec2(24.0, 24.0)); let s = ui.interact(q, ui.id().with((id, k as i32)), Sense::click()).on_hover_text(tip); if show || hov { ui.painter().text(q.center(), Align2::CENTER_CENTER, g, font(14.5), if s.hovered() { Color32::WHITE } else { DIM }); } s.clicked() };
             let (v, l) = (side(16.0, if vis { ph::EYE } else { ph::EYE_SLASH }, !vis, "Show or hide"), side(41.0, if lock { ph::LOCK_SIMPLE } else { ph::LOCK_SIMPLE_OPEN }, lock, "Lock or unlock"));
             if v { ed.push("Visibility"); ed.scene.get_mut(id).unwrap().visible = !vis; } else if l { ed.push("Lock"); ed.scene.get_mut(id).unwrap().locked = !lock; } else if s.double_clicked() { self.rename = Some((id, name)); } else if s.clicked() { ed.select(id, ui.input(|i| i.modifiers.command || i.modifiers.shift)); }
             // Drag to reorder
@@ -114,10 +122,10 @@ impl Panels {
         let mut size = base * o.scale.abs();
         if vec3(ui, "Size", &mut size, 0.02, "") { for i in 0..3 { if base[i] > 1e-6 { o.scale[i] = (size[i].max(0.001) / base[i]) * o.scale[i].signum(); } } ch = Some("Resize"); }
         head(ui, "Surface");
-        ui.horizontal(|ui| { if ui.button("Shade smooth").clicked() { *act = Some(C::Smooth); } if ui.button("Shade flat").clicked() { *act = Some(C::Flat); } });
+        ui.horizontal(|ui| { if btn(ui, "Shade smooth").clicked() { *act = Some(C::Smooth); } if btn(ui, "Shade flat").clicked() { *act = Some(C::Flat); } });
         if slide(ui, "Smooth angle", &mut o.smooth_angle, 0.0..=180.0) { ch = Some("Smooth Angle"); }
         head(ui, "Origin");
-        ui.horizontal(|ui| { if ui.button("To center").clicked() { *act = Some(C::OriginCenter); } if ui.button("To cursor").clicked() { *act = Some(C::OriginCursor); } if ui.button("Apply all").on_hover_text("Bake rotation and scale into the mesh").clicked() { *act = Some(C::Apply); } });
+        ui.horizontal(|ui| { if btn(ui, "To center").clicked() { *act = Some(C::OriginCenter); } if btn(ui, "To cursor").clicked() { *act = Some(C::OriginCursor); } if btn(ui, "Apply all").on_hover_text("Bake rotation and scale into the mesh").clicked() { *act = Some(C::Apply); } });
         head(ui, "Roblox");
         row(ui, "Mesh ID", |ui| if ui.add(TextEdit::singleline(&mut o.mesh_id).hint_text("Optional").desired_width(f32::INFINITY).margin(vec2(8.0, 4.0))).on_hover_text("Already uploaded this mesh to Roblox? Paste its asset ID and .rbxm export uses one MeshPart instead of building the shape from parts.").changed() { ch = Some("Mesh ID"); });
         let native = o.mesh_id.is_empty() && matches!(o.prim, Some(Prim::Cube | Prim::UvSphere | Prim::IcoSphere | Prim::Cylinder | Prim::Wedge | Prim::CornerWedge)) && o.mods.iter().all(|m| !m.on);
@@ -134,7 +142,7 @@ impl Panels {
         let n = o.mods.len();
         let (mut del, mut mv, mut app) = (None, None, None);
         for i in 0..n {
-            ui.push_id(i, |ui| egui::Frame::new().fill(Color32::from_rgb(16, 16, 17)).stroke(Stroke::new(1.0, LINE)).corner_radius(10).inner_margin(9).show(ui, |ui| {
+            ui.push_id(i, |ui| egui::Frame::new().fill(Color32::from_rgb(16, 16, 17)).stroke(Stroke::new(1.0, LINE)).corner_radius(0).inner_margin(9).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let md = &mut o.mods[i];
                 ui.horizontal(|ui| {
@@ -190,16 +198,17 @@ impl Panels {
         for i in 0..o.mats.len() {
             let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
             let on = i == self.mat;
-            ui.painter().rect_filled(r, 8.0, if on { Color32::from_rgb(38, 38, 42) } else if s.hovered() { RAISED } else { Color32::TRANSPARENT });
+            if s.hovered() { ui.painter().rect_filled(r, 0.0, RAISED); }
+            hilite(ui.painter(), r, ui.ctx().animate_bool_with_time(s.id.with("on"), on, 0.16), HOT);
             let c = o.mats[i].color;
             ui.painter().circle(r.left_center() + vec2(18.0, 0.0), 8.5, Rgba::from_rgb(c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2)), Stroke::new(1.0, Color32::from_white_alpha(50)));
             ui.painter().text(r.left_center() + vec2(36.0, 0.0), Align2::LEFT_CENTER, &o.mats[i].name, font(13.5), TEXT);
             if s.clicked() { self.mat = i; }
         }
         ui.horizontal(|ui| {
-            if ui.button(format!("{}  New", ph::PLUS)).clicked() { let mut m = o.mats.get(self.mat).cloned().unwrap_or_default(); m.name = format!("Material {}", o.mats.len() + 1); o.mats.push(m); self.mat = o.mats.len() - 1; ch = Some("New Material"); }
-            if o.mats.len() > 1 && ui.button("Remove").clicked() { let k = self.mat; o.mats.remove(k); std::sync::Arc::make_mut(&mut o.mesh).faces.iter_mut().for_each(|f| if f.mat as usize > k || f.mat as usize == k && k > 0 { f.mat -= 1; }); self.mat = 0; ch = Some("Remove Material"); }
-            if ed.mode == Mode::Edit && ui.button("Assign to selection").clicked() { let k = self.mat as u16; let f = ed.esel.f.clone(); std::sync::Arc::make_mut(&mut o.mesh).faces.iter_mut().zip(f).for_each(|(f, s)| if s { f.mat = k; }); ch = Some("Assign Material"); }
+            if btn(ui, format!("{}  New", ph::PLUS)).clicked() { let mut m = o.mats.get(self.mat).cloned().unwrap_or_default(); m.name = format!("Material {}", o.mats.len() + 1); o.mats.push(m); self.mat = o.mats.len() - 1; ch = Some("New Material"); }
+            if o.mats.len() > 1 && btn(ui, "Remove").clicked() { let k = self.mat; o.mats.remove(k); std::sync::Arc::make_mut(&mut o.mesh).faces.iter_mut().for_each(|f| if f.mat as usize > k || f.mat as usize == k && k > 0 { f.mat -= 1; }); self.mat = 0; ch = Some("Remove Material"); }
+            if ed.mode == Mode::Edit && btn(ui, "Assign to selection").clicked() { let k = self.mat as u16; let f = ed.esel.f.clone(); std::sync::Arc::make_mut(&mut o.mesh).faces.iter_mut().zip(f).for_each(|(f, s)| if s { f.mat = k; }); ch = Some("Assign Material"); }
         });
         if o.mats.is_empty() { return ch; }
         let m = &mut o.mats[self.mat];
@@ -218,12 +227,12 @@ impl Panels {
         });
         if slide(ui, "Metallic", &mut m.metallic, 0.0..=1.0) | slide(ui, "Roughness", &mut m.roughness, 0.0..=1.0) | slide(ui, "Glow", &mut m.emission, 0.0..=3.0) | slide(ui, "Opacity", &mut m.color[3], 0.05..=1.0) { ch = Some("Material"); }
         row(ui, "Texture", |ui| {
-            if let Some(t) = &m.tex { ui.add(Label::new(&t.name).truncate()); if ui.button("Remove").clicked() { m.tex = None; ch = Some("Remove Texture"); } }
-            else if ui.button("Load image…").clicked() { if let Some(p) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "webp", "bmp", "tga"]).pick_file() { match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| image::load_from_memory(&b).map(|_| b).map_err(|e| e.to_string())) { Ok(bytes) => { m.tex = Some(std::sync::Arc::new(Tex { name: p.file_name().unwrap_or_default().to_string_lossy().into(), bytes, id: new_id() })); m.color = [1., 1., 1., m.color[3]]; ch = Some("Texture"); } Err(e) => ed.err(format!("Couldn't load that image: {e}")) } } }
+            if let Some(t) = &m.tex { ui.add(Label::new(&t.name).truncate()); if btn(ui, "Remove").clicked() { m.tex = None; ch = Some("Remove Texture"); } }
+            else if btn(ui, "Load image…").clicked() { if let Some(p) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "webp", "bmp", "tga"]).pick_file() { match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| image::load_from_memory(&b).map(|_| b).map_err(|e| e.to_string())) { Ok(bytes) => { m.tex = Some(std::sync::Arc::new(Tex { name: p.file_name().unwrap_or_default().to_string_lossy().into(), bytes, id: new_id() })); m.color = [1., 1., 1., m.color[3]]; ch = Some("Texture"); } Err(e) => ed.err(format!("Couldn't load that image: {e}")) } } }
         });
         head(ui, "Presets");
-        ui.horizontal_wrapped(|ui| for (n, me, ro, gl, al) in [("Plastic", 0.0, 0.45, 0.0, 1.0), ("Metal", 1.0, 0.25, 0.0, 1.0), ("Rubber", 0.0, 0.95, 0.0, 1.0), ("Glass", 0.0, 0.05, 0.0, 0.3), ("Neon", 0.0, 0.5, 1.5, 1.0)] { if ui.button(n).clicked() { (m.metallic, m.roughness, m.emission, m.color[3]) = (me, ro, gl, al); ch = Some("Material Preset"); } });
-        if ed.shading != crate::render::Shading::Material { ui.add_space(6.0); if ui.button("Switch to Material view").clicked() { ed.shading = crate::render::Shading::Material; } }
+        ui.horizontal_wrapped(|ui| for (n, me, ro, gl, al) in [("Plastic", 0.0, 0.45, 0.0, 1.0), ("Metal", 1.0, 0.25, 0.0, 1.0), ("Rubber", 0.0, 0.95, 0.0, 1.0), ("Glass", 0.0, 0.05, 0.0, 0.3), ("Neon", 0.0, 0.5, 1.5, 1.0)] { if btn(ui, n).clicked() { (m.metallic, m.roughness, m.emission, m.color[3]) = (me, ro, gl, al); ch = Some("Material Preset"); } });
+        if ed.shading != crate::render::Shading::Material { ui.add_space(6.0); if btn(ui, "Switch to Material view").clicked() { ed.shading = crate::render::Shading::Material; } }
         ch
     }
 
@@ -235,13 +244,13 @@ impl Panels {
         ui.add_space(4.0);
         ui.add(Label::new(RichText::new("Hold Ctrl to push in, Shift to smooth. Drag outside the model to look around.").color(DIM)).wrap());
         head(ui, "Mask");
-        ui.horizontal(|ui| { if ui.button("Clear").clicked() { *act = Some(C::None); } if ui.button("Invert").clicked() { *act = Some(C::Invert); } });
+        ui.horizontal(|ui| { if btn(ui, "Clear").clicked() { *act = Some(C::None); } if btn(ui, "Invert").clicked() { *act = Some(C::Invert); } });
         head(ui, "Detail");
         let n = ed.active().map(|o| o.mesh.pos.len()).unwrap_or(0);
         ui.label(RichText::new(format!("{n} vertices")).color(DIM));
         ui.horizontal(|ui| {
             if ui.add_enabled(n < 120_000, Button::new("Subdivide")).clicked() { ed.push("Subdivide"); if let Some(o) = ed.active_mut() { o.mesh = std::sync::Arc::new(catmull_clark(&o.mesh)); o.prim = None; } ed.mask.clear(); }
-            if ui.button("Remesh").on_hover_text("Rebuild with even quads").clicked() { *act = Some(C::Remesh); }
+            if btn(ui, "Remesh").on_hover_text("Rebuild with even quads").clicked() { *act = Some(C::Remesh); }
         });
     }
 
@@ -251,7 +260,9 @@ impl Panels {
         let Some((_, op)) = &ed.last else { return };
         let (mut op, old) = (op.clone(), op.clone());
         let mut close = false;
-        Area::new(Id::new("lastop")).order(Order::Middle).pivot(Align2::LEFT_BOTTOM).fixed_pos(r.left_bottom() + vec2(196.0, -18.0)).constrain_to(r).show(ctx, |ui| float().inner_margin(12).show(ui, |ui| {
+        let k = ease(since(ctx, Id::new(("op", op.name()))) / 0.2);
+        Area::new(Id::new("lastop")).order(Order::Middle).pivot(Align2::LEFT_BOTTOM).fixed_pos(r.left_bottom() + vec2(196.0, -18.0 + (1.0 - k) * 16.0)).show(ctx, |ui| card(ui, 12, |ui| {
+            ui.set_opacity(k);
             ui.set_width(252.0);
             ui.horizontal(|ui| { ui.label(RichText::new(op.name()).font(bold(14.0))); ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = icon(ui, ph::X, false, 22.0, "Close").clicked()); });
             match &mut op {

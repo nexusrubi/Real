@@ -1,6 +1,6 @@
 //! Loading screen and main menu.
 use crate::theme::*;
-use eframe::egui::{self, *};
+use eframe::egui::*;
 use egui_phosphor::regular as ph;
 
 /// The logo as a soft cloth: strands stream in from the tail and keep drifting, the head holds still.
@@ -32,30 +32,72 @@ pub fn logo(p: &Painter, tex: TextureId, r: Rect, reveal: f32, time: f32, tint: 
 trait V { fn colored_vertex_tex(&mut self, p: Pos2, uv: Pos2, c: Color32); }
 impl V for Mesh { fn colored_vertex_tex(&mut self, pos: Pos2, uv: Pos2, color: Color32) { self.vertices.push(epaint::Vertex { pos, uv, color }); } }
 
-/// Wide dark bands that echo the logo's strands.
-fn ribbons(p: &Painter, r: Rect, t: f32, a: f32) {
+/// Dark cloth bands echoing the logo, each woven with fine bright strands and carrying sparks.
+fn ribbons(p: &Painter, r: Rect, t: f32, a: f32, lean: Vec2) {
     let s = r.height();
     for i in 0..5 {
         let f = i as f32;
-        let base = r.top() + s * (0.12 + f * 0.23);
-        let w = s * (0.085 + 0.02 * (f * 1.7).sin());
+        let near = 0.4 + f * 0.25;
+        let base = r.top() + s * (0.12 + f * 0.23) - lean.y * 16.0 * near;
+        let w = s * (0.095 + 0.025 * (f * 1.7).sin());
+        const N: usize = 90;
+        let q = |x: f32| { let x = x + lean.x * 0.012 * near; base + (x * 4.6 - t * 0.16 + f * 0.42).sin() * s * 0.12 + (x * 2.1 + t * 0.09 + f).sin() * s * 0.05 - x * s * 0.22 };
+        // Centre and half-width vector at x.
+        let at = |x: f32| { let d = (q(x + 0.01) - q(x)) / (0.01 * r.width()); let twist = 0.55 + 0.45 * (x * 5.0 - t * 0.3 + f * 1.9).sin(); (pos2(r.left() + x * r.width(), q(x)), vec2(-d, 1.0).normalized() * w * 0.5 * (0.3 + 0.7 * (x * std::f32::consts::PI).sin()) * (0.45 + 0.55 * twist)) };
+        let pts: Vec<_> = (0..=N).map(|k| at(k as f32 / N as f32)).collect();
         let mut m = Mesh::default();
-        const N: usize = 72;
-        for k in 0..=N {
+        for (k, (c, n)) in pts.iter().enumerate() {
             let x = k as f32 / N as f32;
-            let q = |x: f32| base + (x * 4.6 - t * 0.16 + f * 0.42).sin() * s * 0.12 + (x * 2.1 + t * 0.09 + f).sin() * s * 0.05 - x * s * 0.22;
-            let d = (q(x + 0.01) - q(x)) / (0.01 * r.width());
-            let n = vec2(-d, 1.0).normalized() * w * 0.5 * (0.35 + 0.65 * (x * std::f32::consts::PI).sin());
-            let c = pos2(r.left() + x * r.width(), q(x));
-            let g = (9.0 + 13.0 * (x * 3.0 + f * 1.3 - t * 0.22).sin().max(0.0)) * a;
-            let col = Color32::from_gray(g as u8);
-            // Feathered edges
+            let g = (8.0 + 16.0 * (x * 3.0 + f * 1.3 - t * 0.22).sin().max(0.0)) * a;
+            // Lit along the top edge, falling into shadow below, with feathered rims.
             let soft = n.normalized() * 1.5;
-            for (q, c2) in [(c - n - soft, Color32::TRANSPARENT), (c - n, col), (c + n, col), (c + n + soft, Color32::TRANSPARENT)] { m.colored_vertex(q, c2); }
-            if k > 0 { let i = k as u32 * 4; for j in 0..3 { m.add_triangle(i - 4 + j, i - 3 + j, i + j); m.add_triangle(i - 3 + j, i + 1 + j, i + j); } }
+            for (q, c2) in [(*c - *n - soft, Color32::TRANSPARENT), (*c - *n, Color32::from_gray((g * 1.8) as u8)), (*c - *n * 0.35, Color32::from_gray(g as u8)), (*c + *n, Color32::from_gray((g * 0.45) as u8)), (*c + *n + soft, Color32::TRANSPARENT)] { m.colored_vertex(q, c2); }
+            if k > 0 { let i = k as u32 * 5; for j in 0..4 { m.add_triangle(i - 5 + j, i - 4 + j, i + j); m.add_triangle(i - 4 + j, i + 1 + j, i + j); } }
         }
         p.add(m);
+        for j in 0..5 {
+            let v = j as f32 / 4.0 * 1.7 - 0.85;
+            for k in 0..N {
+                let x = k as f32 / N as f32;
+                // A pulse of light runs down every strand at its own pace.
+                let pulse = (1.0 - ((x - (t * (0.05 + 0.013 * j as f32) + f * 0.37 + j as f32 * 0.21).fract() * 1.4 + 0.2).abs() * 7.0)).max(0.0);
+                let l = (0.05 + 0.42 * pulse * pulse) * a * (x * std::f32::consts::PI).sin();
+                let (c0, n0) = pts[k]; let (c1, n1) = pts[k + 1];
+                p.line_segment([c0 + n0 * v, c1 + n1 * v], Stroke::new(1.0, fade(Color32::from_gray(200), l)));
+            }
+        }
+        for j in 0..7 {
+            let h = |k: f32| ((f * 12.99 + j as f32 * 78.23 + k * 37.7).sin() * 43758.547).fract().abs();
+            let x = (h(1.0) + t * (0.014 + 0.03 * h(2.0))).fract();
+            let (c, n) = at(x);
+            let o = c + n * (h(3.0) * 3.4 - 1.7) + vec2(0.0, (t * (0.5 + h(4.0)) + h(5.0) * 6.0).sin() * 7.0);
+            let l = a * (x * std::f32::consts::PI).sin() * (0.35 + 0.65 * (t * (0.8 + h(6.0)) + h(7.0) * 6.0).sin().max(0.0));
+            let col = if j == 0 { HOT } else { Color32::WHITE };
+            glow(p, o, 7.0, fade(col, l * 0.20));
+            p.circle_filled(o, 0.7 + h(8.0) * 0.8, fade(col, l * 0.8));
+        }
     }
+}
+/// Soft round light.
+fn glow(p: &Painter, c: Pos2, r: f32, col: Color32) {
+    let mut m = Mesh::default();
+    m.colored_vertex(c, col);
+    const N: u32 = 28;
+    // Two rings give a rounder falloff than one straight ramp.
+    for (k, a) in [(0.45, 0.32), (1.0, 0.0)] { for i in 0..N { m.colored_vertex(c + Vec2::angled(i as f32 / N as f32 * std::f32::consts::TAU) * r * k, fade(col, a)); } }
+    for i in 0..N { let j = (i + 1) % N; m.add_triangle(0, 1 + i, 1 + j); m.add_triangle(1 + i, 1 + N + i, 1 + j); m.add_triangle(1 + j, 1 + N + i, 1 + N + j); }
+    p.add(m);
+}
+/// Little turning floor under a card's model, fading out at the rim.
+fn floor(p: &Painter, c: Pos2, w: f32, a: f32, t: f32) {
+    let (sn, cs) = t.sin_cos();
+    let k = w * 0.085;
+    let at = |x: f32, y: f32| c + vec2(x * cs - y * sn, (x * sn + y * cs) * 0.36) * k;
+    for i in -6i32..=6 { for j in -6i32..6 { for flip in [false, true] {
+        let (i, j) = (i as f32, j as f32);
+        let l = (1.0 - (i * i + (j + 0.5) * (j + 0.5)).sqrt() / 6.0).max(0.0);
+        if l > 0.0 { let q = if flip { [at(j, i), at(j + 1.0, i)] } else { [at(i, j), at(i, j + 1.0)] }; p.line_segment(q, Stroke::new(1.0, fade(Color32::from_gray(120), a * l * 0.55))); }
+    } } }
 }
 
 pub const LOAD_TIME: f32 = 2.3;
@@ -69,12 +111,19 @@ pub fn loading(ui: &mut Ui, tex: TextureId, t: f32, done: f32, what: &str) -> bo
     let s = r.height().min(r.width()) * 0.36 * (1.0 + out * 0.08);
     let c = r.center() - vec2(0.0, r.height() * 0.05);
     logo(p, tex, Rect::from_center_size(c, Vec2::splat(s)), ease(t / 1.5), t, fade(Color32::WHITE, 1.0 - out));
-    let y = c.y + s * 0.5 + 34.0;
-    let w = 220.0;
+    let y = c.y + s * 0.5 + 30.0;
+    let (n, cw, gap) = (32, 7.0, 3.0);
+    let w = n as f32 * (cw + gap) - gap;
     let a = ease((t - 0.3) / 0.5) * (1.0 - out);
-    p.line_segment([pos2(c.x - w / 2.0, y), pos2(c.x + w / 2.0, y)], Stroke::new(2.0, fade(LINE, a)));
-    p.line_segment([pos2(c.x - w / 2.0, y), pos2(c.x - w / 2.0 + w * k, y)], Stroke::new(2.0, fade(Color32::WHITE, a)));
-    p.text(pos2(c.x, y + 22.0), Align2::CENTER_CENTER, what, font(13.0), fade(DIM, a));
+    // Progress fills cell by cell; the newest one glows.
+    for i in 0..n {
+        let f = (k * n as f32 - i as f32).clamp(0.0, 1.0);
+        let head = f * (1.0 - ((k * n as f32 - i as f32 - 1.0) / 4.0).clamp(0.0, 1.0));
+        let q = Rect::from_min_size(pos2(c.x - w / 2.0 + i as f32 * (cw + gap), y), vec2(cw, 9.0));
+        p.rect_filled(q, 0.0, fade(mix(mix(RAISED, Color32::from_gray(210), f), HOT, if k < 1.0 { head } else { 0.0 }), a));
+    }
+    p.text(pos2(c.x - w / 2.0, y + 26.0), Align2::LEFT_CENTER, what, font(13.0), fade(DIM, a));
+    p.text(pos2(c.x + w / 2.0, y + 26.0), Align2::RIGHT_CENTER, format!("{:>3.0}%", k * 100.0), mono(12.0), fade(TEXT, a));
     ui.ctx().request_repaint();
     t > LOAD_TIME + 0.55 && done >= 1.0
 }
@@ -88,7 +137,10 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
     let r = ui.max_rect();
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, BG);
-    ribbons(&p, r, t, ease(t / 1.4));
+    // The scene leans a little toward the pointer.
+    let look = ui.input(|i| i.pointer.hover_pos()).map(|q| ((q - r.center()) / r.size() * 2.0).clamp(vec2(-1.0, -1.0), vec2(1.0, 1.0))).unwrap_or_default();
+    let lean = vec2(ui.ctx().animate_value_with_time(Id::new("lean-x"), look.x, 0.5), ui.ctx().animate_value_with_time(Id::new("lean-y"), look.y, 0.5));
+    ribbons(&p, r, t, ease(t / 1.4), lean);
     let narrow = r.width() < 860.0;
     let pad = (r.width() * 0.075).clamp(24.0, 130.0);
     let short = (r.height() / 760.0).clamp(0.62, 1.0);
@@ -96,11 +148,11 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
     let mut out = None;
     // Everything arrives in a short cascade.
     let enter = |i: f32| ease((t - 0.08 - i * 0.055) / 0.55);
-    let top = r.center().y - 260.0 * short;
-    let ls = 118.0 * short;
-    logo(&p, tex, Rect::from_min_size(pos2(x - ls * 0.13, top), Vec2::splat(ls)), 1.0, t, fade(Color32::WHITE, ease(t / 0.5)));
-    p.text(pos2(x + (1.0 - enter(1.0)) * -30.0 - 3.0, top + ls + 48.0 * short), Align2::LEFT_CENTER, "Real", bold(92.0 * short), fade(Color32::WHITE, enter(1.0)));
-    let mut y = top + ls + 122.0 * short;
+    let top = r.center().y - 300.0 * short;
+    let ls = 150.0 * short;
+    logo(&p, tex, Rect::from_min_size(pos2(x - ls * 0.11, top) + lean * 5.0, Vec2::splat(ls)), ease(t / 0.9), t, fade(Color32::WHITE, ease(t / 0.5)));
+    p.text(pos2(x + (1.0 - enter(1.0)) * -30.0 - 3.0, top + ls + 50.0 * short) + lean * 2.5, Align2::LEFT_CENTER, "Real", wide(70.0 * short), fade(Color32::WHITE, enter(1.0)));
+    let mut y = top + ls + 118.0 * short;
     let rows = [(ph::PLUS, "New project", MenuAct::New(Start::Cube)), (ph::FOLDER_OPEN, "Open project", MenuAct::Open), (ph::DOWNLOAD_SIMPLE, "Import a model", MenuAct::Import), (ph::GLOBE_HEMISPHERE_WEST, "Browse Sketchfab", MenuAct::Sketchfab), (ph::POWER, "Quit", MenuAct::Quit)];
     for (i, (g, s, a)) in rows.into_iter().enumerate() {
         let e = enter(2.0 + i as f32);
@@ -115,18 +167,19 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
         let plate = Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2((w + 16.0) * ease(o), h));
         p.with_clip_rect(plate).rect_filled(Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2(w + 16.0, h)), 12.0, Color32::WHITE);
         let c = mix(if i == 0 { Color32::WHITE } else { Color32::from_gray(200) }, Color32::BLACK, ease(o * 1.3));
-        p.text(rc.left_center() + vec2(dx + 13.0 + o * 6.0, 0.0), Align2::CENTER_CENTER, g, font(20.0 * short), fade(c, e));
-        p.text(rc.left_center() + vec2(dx + 40.0 + o * 6.0, 0.0), Align2::LEFT_CENTER, s, font(19.0 * short), fade(c, e));
+        p.text(rc.left_center() + vec2(dx + 13.0 + o * 6.0, 0.0), Align2::CENTER_CENTER, g, font(21.0 * short), fade(c, e));
+        p.text(rc.left_center() + vec2(dx + 40.0 + o * 6.0, 0.0), Align2::LEFT_CENTER, s, font(20.0 * short), fade(c, e));
+        p.text(rc.right_center() + vec2(dx - 18.0 - (1.0 - o) * 14.0, 0.0), Align2::CENTER_CENTER, ph::ARROW_RIGHT, font(18.0 * short), fade(Color32::BLACK, o));
         if q.clicked() { out = Some(a); }
         if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         y += h + 4.0;
     }
     if !narrow {
         let cw = ((r.width() - pad * 2.0 - 380.0).min(540.0) - 14.0) / 2.0;
-        let ch = 148.0 * short;
+        let ch = 196.0 * short;
         let cx = r.right() - pad - cw * 2.0 - 14.0;
-        let mut cy = top + 24.0 * short;
-        p.text(pos2(cx, cy), Align2::LEFT_CENTER, "Start with", bold(16.0), fade(TEXT, enter(3.0)));
+        let mut cy = top + 10.0 * short;
+        p.text(pos2(cx, cy), Align2::LEFT_CENTER, "Start with", wide(13.5), fade(TEXT, enter(3.0)));
         cy += 24.0;
         let cards = [(Start::Cube, "Cube", "A block to shape"), (Start::Parts, "Roblox parts", "Block, wedge, ball, cylinder"), (Start::Sculpt, "Sculpt", "A soft ball of clay"), (Start::Empty, "Empty", "Nothing but the grid")];
         for (i, (st, n, d)) in cards.into_iter().enumerate() {
@@ -136,16 +189,32 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
             q.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, n));
             let o = ease(ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.18));
             let b = rc.translate(vec2(0.0, (1.0 - e) * 40.0 - o * 4.0));
-            p.rect(b, 14.0, fade(mix(Color32::from_rgb(14, 14, 15), Color32::from_rgb(26, 26, 28), o), e), Stroke::new(1.0, fade(mix(LINE, Color32::from_gray(150), o), e)), StrokeKind::Inside);
-            art(&p, st, b.center() - vec2(0.0, 20.0 * short), 34.0 * short, t * (0.25 + o * 1.0), e, o);
-            p.text(b.left_bottom() + vec2(16.0, -34.0), Align2::LEFT_CENTER, n, bold(15.0), fade(TEXT, e));
-            p.text(b.left_bottom() + vec2(16.0, -16.0), Align2::LEFT_CENTER, d, font(12.5), fade(DIM, e));
+            let b = b.translate(lean * -3.0);
+            if o > 0.0 { p.add(Shadow { offset: [0, 14], blur: 40, spread: 0, color: fade(HOT, 0.13 * o) }.as_shape(b, 12.0)); }
+            p.rect_filled(b, 12.0, fade(Color32::from_rgb(11, 11, 12), e));
+            let inside = p.with_clip_rect(b.shrink(1.0));
+            // Light pools under the pointer.
+            let spot = ui.input(|i| i.pointer.hover_pos()).filter(|_| q.hovered()).unwrap_or(b.center());
+            glow(&inside, spot, 190.0, fade(Color32::from_rgb(74, 66, 60), o * e));
+            glow(&inside, b.center() - vec2(0.0, 18.0 * short), 120.0 * short, fade(Color32::from_rgb(34, 34, 38), e));
+            let c = b.center() - vec2(0.0, 24.0 * short);
+            floor(&inside, c + vec2(0.0, 34.0 * short), b.width(), e * (0.5 + o * 0.5), t * 0.12);
+            art(&inside, st, c, 40.0 * short * (1.0 + o * 0.08), t * 0.35 + o * 0.9, e, o);
+            p.rect_stroke(b, 12.0, Stroke::new(1.0, fade(mix(Color32::from_rgb(38, 38, 42), HOT, o), e)), StrokeKind::Inside);
+            let mut m = Mesh::default();
+            let f = Rect::from_min_max(pos2(b.left() + 2.0, b.bottom() - 66.0), b.right_bottom() - vec2(2.0, 12.0));
+            for (q, a) in [(f.left_top(), 0.0), (f.right_top(), 0.0), (f.right_bottom(), 0.9), (f.left_bottom(), 0.9)] { m.colored_vertex(q, fade(Color32::from_rgb(11, 11, 12), a * e)); }
+            m.add_triangle(0, 1, 2); m.add_triangle(0, 2, 3);
+            p.add(m);
+            p.text(b.left_bottom() + vec2(16.0, -35.0), Align2::LEFT_CENTER, n, bold(17.0), fade(TEXT, e));
+            p.text(b.left_bottom() + vec2(16.0, -16.0), Align2::LEFT_CENTER, d, font(13.0), fade(DIM, e));
+            p.text(b.right_bottom() + vec2(-22.0 - (1.0 - o) * 8.0, -26.0), Align2::CENTER_CENTER, ph::ARROW_RIGHT, font(17.0), fade(HOT, o));
             if q.clicked() { out = Some(MenuAct::New(st)); }
             if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         }
         cy += 2.0 * (ch + 14.0) + 16.0;
         if !recent.is_empty() {
-            p.text(pos2(cx, cy), Align2::LEFT_CENTER, "Recent", bold(16.0), fade(TEXT, enter(8.0)));
+            p.text(pos2(cx, cy), Align2::LEFT_CENTER, "Recent", wide(13.5), fade(TEXT, enter(8.0)));
             cy += 18.0;
             for (i, f) in recent.iter().take(4).enumerate() {
                 let rc = Rect::from_min_size(pos2(cx, cy), vec2(cw * 2.0 + 14.0, 32.0));
@@ -162,27 +231,57 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
             }
         }
     }
+    // One useful tip at a time along the foot.
+    const TIPS: [&str; 6] = ["Press F3 to search every command", "Drag the joystick to fly around your scene", "Press Tab to edit a shape's points, edges and faces", "Drop a model file onto the window to import it", "Export GLB for the cleanest meshes in Roblox Studio", "Ctrl R cuts a loop around a shape"];
+    let (n, f) = ((t / 6.0) as usize % TIPS.len(), (t % 6.0) / 6.0);
+    let a = ease(f * 12.0) * ease((1.0 - f) * 12.0) * enter(9.0);
+    let at = pos2(x, r.bottom() - 30.0);
+    if y + 24.0 < at.y {
+        let g = p.text(at, Align2::LEFT_CENTER, ph::LIGHTBULB, font(15.0), fade(HOT, a));
+        p.text(pos2(g.right() + 8.0 + (1.0 - ease(f * 12.0)) * 10.0, at.y), Align2::LEFT_CENTER, TIPS[n], font(13.5), fade(DIM, a));
+        p.text(pos2(r.right() - pad, at.y), Align2::RIGHT_CENTER, concat!("v", env!("CARGO_PKG_VERSION")), mono(11.0), fade(DIM, 0.7 * enter(9.0)));
+    }
     ui.ctx().request_repaint();
     out
 }
 
-/// Small turning wireframe solids for the cards.
+/// Small lit solids for the cards.
 fn art(p: &Painter, s: Start, c: Pos2, k: f32, t: f32, a: f32, hot: f32) {
     use crate::prims::*;
-    let show = |pr: Prim, o: PrimOpts, c: Pos2, k: f32, t: f32| {
+    let show = |pr: Prim, o: PrimOpts, c: Pos2, k: f32, t: f32, base: [f32; 3], wire: f32| {
         let m = build(pr, &o);
         let (sn, cs) = t.sin_cos();
-        let q: Vec<(Pos2, f32)> = m.pos.iter().map(|v| { let (x, y) = (v.x * cs - v.y * sn, v.x * sn + v.y * cs); (c + vec2(x, -v.z * 0.9 + y * 0.42) * k, y) }).collect();
-        for e in m.edges() {
-            let d = (q[e[0] as usize].1 + q[e[1] as usize].1) * 0.5;
-            p.line_segment([q[e[0] as usize].0, q[e[1] as usize].0], Stroke::new(1.4, fade(mix(Color32::WHITE, HOT, hot), a * (0.62 - d * 0.32).clamp(0.12, 1.0))));
+        let turn = |v: glam::Vec3| glam::Vec3::new(v.x * cs - v.y * sn, v.x * sn + v.y * cs, v.z);
+        let q: Vec<glam::Vec3> = m.pos.iter().map(|v| turn(*v)).collect();
+        // Seen from the front and a little above.
+        let flat = |v: glam::Vec3| c + vec2(v.x, -v.z * 0.93 - v.y * 0.37) * k;
+        let (eye, sun) = (glam::Vec3::new(0.0, -0.93, 0.37), glam::Vec3::new(-0.55, -0.6, 0.75).normalize());
+        let mut mesh = Mesh::default();
+        let mut lines = vec![];
+        for f in &m.faces {
+            let l: Vec<glam::Vec3> = f.v.iter().map(|v| q[*v as usize]).collect();
+            if l.len() < 3 { continue; }
+            let n = (0..l.len()).map(|i| l[i].cross(l[(i + 1) % l.len()])).sum::<glam::Vec3>().normalize_or_zero();
+            let rim = n.dot(eye);
+            if rim <= 0.0 { continue; }
+            let lit = 0.16 + 0.84 * n.dot(sun).max(0.0);
+            // Warm light wraps the edges when the card is live.
+            let edge = (1.0 - rim).powi(3) * (0.18 + hot * 0.9);
+            let ch = |i: usize, h: f32| ((base[i] * lit + h * edge).min(1.0) * 255.0) as u8;
+            let col = fade(Color32::from_rgb(ch(0, 1.0), ch(1, 0.55), ch(2, 0.25)), a);
+            let b = mesh.vertices.len() as u32;
+            for v in &l { mesh.colored_vertex(flat(*v), col); }
+            for i in 2..l.len() as u32 { mesh.add_triangle(b, b + i - 1, b + i); }
+            for i in 0..l.len() { lines.push([flat(l[i]), flat(l[(i + 1) % l.len()])]); }
         }
+        p.add(mesh);
+        for l in lines { p.line_segment(l, Stroke::new(1.0, fade(mix(Color32::WHITE, HOT, hot * 0.5), a * wire))); }
     };
     let d = |p: Prim| p.defaults();
     match s {
-        Start::Cube => show(Prim::Cube, d(Prim::Cube), c, k * 0.85, t + 0.5),
-        Start::Sculpt => show(Prim::IcoSphere, PrimOpts { seg: 2, ..d(Prim::IcoSphere) }, c, k * 1.05, t),
-        Start::Parts => for (i, (pr, seg)) in [(Prim::Cube, 0), (Prim::Wedge, 0), (Prim::Cylinder, 12)].into_iter().enumerate() { show(pr, PrimOpts { seg, ..d(pr) }, c + vec2((i as f32 - 1.0) * k * 1.9, 0.0), k * 0.52, t + 0.5 + i as f32); },
-        Start::Empty => show(Prim::Grid, PrimOpts { seg: 5, rings: 5, ..d(Prim::Grid) }, c, k * 1.1, t + 0.6),
+        Start::Cube => show(Prim::Cube, d(Prim::Cube), c, k * 0.86, t + 0.5, [0.80; 3], 0.55),
+        Start::Sculpt => show(Prim::IcoSphere, PrimOpts { seg: 4, ..d(Prim::IcoSphere) }, c, k * 1.12, t, [0.80, 0.62, 0.54], 0.045),
+        Start::Parts => for (i, (pr, o, col)) in [(Prim::Cube, d(Prim::Cube), [0.66, 0.66, 0.68]), (Prim::Wedge, d(Prim::Wedge), [0.10, 0.48, 0.78]), (Prim::UvSphere, PrimOpts { seg: 28, rings: 16, ..d(Prim::UvSphere) }, [0.96, 0.78, 0.18]), (Prim::Cylinder, PrimOpts { seg: 28, ..d(Prim::Cylinder) }, [0.80, 0.20, 0.14])].into_iter().enumerate() { show(pr, o, c + vec2((i as f32 - 1.5) * k * 1.32, 0.0), k * 0.46, t + 0.5 + i as f32, col, 0.06); },
+        Start::Empty => { let n = c + vec2(0.0, k * 0.3); for (v, col) in [(glam::Vec3::X, AXIS[0]), (glam::Vec3::Y, AXIS[1]), (glam::Vec3::Z, AXIS[2])] { let (sn, cs) = (t + 0.5).sin_cos(); let v = glam::Vec3::new(v.x * cs - v.y * sn, v.x * sn + v.y * cs, v.z); let e = n + vec2(v.x, -v.z * 0.93 - v.y * 0.37) * k * 1.25; p.line_segment([n, e], Stroke::new(2.0, fade(col, a))); p.circle_filled(e, 4.0, fade(col, a)); } p.circle_filled(n, 3.0, fade(Color32::WHITE, a)); }
     }
 }

@@ -155,7 +155,6 @@ impl Editor {
         if self.modal.is_some() { return; }
         match self.redo.pop() { Some((n, s)) => { let c = self.snapshot(); self.undo.push((n.clone(), c)); self.restore(s); self.last = None; self.dirty = true; self.say(format!("Redid {n}")); } None => self.say("Nothing to redo") }
     }
-    pub fn history(&self) -> impl Iterator<Item = &str> { self.undo.iter().map(|u| u.0.as_str()) }
 
     // ---- adjustable ops
     pub fn run(&mut self, op: Op) -> bool {
@@ -307,7 +306,7 @@ impl Editor {
                         let d = mouse - md.start;
                         let raw = match axis {
                             Some((p, n)) => { let k = 1.0 / px.max(1e-9); let a = self.cam.project(*p, size).unwrap_or_default(); let b = self.cam.project(*p + *n * px * 50.0, size).unwrap_or_default(); let dir = b - a; if dir.length() < 8.0 { -d.y * px } else { d.dot(dir) / dir.length_squared() * 50.0 * px * (k * px) } }
-                            None => (d.x - d.y) * 0.7 * px,
+                            None => d.length() * px,
                         } / s;
                         if snap { (raw / self.snap_step).round() * self.snap_step } else { raw }
                     });
@@ -323,7 +322,7 @@ impl Editor {
                 let ax = |i: usize| b.col(i);
                 let an = |c: &Option<Con>| match c { None => String::new(), Some(Con::Axis(i)) => format!(" along {}", ["X", "Y", "Z"][*i]), Some(Con::Plane(i)) => format!(" locking {}", ["X", "Y", "Z"][*i]) };
                 let mask = |f: f32| match con { None => Vec3::splat(f), Some(Con::Axis(i)) => { let mut v = Vec3::ONE; v[*i] = f; v } Some(Con::Plane(i)) => { let mut v = Vec3::splat(f); v[*i] = 1.0; v } };
-                let mut t = Mat4::IDENTITY;
+                let t;
                 let (mut dq, mut ds, mut dp) = (Quat::IDENTITY, Vec3::ONE, Vec3::ZERO);
                 match k {
                     Xf::Move => {

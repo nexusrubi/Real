@@ -1,1 +1,57 @@
 # Real
+
+A 3D building and modeling app written in Rust.
+
+![Editor](docs/screenshots/editor.png)
+
+| | |
+|---|---|
+| ![Menu](docs/screenshots/menu.png) | ![Sculpting](docs/screenshots/sculpt.png) |
+
+## Run it
+
+```
+cargo run --release
+```
+
+The first build takes a few minutes. You need [Rust](https://rustup.rs) and a graphics driver with OpenGL 3.3.
+On Linux, also install: `sudo apt install libasound2-dev libxkbcommon-x11-0`
+
+## What it does
+
+- **Shapes:** 19 primitives plus 3D text, with settings you can still change after placing them
+- **Edit mode:** extrude, inset, bevel, loop cut, straight-line knife, bridge, fill, merge, dissolve, spin, proportional editing, snapping, UV unwrapping
+- **Sculpt mode:** nine brushes, mirroring, masking, remeshing
+- **Modifiers:** 18, including subdivision surface, mirror, array, boolean, solidify, decimate and remesh
+- **Materials:** color, metal, roughness, glow, opacity and textures
+- **Import:** GLB, GLTF, FBX, OBJ, STL, RBXM, RBXMX, and models from Sketchfab
+- **Export:** GLB, FBX, OBJ, STL, RBXM, RBXMX
+
+## Getting around
+
+| Do this | To |
+|---|---|
+| Joystick, or arrow keys and Page Up / Down | Move |
+| Drag empty space | Look around |
+| Right-drag, with W A S D Q E | Fly |
+| Middle-drag, with Shift to pan | Orbit |
+| Scroll | Zoom |
+| F3 | Search every command |
+
+The FPS counter and interface sounds can be turned off in the View menu. The counter keeps the view drawing constantly, so turn it off to save battery.
+
+## Roblox
+
+RBXM files can't hold custom meshes. Plain blocks, wedges, balls and cylinders export as real Parts; other shapes are rebuilt from wedges. For a clean mesh, export GLB and use the 3D importer in Roblox Studio. If the mesh is already uploaded, enter its asset ID on the object and it exports as one MeshPart.
+
+## Sketchfab
+
+Downloading needs your own free API token from your Sketchfab account settings. It is stored only on your computer. Check each model's license before you publish it.
+
+## Convert without opening a window
+
+```
+real --convert model.fbx model.glb
+```
+
+Fonts: Titillium Web, Michroma and JetBrains Mono, under the SIL Open Font License (see `assets/fonts`).

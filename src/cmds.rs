@@ -6,7 +6,7 @@ use glam::Vec2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum C {
-    New, Open, Save, SaveAs, Import, Export, Sketchfab, Menu, Undo, Redo, Search, Keys,
+    New, Open, Save, SaveAs, Import, Export, Sketchfab, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Keys,
     Add(Prim), Text, Dup, Delete, DelV, DelE, DelF, Dissolve, DissolveFlat, Join, SepLoose, Separate, Hide, Unhide, Apply, ApplyMods, OriginCenter, OriginCursor, CursorSel, CursorZero,
     Smooth, Flat, Sub, Union, Inter, AddMod(u8), Tab, Sculpt, ObjMode, SV, SE, SF, All, None, Invert, Grow, Shrink, Linked, Bounds, NonManifold, BoxSel,
     Move, Rotate, Scale, Extrude, ExtrudeEach, Inset, Bevel, BevelV, Loop, Knife, Subdivide, Bridge, Fill, GridFill, FillHoles, Connect, MergeC, MergeF, MergeL, MergeAll, MergeD, Split, Tri, Quads, Poke, FlipN, RecalcN, Fatten, SmoothV, ToSphere, Random, Spin, Slice,
@@ -36,9 +36,10 @@ pub fn table() -> &'static [Cmd] {
         add(C::Undo, "Undo", ph::ARROW_U_UP_LEFT, "Edit", ANY, Some((c, K::Z)));
         add(C::Redo, "Redo", ph::ARROW_U_UP_RIGHT, "Edit", ANY, Some((cs, K::Z)));
         add(C::Search, "Search commands", ph::MAGNIFYING_GLASS, "Edit", ANY, Some((n, K::F3)));
+        add(C::AddMenu, "Add menu at pointer", ph::PLUS, "Edit", ANY, Some((s, K::A)));
         add(C::Keys, "Keyboard shortcuts", ph::KEYBOARD, "Edit", ANY, Some((n, K::F1)));
-        for p in Prim::ALL { add(C::Add(p), p.name(), prim_icon(p), "Add", OBJ | EDT, None); }
-        add(C::Text, "Text", ph::TEXT_T, "Add", OBJ | EDT, None);
+        for p in Prim::ALL { add(C::Add(p), p.name(), prim_icon(p), "Add", ANY, None); }
+        add(C::Text, "Text", ph::TEXT_T, "Add", ANY, None);
         add(C::Move, "Move", ph::ARROWS_OUT_CARDINAL, "Object", OBJ, Some((n, K::G)));
         add(C::Rotate, "Rotate", ph::ARROW_CLOCKWISE, "Object", OBJ, Some((n, K::R)));
         add(C::Scale, "Scale", ph::RESIZE, "Object", OBJ, Some((n, K::S)));
@@ -140,6 +141,8 @@ pub fn table() -> &'static [Cmd] {
         add(C::Grid, "Show grid", ph::GRID_FOUR, "View", ANY, None);
         add(C::Checker, "Checker texture", ph::CHECKERBOARD, "View", ANY, None);
         add(C::UvWin, "UV layout", ph::IMAGE, "View", ANY, None);
+        add(C::Fps, "FPS counter", ph::GAUGE, "View", ANY, None);
+        add(C::Sound, "Interface sounds", ph::SPEAKER_HIGH, "View", ANY, None);
         add(C::Panel, "Side panel", ph::SIDEBAR_SIMPLE, "View", ANY, Some((n, K::N)));
         add(C::Prop, "Proportional editing", ph::WAVES, "View", EDT, Some((n, K::O)));
         add(C::Snap, "Snapping", ph::MAGNET, "View", OBJ | EDT, None);
@@ -150,7 +153,6 @@ pub fn prim_icon(p: Prim) -> &'static str {
     use Prim::*;
     match p { Plane => ph::SQUARE, Cube => ph::CUBE, Circle => ph::CIRCLE, UvSphere => ph::GLOBE, IcoSphere => ph::SPHERE, Cylinder => ph::CYLINDER, Cone | Pyramid => ph::TRIANGLE, Torus => ph::CIRCLE_HALF, Grid => ph::GRID_FOUR, Wedge | CornerWedge => ph::POLYGON, Tube => ph::PIPE, Capsule => ph::PILL, Stairs => ph::STAIRS, Arch => ph::BRIDGE, Gear => ph::GEAR_SIX, Path => ph::PATH, Vertex => ph::DOT }
 }
-pub fn key_of(c: C, m: Mode) -> Option<KeyboardShortcut> { table().iter().find(|x| x.c == c && x.modes & bit(m) != 0).and_then(|x| x.key) }
 
 /// Run everything that only touches the editor. Returns false if the app has to handle it.
 pub fn run(ed: &mut Editor, c: C, mouse: Vec2) -> bool {
@@ -159,6 +161,8 @@ pub fn run(ed: &mut Editor, c: C, mouse: Vec2) -> bool {
     let edit = ed.mode == Mode::Edit;
     // A sensible first size for drags and settings.
     let unit = ed.active().map(|o| { let (a, b) = o.mesh.bounds(); (b - a).max_element().max(0.01) }).unwrap_or(1.0);
+    // New shapes are placed, not sculpted into the current one.
+    if ed.mode == Mode::Sculpt && matches!(c, C::Add(_) | C::Text) { ed.set_mode(Mode::Object); }
     match c {
         C::Undo => ed.undo(), C::Redo => ed.redo(),
         C::Add(p) => { let mut o = p.defaults(); if edit { o.size *= unit * 0.25; } let at = ed.cursor; ed.run(Op::Add { prim: p, o, at }); }
