@@ -29,6 +29,8 @@ fn thread<T: Send + 'static>(ctx: &Context, f: impl FnOnce() -> Result<T, String
     rx
 }
 impl Media {
+    /// Phones lose their pictures along with the screen.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub fn forget(&mut self) { self.tex.clear(); }
     pub fn filming(&self) -> bool { self.jobs.iter().any(|j| j.film) }
     pub fn busy(&self) -> bool { !self.jobs.is_empty() }
@@ -69,7 +71,7 @@ impl Media {
         say
     }
 
-    pub fn windows(&mut self, ctx: &Context, ed: &mut Editor, area: Rect, phone: bool) { self.references(ctx, ed, area, phone); self.film(ctx, ed, phone); self.sounds(ctx, ed, phone); }
+    pub fn windows(&mut self, ctx: &Context, ed: &mut Editor, area: Rect, phone: bool) { self.references(ctx, ed, area, phone); self.film(ctx, ed, phone); self.sounds(ctx, ed); }
     fn paint(&mut self, ui: &mut Ui, r: &Arc<Ref>, key: u64, w: f32, h: f32) -> Response {
         let i = if r.every > 0.0 { ui.ctx().request_repaint_after(std::time::Duration::from_secs_f32(r.every / 2.0)); (ui.input(|i| i.time) / r.every as f64) as usize % r.frames.len() } else { 0 };
         let t = &r.frames[i];
@@ -90,7 +92,7 @@ impl Media {
         let mut gone = None;
         for (i, r) in ed.scene.refs.clone().iter().enumerate() {
             let w = if phone { 132.0 } else { 260.0 };
-            let at = area.right_top() + vec2(-10.0 - i as f32 * 18.0, (if phone { 50.0 } else { 56.0 }) + i as f32 * 34.0);
+            let at = area.right_top() + vec2(-10.0 - i as f32 * 18.0, (if phone { 118.0 } else { 146.0 }) + i as f32 * 34.0);
             let key = r.frames[0].id;
             Window::new(&r.name).id(Id::new(("reference", key))).title_bar(false).resizable(false).pivot(Align2::RIGHT_TOP).default_pos(at).constrain_to(area.shrink(4.0)).frame(Frame::new().fill(RAISED).stroke(Stroke::new(1.0, LINE)).corner_radius(5.0).inner_margin(5.0)).show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
@@ -113,7 +115,7 @@ impl Media {
         if !self.film_open { return; }
         let mut open = true;
         let w = (ctx.screen_rect().width() - 48.0).min(if phone { 330.0 } else { 420.0 });
-        Window::new(RichText::new("Video").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).vscroll(phone).max_height(ctx.screen_rect().height() - 60.0).open(&mut open).show(ctx, |ui| {
+        Window::new(RichText::new("Video").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| ScrollArea::vertical().max_height(ctx.screen_rect().height() - 110.0).show(ui, |ui| {
             ui.set_width(w);
             if let Some((b, r)) = self.film.clone().filter(|_| !self.filming()) {
                 let h = (ctx.screen_rect().height() - 240.0).max(110.0);
@@ -138,15 +140,15 @@ impl Media {
                 let a = json!({ "length": self.ask.0, "shape": NAMES[self.ask.1], "orbit": if self.ask.2 { 360 } else { 0 } });
                 match agent::run(ed, "record_video", &a) { Ok(agent::Out::Later(rx)) => self.jobs.push(Job { id: None, rx, at: Instant::now(), film: true }), Err(e) => ed.err(e), _ => {} }
             }
-        });
+        }));
         self.film_open = open;
     }
-    fn sounds(&mut self, ctx: &Context, ed: &mut Editor, phone: bool) {
+    fn sounds(&mut self, ctx: &Context, ed: &mut Editor) {
         if !self.sounds_open { return; }
         let mut open = true;
         let w = (ctx.screen_rect().width() - 40.0).min(380.0);
         let mut run: Option<Value> = None;
-        Window::new(RichText::new("Sound effects").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).vscroll(phone).max_height(ctx.screen_rect().height() - 60.0).open(&mut open).show(ctx, |ui| {
+        Window::new(RichText::new("Sound effects").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| ScrollArea::vertical().max_height(ctx.screen_rect().height() - 110.0).show(ui, |ui| {
             ui.set_width(w);
             if ed.scene.sounds.is_empty() { ui.add(Label::new(RichText::new("Pick a sound to start with. A connected AI can make its own.").color(DIM)).wrap()); }
             for s in ed.scene.sounds.clone() {
@@ -169,7 +171,7 @@ impl Media {
                 ComboBox::from_id_salt("sfx").width(w - 90.0).selected_text(sfx::PRESETS[self.pick]).show_ui(ui, |ui| for (i, p) in sfx::PRESETS.iter().enumerate() { ui.selectable_value(&mut self.pick, i, *p); });
                 if primary(ui, "Add").clicked() { let p = sfx::PRESETS[self.pick]; let n = (1..).map(|i| if i == 1 { p.to_string() } else { format!("{p} {i}") }).find(|n| !ed.scene.sounds.iter().any(|s| s.name == *n)).unwrap(); run = Some(json!({ "name": n, "preset": p })); }
             });
-        });
+        }));
         if let Some(a) = run { let quiet = a.get("preset").is_none(); if let Err(e) = agent::run(ed, "sound", &a) { ed.err(e); } if quiet { ed.cues.clear(); } }
         self.sounds_open = open;
     }

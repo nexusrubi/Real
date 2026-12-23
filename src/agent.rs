@@ -29,6 +29,7 @@ struct Step {
     shapes: Vec<Blob>, blend: Option<f32>, detail: Option<u32>, bumps: Option<f32>, bump_size: Option<f32>, seed: Option<u32>,
     sections: Vec<Section>, closed: Option<bool>, curved: Option<bool>, twist: Option<f32>, taper: Option<f32>,
     on: Option<String>, count: Option<usize>, sizes: Option<[f32; 2]>, spacing: Option<f32>, upright: Option<bool>, steep: Option<f32>,
+    fur: Option<f32>, comb: Option<Vec3>, soft: Option<f32>,
     paint: Vec<crate::tex::Layer>, base: Option<String>, repeat: Option<f32>,
     motion: Option<String>, axis: Option<Vec3>, times: Option<u32>, offset: Option<f32>, start: Option<f32>, end: Option<f32>, face: Option<bool>, coast: Option<bool>,
 }
@@ -53,16 +54,18 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
         "build" => {
             let l = args["steps"].as_array().ok_or("build needs a list of steps")?;
             if l.is_empty() || l.len() > 200 { return Err("Give between 1 and 200 steps. For more, use script".into()); }
-            Ok(Out::Text(perform(ed, l, "Step")?))
+            let t = perform(ed, l, "Step")?;
+            glance(ed, args, t)
         }
         "script" => {
             let scene: Value = serde_json::from_str(&describe(ed)).unwrap_or_default();
             let (l, said) = craft::script(args["code"].as_str().ok_or("script needs code")?, &scene)?;
             let said = if said.is_empty() { said } else { format!("\nPrinted:\n{said}") };
             if l.is_empty() { return Ok(Out::Text(format!("The script ran without making any steps.{said}"))); }
-            Ok(Out::Text(perform(ed, &l, "Script step")? + said.as_str()))
+            let t = perform(ed, &l, "Script step")? + said.as_str();
+            glance(ed, args, t)
         }
-        "check_model" => Ok(Out::Text(craft::check(ed).to_string())),
+        "check_model" => Ok(Out::Text(craft::check(ed, 8.0).to_string())),
         "redo" => { ed.redo(); Ok(Out::Text(ed.toast.last().map(|t| t.0.clone()).unwrap_or_default())) }
         "look_around" => {
             let mut e = craft::double(ed, time(args)?);
@@ -79,6 +82,7 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
                 for v in want {
                     let v = craft::VIEWS.iter().find(|x| x.0 == v).ok_or_else(|| format!("There is no view called {v}. There are: {}", craft::VIEWS.map(|v| v.0).join(", ")))?;
                     e.cam.view(v.1, v.2); craft::settle(&mut e); craft::frame(&mut e, only);
+                    craft::fit(&mut e, only, w as f32 / h as f32, &[v.1]);
                     l.push(crate::soft::picture(&e.frame(), w, h)); names.push(v.0);
                 }
             }
@@ -94,6 +98,17 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
     }
 }
 
+/// What was just made, seen from two sides and checked, so an AI needn't ask for either.
+fn glance(ed: &mut Editor, args: &Value, t: String) -> R<Out> {
+    if args["look"] == false || ed.scene.objects.is_empty() { return Ok(Out::Text(t)); }
+    let mut e = craft::double(ed, if ed.scene.objects.iter().any(|o| o.fx.is_some()) { Some(0.6) } else { None });
+    let l: Vec<_> = [craft::VIEWS[4], craft::VIEWS[1]].iter().map(|v| { e.cam.view(v.1, if v.0 == "corner" { 0.32 } else { v.2 }); craft::settle(&mut e); craft::frame(&mut e, None); craft::fit(&mut e, None, 1.2, &[v.1]); crate::soft::picture_at(&e.frame(), 600, 500, false) }).collect();
+    let c = craft::check(ed, 1.5);
+    let mut bad: Vec<String> = c["floating"].as_array().into_iter().flatten().take(8).map(|f| format!("{} floats{}", f["objects"].as_array().map(|o| o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default(), if f["gap"].is_number() { format!(", {} from {}", f["gap"], f["nearest"].as_str().unwrap_or("")) } else { String::new() })).collect();
+    bad.extend(c["problems"].as_array().into_iter().flatten().take(8).map(|p| format!("{} {}", p["object"].as_str().unwrap_or(""), p["problem"].as_str().unwrap_or(""))));
+    let bad = if bad.is_empty() { "No floating parts or holes.".into() } else { format!("Check: {}.", bad.join("; ")) };
+    Ok(Out::Pic(format!("{t}\n{bad}\nThe picture shows the whole scene now from the corner and the right."), jpeg_of(&craft::sheet(&l, 2), 1210)?))
+}
 fn perform(ed: &mut Editor, l: &[Value], word: &str) -> R<String> {
     let steps: Vec<Step> = l.iter().enumerate().map(|(i, v)| Step::deserialize(v).map_err(|e| format!("{word} {}: {e}. Nothing was changed.", i + 1))).collect::<R<_>>()?;
     let n = steps.len();
@@ -188,7 +203,7 @@ fn record(ed: &mut Editor, a: &Value) -> R<Out> {
     let cam = match (vec3(a, "from")?, vec3(a, "at")?) { (Some(x), Some(y)) if x.distance(y) > 1e-3 => Some((x, y)), (None, None) => None, _ => return Err("give both from and at, in different places".into()) };
     let to = match (vec3(a, "to_from")?, vec3(a, "to_at")?) { (None, None) => None, (x, y) => { let c = cam.ok_or("to_from and to_at need from and at")?; Some((x.unwrap_or(c.0), y.unwrap_or(c.1))) } };
     e.cam.set_aspect(size.0 as f32 / size.1 as f32);
-    match cam { Some((x, y)) => craft::aim(&mut e, x, y), None => { if let Some(v) = a["view"].as_str().filter(|v| *v != "current") { let v = craft::VIEWS.iter().find(|x| x.0 == v).ok_or_else(|| format!("There is no view called {v}"))?; e.cam.view(v.1, v.2); craft::settle(&mut e); } if only.is_some() || a["view"].as_str().is_some_and(|v| v != "current") || orbit != 0.0 { craft::frame(&mut e, only); } } }
+    match cam { Some((x, y)) => craft::aim(&mut e, x, y), None => { if let Some(v) = a["view"].as_str().filter(|v| *v != "current") { let v = craft::VIEWS.iter().find(|x| x.0 == v).ok_or_else(|| format!("There is no view called {v}"))?; e.cam.view(v.1, v.2); craft::settle(&mut e); } if only.is_some() || a["view"].as_str().is_some_and(|v| v != "current") || orbit != 0.0 { craft::frame(&mut e, only); let y = e.cam.yaw; let l: Vec<f32> = if orbit == 0.0 { vec![y] } else { (0..13).map(|i| y + (orbit * i as f32 / 12.0).to_radians()).collect() }; craft::fit(&mut e, only, size.0 as f32 / size.1 as f32, &l); } } }
     let loud = a["sound"].as_bool().unwrap_or(true);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || { let _ = tx.send(film(e, Shoot { from, secs, orbit, size, cam, to, loud })); });
@@ -208,7 +223,10 @@ pub fn film(mut e: Editor, s: Shoot) -> R<Done> {
         let k = i as f32 / (n - 1) as f32;
         if e.anim { let f = (s.from + t) * crate::anim::FPS; e.seek(if e.scene.clip.looped && clip > 0.0 { f % clip } else { f.min(clip) }); }
         e.fx_t = (s.from + t) as f64;
-        if let (Some(a), Some(b)) = (s.cam, s.to) { let k = k * k * (3.0 - 2.0 * k); craft::aim(&mut e, a.0.lerp(b.0, k), a.1.lerp(b.1, k)); }
+        if let (Some(a), Some(b)) = (s.cam, s.to) { let k = k * k * (3.0 - 2.0 * k); // Around what it looks at rather than straight across, which would pass too close.
+            let at = a.1.lerp(b.1, k); let (u, v) = (a.0 - a.1, b.0 - b.1); let (r, s) = (u.truncate().length(), v.truncate().length());
+            let from = if r > 1e-3 && s > 1e-3 { let (p, q) = (u.y.atan2(u.x), v.y.atan2(v.x)); let mut d = q - p; let t = std::f32::consts::TAU; d -= (d / t).round() * t; let (g, r) = (p + d * k, r + (s - r) * k); Vec3::new(g.cos() * r, g.sin() * r, u.z + (v.z - u.z) * k) } else { u.lerp(v, k) };
+            craft::aim(&mut e, at + from, at); }
         if s.orbit != 0.0 { let d = e.cam.dist; let at = e.cam.target; e.cam = turn; let (y, p) = (turn.yaw + (s.orbit * i as f32 / n as f32).to_radians(), turn.pitch); e.cam.view(y, p); craft::settle(&mut e); e.cam.dist = d; e.cam.target = at; }
         let p = crate::soft::picture_at(&e.frame(), s.size.0, s.size.1, false);
         out.add(&p)?;
@@ -599,8 +617,11 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
         }
         "sculpt" => {
             if s.shapes.is_empty() || s.shapes.len() > 200 { return Err("give between 1 and 200 shapes".into()); }
-            let m = forge::sculpt(&s.shapes, s.blend.unwrap_or(0.1).clamp(0.0, 100.0), s.detail.unwrap_or(80), s.bumps.filter(|b| b.is_finite()).unwrap_or(0.0).clamp(-100.0, 100.0), s.bump_size.filter(|b| b.is_finite()).unwrap_or(0.5).max(0.01), s.seed.unwrap_or(1))?;
-            put(ed, "Sculpt", m, None, &s)
+            let coat = forge::Coat { base: s.color.clone().unwrap_or("#CCCCCC".into()), soft: s.soft.filter(|x| (0.0..=1000.0).contains(x)), fur: s.fur.filter(|x| x.is_finite()).unwrap_or(0.0).clamp(0.0, 100.0), count: s.count, comb: s.comb.map(|c| sane(c, "comb")).transpose()?.unwrap_or(Vec3::ZERO) };
+            let (m, skin) = forge::sculpt(&s.shapes, s.blend.unwrap_or(0.1).clamp(0.0, 100.0), s.detail.unwrap_or(80), s.bumps.filter(|b| b.is_finite()).unwrap_or(0.0).clamp(-100.0, 100.0), s.bump_size.filter(|b| b.is_finite()).unwrap_or(0.5).max(0.01), s.seed.unwrap_or(1), &coat)?;
+            let id = put(ed, "Sculpt", m, None, &s)?;
+            if let (Some(b), Some(i)) = (skin, id) { for x in &mut ed.scene.get_mut(i).unwrap().mats { x.color = [1.0, 1.0, 1.0, x.color[3]]; if s.roughness.is_none() { x.roughness = 0.85; } x.tex = Some(Arc::new(Tex { name: "Coat".into(), bytes: b.clone(), id: new_id() })); } }
+            Ok(id)
         }
         "loft" => {
             if s.sections.len() > 200 { return Err("that is too many sections".into()); }
@@ -840,7 +861,7 @@ fn half(i: &egui::ColorImage) -> egui::ColorImage {
 #[cfg(test)]
 mod t {
     use super::*;
-    fn go(ed: &mut Editor, v: Value) -> R<String> { match run(ed, "build", &json!({ "steps": v }))? { Out::Text(s) => Ok(s), _ => panic!() } }
+    fn go(ed: &mut Editor, v: Value) -> R<String> { match run(ed, "build", &json!({ "steps": v }))? { Out::Text(s) | Out::Pic(s, _) => Ok(s), _ => panic!() } }
     #[test]
     fn animates_and_lights() {
         let mut e = Editor::new(Scene::default());

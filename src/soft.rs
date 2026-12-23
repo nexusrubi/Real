@@ -217,7 +217,7 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
                         let n = (nm * mix(3)).normalize_or(v);
                         let back = n.dot(v) < 0.0;
                         let (mut a, uv) = (Vec4::from(mt.color), mix(6).truncate());
-                        if let Some(im) = im { let q = |u: f32, n: u32| ((u.rem_euclid(1.0) * n as f32) as u32).min(n - 1); a *= Vec4::from(im.get_pixel(q(uv.x, im.width()), q(uv.y, im.height())).0.map(|c| c as f32 / 255.0)); }
+                        if let Some(im) = im { let q = |u: f32, n: u32| ((u.rem_euclid(1.0) * n as f32) as u32).min(n - 1); a *= Vec4::from(im.get_pixel(q(uv.x, im.width()), q(1.0 - uv.y, im.height())).0.map(|c| c as f32 / 255.0)); }
                         if a.w < 0.05 { return; }
                         let mut c = l.lit(&mt, a.xyz(), p, if back { -n } else { n }, v);
                         if back { c *= 0.8; }

@@ -230,7 +230,7 @@ fn gap(a: &Piece, b: &Piece, near: f32) -> f32 {
     best
 }
 /// Finds parts that float, holes, and skins turned inside out.
-pub fn check(ed: &Editor) -> Value {
+pub fn check(ed: &Editor, secs: f32) -> Value {
     let s = ed.scene.resting();
     let list: Vec<&Object> = s.objects.iter().filter(|o| o.visible && !o.soft()).collect();
     let r = |v: Vec3| v.to_array().map(|x| (x as f64 * 100.0).round() / 100.0);
@@ -269,7 +269,7 @@ pub fn check(ed: &Editor) -> Value {
         for &b in &order[k + 1..] {
             if pieces[b].lo.x > pieces[a].hi.x + near { break; }
             if u.find(a as u32) == u.find(b as u32) || apart(&pieces[a], &pieces[b]) > near { continue; }
-            if t0.elapsed().as_secs() > 8 { partly = true; break; }
+            if t0.elapsed().as_secs_f32() > secs { partly = true; break; }
             if gap(&pieces[a], &pieces[b], near) <= near { u.union(a as u32, b as u32); }
         }
     }
@@ -321,6 +321,28 @@ pub fn aim(e: &mut Editor, from: Vec3, at: Vec3) {
 }
 pub fn settle(e: &mut Editor) { for _ in 0..400 { if !e.cam.tick(0.05) { break; } } }
 pub fn frame(e: &mut Editor, only: Option<u64>) { if let Some((a, b)) = e.scene.bounds(&|o| o.visible && only.is_none_or(|i| i == o.id)) { e.cam.frame(a, b); } settle(e); }
+/// Moves closer or further until everything just fits, seen from each of `yaws`.
+pub fn fit(e: &mut Editor, only: Option<u64>, aspect: f32, yaws: &[f32]) {
+    let mut p: Vec<Vec3> = vec![];
+    let list: Vec<&Object> = e.scene.objects.iter().filter(|o| o.visible && !o.soft() && only.is_none_or(|i| i == o.id)).collect();
+    for o in list { let m = e.scene.eval(o); let k = m.pos.len().div_ceil(300).max(1); let t = o.mat(); p.extend(m.pos.iter().step_by(k).map(|v| t.transform_point3(*v))); }
+    if p.is_empty() { return; }
+    let (y0, p0) = (e.cam.yaw, e.cam.pitch);
+    let mut need = 0.0f32;
+    let mut mid = e.cam.target;
+    for pass in 0..3 {
+        need = 0.0;
+        let mut b = (glam::Vec2::MAX, glam::Vec2::MIN);
+        for y in yaws {
+            e.cam.yaw = *y;
+            let (f, r, u, t) = (e.cam.forward(), e.cam.right(), e.cam.up(), (e.cam.fov * 0.5).tan() * 0.88);
+            for v in &p { let d = *v - mid; let (x, h, z) = (d.dot(r), d.dot(u), d.dot(f)); need = need.max((x.abs() / aspect).max(h.abs()) / t - z); b.0 = b.0.min(glam::Vec2::new(x, h)); b.1 = b.1.max(glam::Vec2::new(x, h)); }
+        }
+        let c = (b.0 + b.1) * 0.5;
+        if pass < 2 { if yaws.len() == 1 { mid += e.cam.right() * c.x + e.cam.up() * c.y; } else { mid.z += c.y; } }
+    }
+    (e.cam.yaw, e.cam.pitch, e.cam.target, e.cam.dist) = (y0, p0, mid, need.max(0.05));
+}
 pub fn sheet(l: &[egui::ColorImage], across: usize) -> egui::ColorImage {
     let [w, h] = l[0].size;
     let (nx, ny) = (across.min(l.len()), l.len().div_ceil(across));
@@ -345,16 +367,16 @@ mod t {
         let mut s = Scene::default();
         s.objects = vec![cube("Floor", Vec3::Z * 0.5, Vec3::new(10., 10., 1.)), cube("Leg", Vec3::new(0., 0., 2.), Vec3::new(0.2, 0.2, 2.0)), cube("Top", Vec3::Z * 3.1, Vec3::new(3., 3., 0.2)), cube("Cup", Vec3::new(1., 1., 3.8), Vec3::splat(0.4)), cube("Inside", Vec3::Z * 0.5, Vec3::splat(0.2))];
         let mut e = Editor::new(s);
-        let v = check(&e);
+        let v = check(&e, 8.0);
         assert!(v["floating"].as_array().unwrap().len() == 1 && v["floating"][0]["objects"][0] == "Cup" && v["floating"][0]["nearest"] == "Top" && (v["floating"][0]["gap"].as_f64().unwrap() - 0.4).abs() < 0.01, "{v}");
         e.scene.objects[3].pos.z -= 0.4;
-        assert!(check(&e)["summary"].as_str().unwrap().starts_with("Clean"));
+        assert!(check(&e, 8.0)["summary"].as_str().unwrap().starts_with("Clean"));
         // Many copies in one mesh are looked at one by one.
         let post = cube("Post", Vec3::ZERO, Vec3::new(0.1, 0.1, 1.0));
         let p: Vec<Vec3> = (0..20).map(|i| Vec3::new(i as f32 * 0.4 - 4.0, 0.0, if i == 2 { 2.0 } else { 1.0 })).collect();
         let (m, _) = copies(&e.scene, &post, &along(&p, false, true)).unwrap();
         e.scene.objects.push(Object::new("Fence", m));
-        let v = check(&e);
+        let v = check(&e, 8.0);
         assert!(v["floating"].as_array().unwrap().iter().filter(|f| f["objects"][0] == "Fence").count() == 1 && v["floating"][0]["note"].is_string(), "{v}");
     }
     #[test]

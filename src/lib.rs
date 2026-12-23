@@ -345,8 +345,8 @@ impl App {
             C::Music => self.music_open = true,
             C::Link => self.link_open = !self.link_open,
             C::Lighting => self.sun_open = !self.sun_open,
-            C::Record => self.media.film_open = !self.media.film_open,
-            C::Sfx => self.media.sounds_open = !self.media.sounds_open,
+            C::Record => { self.sheet = None; self.media.film_open ^= true; },
+            C::Sfx => { self.sheet = None; self.media.sounds_open ^= true; },
             C::AddRef => files::pick(Pick::Reference),
             C::Refs => self.media.hide_refs = !self.media.hide_refs,
             C::Keys => self.keys = !self.keys,
@@ -873,10 +873,14 @@ impl App {
             }
             let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::run(&mut self.ed, &q.tool, &q.args) };
             match r {
-                Ok(agent::Out::Text(s)) => { if !["get_scene", "check_model", "library"].contains(&q.tool.as_str()) { self.away.done += 1; self.away.save = Some(std::time::SystemTime::now()); } if q.tool == "build" || q.tool == "script" { self.ed.say("AI changed the scene"); } self.reply(&q.id, true, s, None); }
+                Ok(out @ (agent::Out::Text(_) | agent::Out::Pic(..))) => {
+                    let (s, i) = match out { agent::Out::Pic(s, i) => (s, Some(i)), agent::Out::Text(s) => (s, None), _ => unreachable!() };
+                    if !["get_scene", "check_model", "library", "look_around", "see_reference"].contains(&q.tool.as_str()) { self.away.done += 1; self.away.save = Some(std::time::SystemTime::now()); }
+                    if q.tool == "build" || q.tool == "script" { self.ed.say("AI changed the scene"); }
+                    self.reply(&q.id, true, s, i);
+                }
                 Ok(agent::Out::Shot) if self.shot.is_none() => self.shot = Some(Shot { id: q.id, at: now + 0.7, asked: false }),
                 Ok(agent::Out::Shot) => self.reply(&q.id, false, "Another picture is being taken. Try again.".into(), None),
-                Ok(agent::Out::Pic(t, i)) => self.reply(&q.id, true, t, Some(i)),
                 Ok(agent::Out::Later(rx)) => self.media.wait(q.id, rx, true),
                 Err(e) => self.reply(&q.id, false, e, None),
             }

@@ -353,9 +353,15 @@ impl Panels {
                 if btn(ui, "Load image…").clicked() { crate::files::pick(crate::files::Pick::Image); }
                 if let Some(p) = crate::files::take(crate::files::Pick::Image) { match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| image::load_from_memory(&b).map(|_| b).map_err(|e| e.to_string())) { Ok(bytes) => { m.tex = Some(std::sync::Arc::new(Tex { name: p.file_name().unwrap_or_default().to_string_lossy().into(), bytes, id: new_id() })); m.color = [1., 1., 1., m.color[3]]; ch = Some("Texture"); } Err(e) => ed.err(format!("Couldn't load that image: {e}")) } } }
         });
+        let mut skin = None;
+        row(ui, "Ready-made", |ui| { ComboBox::from_id_salt("skin").width(ui.available_width() - 8.0).selected_text("Pick a texture").show_ui(ui, |ui| for t in crate::tex::PRESETS { if ui.selectable_label(false, t).clicked() { skin = Some(t); } }); });
         head(ui, "Presets");
         ui.horizontal_wrapped(|ui| for (n, me, ro, gl, al) in [("Plastic", 0.0, 0.45, 0.0, 1.0), ("Metal", 1.0, 0.25, 0.0, 1.0), ("Rubber", 0.0, 0.95, 0.0, 1.0), ("Glass", 0.0, 0.05, 0.0, 0.3), ("Neon", 0.0, 0.5, 1.5, 1.0)] { if btn(ui, n).clicked() { (m.metallic, m.roughness, m.emission, m.color[3]) = (me, ro, gl, al); ch = Some("Material Preset"); } });
         if ed.shading != crate::render::Shading::Material { ui.add_space(6.0); if btn(ui, "Switch to Material view").clicked() { ed.shading = crate::render::Shading::Material; } }
+        if let Some(t) = skin {
+            let l: Vec<_> = ed.sel.iter().filter_map(|i| ed.scene.get(*i)).filter(|o| !o.soft()).map(|o| serde_json::json!({ "op": "texture", "object": o.name, "preset": t })).collect();
+            if let Err(e) = crate::agent::run(ed, "build", &serde_json::json!({ "steps": l, "look": false })) { ed.err(e); }
+        }
         ch
     }
 

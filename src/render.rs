@@ -244,6 +244,8 @@ impl Renderer {
                         let im = image::imageops::flip_vertical(&im);
                         gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, im.width() as i32, im.height() as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&im)));
                         gl.generate_mipmap(glow::TEXTURE_2D);
+                        // The strips of a coat's colors must not run together from afar.
+                        if t.name == "Coat" { gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 3); }
                         for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::REPEAT), (glow::TEXTURE_WRAP_T, glow::REPEAT)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); }
                         Some(id)
                     });

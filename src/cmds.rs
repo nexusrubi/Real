@@ -124,6 +124,10 @@ pub fn table() -> &'static [Cmd] {
         add(C::NonManifold, "Problem edges", ph::WARNING, "Select", EDT, None);
         add(C::Tab, "Toggle Edit mode", ph::VECTOR_THREE, "View", ANY, Some((n, K::Tab)));
         add(C::Sculpt, "Sculpt mode", ph::PAINT_BRUSH, "View", OBJ | EDT, Some((Modifiers::CTRL, K::Tab)));
+        add(C::Record, "Record a video", ph::VIDEO_CAMERA, "View", ANY, None);
+        add(C::Sfx, "Sound effects", ph::SPEAKER_HIGH, "View", ANY, None);
+        add(C::AddRef, "Add reference", ph::IMAGE, "View", ANY, None);
+        add(C::Refs, "Show references", ph::IMAGES, "View", ANY, None);
         add(C::Vfx, "VFX studio", ph::SPARKLE, "View", ANY, None);
         add(C::Anim, "Animator", ph::FILM_STRIP, "View", ANY, None);
         add(C::AddKey, "Add keyframe", ph::DIAMOND, "View", OBJ, Some((n, K::K)));
@@ -155,10 +159,6 @@ pub fn table() -> &'static [Cmd] {
         add(C::Fps, "FPS counter", ph::GAUGE, "View", ANY, None);
         add(C::Sound, "Interface sounds", ph::SPEAKER_HIGH, "View", ANY, None);
         add(C::Music, "Menu music", ph::MUSIC_NOTES, "View", ANY, None);
-        add(C::Record, "Record a video", ph::VIDEO_CAMERA, "View", ANY, None);
-        add(C::Sfx, "Sound effects", ph::SPEAKER_HIGH, "View", ANY, None);
-        add(C::AddRef, "Add reference picture or video", ph::IMAGE, "View", ANY, None);
-        add(C::Refs, "Show references", ph::IMAGES, "View", ANY, None);
         add(C::Link, "Connect an AI", ph::PLUGS_CONNECTED, "View", ANY, None);
         add(C::Panel, "Side panel", ph::SIDEBAR_SIMPLE, "View", ANY, Some((n, K::N)));
         add(C::Prop, "Proportional editing", ph::WAVES, "View", EDT, Some((n, K::O)));

@@ -11,7 +11,7 @@ const connect = async (k) => { const c = new Client({ name: "test", version: "1"
 const app = (k, onAsk) => new Promise((ok, no) => { const w = new WebSocket(`${base.replace("http", "ws")}/app`, { headers: { Authorization: `Bearer ${k}` } }); w.on("open", () => ok(w)); w.on("error", no); w.on("message", (m) => { if (String(m) !== "pong") onAsk(JSON.parse(m), w); }); });
 
 const c = await connect(key);
-assert.deepEqual((await c.listTools()).tools.map((t) => t.name), ["get_scene", "build", "screenshot", "undo"]);
+assert.deepEqual((await c.listTools()).tools.map((t) => t.name), ["get_scene", "build", "screenshot", "look_around", "script", "check_model", "sound", "record_video", "add_reference", "see_reference", "library", "undo", "redo"]);
 let r = await c.callTool({ name: "get_scene", arguments: {} });
 assert.ok(r.isError && r.content[0].text.includes("isn't connected"));
 
@@ -21,6 +21,17 @@ assert.equal(r.content[0].text, 'build:{"steps":[{"op":"add"}]}');
 r = await c.callTool({ name: "screenshot", arguments: {} });
 assert.equal(r.content[0].type, "image");
 await Promise.all(Array.from({ length: 20 }, async (_, i) => assert.equal((await c.callTool({ name: "get_scene", arguments: { i } })).content[0].text, `get_scene:{"i":${i}}`)));
+
+// A file reaches the app whole and in order, ahead of its request, and nothing but public https is fetched.
+{
+  const k = randomBytes(20).toString("hex"), pic = randomBytes(1_500_000);
+  let got = Buffer.alloc(0), at;
+  await app(k, (q, w) => { if (q.part) { at = q.id; got = Buffer.concat([got, Buffer.from(q.part, "base64")]); } else if (q.tool === "add_reference") w.send(JSON.stringify({ id: q.id, ok: at === q.id && got.equals(pic) && !q.args.data, text: q.args.name })); });
+  const f = await connect(k);
+  r = await f.callTool({ name: "add_reference", arguments: { data: `data:image/png;base64,${pic.toString("base64")}`, name: "Fox" } });
+  assert.ok(!r.isError && r.content[0].text === "Fox");
+  for (const url of ["http://example.com/a.png", "https://127.0.0.1/a.png", "https://[::1]/a.png", "https://localhost/a.png", "https://example.com:8443/a.png", "nope"]) assert.ok((await f.callTool({ name: "add_reference", arguments: { url } })).isError, url);
+}
 
 // The app hears who is connecting, and who each later call is from.
 {

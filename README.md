@@ -40,10 +40,13 @@ On a phone, projects save inside the app. Use Save As to put a copy somewhere el
 - **Edit mode:** extrude, inset, bevel, loop cut, straight-line knife, bridge, fill, merge, dissolve, spin, proportional editing, snapping, UV unwrapping
 - **Sculpt mode:** nine brushes, mirroring, masking, remeshing
 - **VFX studio:** twelve effects to start from, such as fire, explosions, magic and rain, each made of particle layers you can tune live, with play, pause and scrubbing
+- **Sound effects:** 24 realistic sounds such as thunder, engines and footsteps, played in time with the animation and saved as WAV
+- **Video:** record the scene with its animation, effects and sounds as an MP4
+- **References:** pin pictures and videos in the studio to work from
 - **Animator:** a timeline with keyframes for every part, nine easings, parts that follow other parts, and joints to turn around. Move a part and it keys itself
 - **Lighting:** time of day, sun, shadows, lamps and spotlights, over a checkered baseplate
 - **Modifiers:** 18, including subdivision surface, mirror, array, boolean, solidify, decimate and remesh
-- **Materials:** color, metal, roughness, glow, opacity and textures
+- **Materials:** color, metal, roughness, glow, opacity, your own textures and 26 ready-made ones
 - **Import:** GLB, GLTF, FBX, OBJ, STL, RBXM, RBXMX
 - **Export:** GLB, FBX, OBJ, STL, RBXM, RBXMX
 
@@ -86,7 +89,7 @@ Effects export to RBXM as ParticleEmitters using Roblox's own particle textures,
 
 ## Build with ChatGPT, Claude or Gemini
 
-Real comes with an MCP server that lets ChatGPT, Claude, Gemini and other AIs see, build, animate, light and make effects in your open project. See [mcp](mcp/README.md).
+Real comes with an MCP server that lets ChatGPT, Claude, Gemini and other AIs build in your open project. They can sculpt creatures with blended colors and fur, write scripts for big or exact builds, animate, light, make textures, effects and sounds, film the result and watch it back, work from reference pictures and videos, and check their models for floating parts and holes. See [mcp](mcp/README.md).
 
 ## Convert without opening a window
 

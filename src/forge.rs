@@ -6,7 +6,7 @@ use serde::Deserialize;
 #[derive(Clone, Copy, PartialEq, Debug, Default, Deserialize)]
 pub enum Form { #[default] Ball, Limb, Box, Cylinder, Ring }
 #[derive(Clone, Copy, PartialEq, Debug, Default, Deserialize)]
-pub enum How { #[default] Add, Cut, Keep }
+pub enum How { #[default] Add, Cut, Keep, /** Leaves the shape alone and only colors what is inside. */ Paint }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Blob {
@@ -22,8 +22,11 @@ pub struct Blob {
     pub round: f32,
     /// Also made on the other side of x = 0.
     pub mirror: bool,
+    pub color: Option<String>,
+    /// Length of the fur here, times the coat's.
+    pub fur: Option<f32>,
 }
-impl Default for Blob { fn default() -> Self { Blob { form: Form::Ball, how: How::Add, at: Vec3::ZERO, to: None, size: Vec3::ONE, rotation: Vec3::ZERO, radius: 0.2, end_radius: None, blend: None, round: 0.0, mirror: false } } }
+impl Default for Blob { fn default() -> Self { Blob { form: Form::Ball, how: How::Add, at: Vec3::ZERO, to: None, size: Vec3::ONE, rotation: Vec3::ZERO, radius: 0.2, end_radius: None, blend: None, round: 0.0, mirror: false, color: None, fur: None } } }
 
 struct Sh { b: Blob, q: Quat, lo: Vec3, hi: Vec3, k: f32 }
 fn dist(s: &Sh, p: Vec3) -> f32 {
@@ -49,8 +52,21 @@ fn dist(s: &Sh, p: Vec3) -> f32 {
 }
 fn melt(a: f32, b: f32, k: f32) -> f32 { if k <= 1e-6 { return a.min(b); } let h = (k - (a - b).abs()).max(0.0) / k; a.min(b) - h * h * k * 0.25 }
 
+/// Colors and fur over a sculpted skin.
+#[derive(Default)]
+pub struct Coat { pub base: String, /** How gently colors run into each other. */ pub soft: Option<f32>, pub fur: f32, pub count: Option<usize>, /** The way the fur lies. */ pub comb: Vec3 }
+const WIDE: u32 = 128; const TALL: u32 = 16;
+fn hex(s: &str) -> Result<[f32; 3], String> { let h = s.trim_start_matches('#'); let n = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).ok_or_else(|| format!("\"{s}\" isn't a hex color"))?; Ok([(n >> 16) as f32, (n >> 8 & 255) as f32, (n & 255) as f32]) }
+/// Every pair of colors gets a strip that runs from one to the other, darker at one edge and lighter at the other.
+fn palette(c: &[[f32; 3]]) -> Vec<u8> {
+    let rows: Vec<_> = (0..c.len()).flat_map(|a| (a..c.len()).map(move |b| (a, b))).collect();
+    let i = image::RgbImage::from_fn(WIDE, TALL * rows.len() as u32, |x, y| { let (a, b) = rows[(y / TALL) as usize]; let t = x as f32 / (WIDE - 1) as f32; let l = 0.55 + 0.75 * ((y % TALL) as f32 + 0.5) / TALL as f32; image::Rgb([0, 1, 2].map(|k| ((c[a][k] + (c[b][k] - c[a][k]) * t) * l + (l - 1.0).max(0.0) * 26.0).clamp(0.0, 255.0) as u8)) });
+    let mut o = vec![];
+    i.write_to(&mut std::io::Cursor::new(&mut o), image::ImageFormat::Png).unwrap();
+    o
+}
 /// Blends the shapes and wraps them in one skin. `detail` is the number of cells along the longest side.
-pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, seed: u32) -> Result<Mesh, String> {
+pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, seed: u32, coat: &Coat) -> Result<(Mesh, Option<Vec<u8>>), String> {
     let mut v = vec![];
     for (i, b) in l.iter().enumerate() {
         let ok = b.at.is_finite() && b.size.is_finite() && b.rotation.is_finite() && b.to.is_none_or(|t| t.is_finite()) && [b.radius, b.end_radius.unwrap_or(0.1), b.round, b.blend.unwrap_or(0.0)].iter().all(|x| x.is_finite() && (0.0..=1e4).contains(x)) && b.at.abs().max_element() < 1e4;
@@ -89,6 +105,7 @@ pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, s
                 How::Add => if far - s.k < f { f = melt(f, dist(s, p), s.k); },
                 How::Cut => if -far + s.k > f { f = -melt(-f, dist(s, p), s.k); },
                 How::Keep => f = -melt(-f, -dist(s, p), s.k),
+                How::Paint => {}
             }
         }
         if bumps != 0.0 && f.abs() < h * 4.0 + bumps.abs() * 2.0 { let q = p / bump_size.max(1e-3); f -= bumps * (noise3(q, seed) + noise3(q * 2.1, seed + 7) * 0.5 + noise3(q * 4.3, seed + 19) * 0.25) / 1.75; }
@@ -100,8 +117,84 @@ pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, s
     if m.faces.is_empty() { return Err("nothing was left of the shapes".into()); }
     // Pull every point onto the true surface, which keeps small features crisp.
     for p in &mut m.pos { for _ in 0..3 { let f = at(*p); let e = h * 0.25; let n = Vec3::new(at(*p + Vec3::X * e) - f, at(*p + Vec3::Y * e) - f, at(*p + Vec3::Z * e) - f) / e; let q = n.length_squared(); if q < 0.05 { break; } let s = n * (f / q); *p -= s.clamp_length_max(h * 0.5); } }
-    ops::uv_box(&mut m, None, 1.0 / (hi - lo).max_element());
-    Ok(m)
+    if v.iter().all(|s| s.b.color.is_none()) && coat.fur <= 0.0 { ops::uv_box(&mut m, None, 1.0 / (hi - lo).max_element()); return Ok((m, None)); }
+    let mut names: Vec<String> = vec![coat.base.to_uppercase()];
+    let of: Vec<Option<usize>> = v.iter().map(|s| s.b.color.as_ref().map(|c| { let c = c.to_uppercase(); names.iter().position(|n| *n == c).unwrap_or_else(|| { names.push(c); names.len() - 1 }) })).collect();
+    if names.len() > 10 { return Err("one sculpt can have 10 colors at most".into()); }
+    let cols = names.iter().map(|n| hex(n)).collect::<Result<Vec<_>, _>>()?;
+    let soft = coat.soft.unwrap_or(blend * 0.3).max(h * 0.8);
+    // How much of each color, and how long the fur, at a point of the skin.
+    let mix = |p: Vec3| -> ([f32; 10], f32) {
+        let d: Vec<f32> = v.iter().map(|s| dist(s, p)).collect();
+        let near = v.iter().zip(&d).filter(|(s, _)| s.b.how == How::Add).fold(f32::MAX, |a, x| a.min(*x.1));
+        let (mut w, mut all, mut fur) = ([0.0f32; 10], 0.0, 0.0);
+        for (i, s) in v.iter().enumerate().filter(|x| x.1.b.how == How::Add) { let k = (-(d[i] - near) / soft).exp(); w[of[i].unwrap_or(0)] += k; fur += k * s.b.fur.unwrap_or(1.0); all += k; }
+        w.iter_mut().for_each(|x| *x /= all); fur /= all;
+        for (i, s) in v.iter().enumerate().filter(|x| matches!(x.1.b.how, How::Paint | How::Cut)) {
+            let t = ((-d[i] / soft + if s.b.how == How::Cut { 1.0 } else { 0.5 }).clamp(0.0, 1.0)).powi(2); let t = t * (3.0 - 2.0 * t.sqrt());
+            if let Some(c) = of[i] { w.iter_mut().for_each(|x| *x *= 1.0 - t); w[c] += t; }
+            if let Some(k) = s.b.fur { fur += (k - fur) * t; }
+        }
+        (w, fur.clamp(0.0, 5.0))
+    };
+    let n = cols.len();
+    let rows = (n * (n + 1) / 2) as f32;
+    // `light` runs from 0, dark, to 1.
+    let place = |w: &[&[f32; 10]], light: &[f32], f: &mut Face| {
+        let mut s: Vec<(f32, usize)> = (0..n).map(|c| (w.iter().map(|x| x[c]).sum(), c)).collect();
+        s.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let (a, b) = if n == 1 { (0, 0) } else { (s[0].1.min(s[1].1), s[0].1.max(s[1].1)) };
+        let row = (a * n - a * (a + 1) / 2 + b) as f32;
+        for (k, uv) in f.uv.iter_mut().enumerate() { let t = if a == b { 0.0 } else { w[k][b] / (w[k][a] + w[k][b]).max(1e-6) }; *uv = Vec2::new((0.5 + t * (WIDE as f32 - 1.0)) / WIDE as f32, 1.0 - (row + 0.06 + 0.88 * light[k].clamp(0.0, 1.0)) / rows); }
+    };
+    let all: Vec<([f32; 10], f32)> = std::thread::scope(|s| m.pos.chunks(m.pos.len() / cpu + 1).map(|c| { let mix = &mix; s.spawn(move || c.iter().map(|p| mix(*p)).collect::<Vec<_>>()) }).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect());
+    let size = (hi - lo).max_element();
+    // Uneven tone, as skin and fur have.
+    let tone = |p: Vec3| 0.55 + 0.1 * noise3(p / size * 14.0, seed + 3) + 0.07 * noise3(p / size * 60.0, seed + 5);
+    for f in &mut m.faces { let id: Vec<usize> = f.v.iter().map(|i| *i as usize).collect(); let w: Vec<&[f32; 10]> = id.iter().map(|i| &all[*i].0).collect(); let l: Vec<f32> = id.iter().map(|i| tone(m.pos[*i])).collect(); place(&w, &l, f); }
+    if coat.fur > 0.0 {
+        let tris: Vec<([u32; 3], f32)> = m.faces.iter().flat_map(|f| (1..f.v.len() - 1).map(|k| [f.v[0], f.v[k], f.v[k + 1]])).map(|t| { let [a, b, c] = t.map(|i| m.pos[i as usize]); (t, (b - a).cross(c - a).length() * 0.5) }).collect();
+        let area: f32 = tris.iter().map(|t| t.1).sum();
+        let many = coat.count.unwrap_or((area / (coat.fur * 0.16).powi(2)) as usize).clamp(1, 30000);
+        let (each, mut left) = (area / many as f32, 0.0);
+        let mut r = { let mut k = 0u32; move || { k += 1; ops::hash(k, seed.wrapping_add(901)) } };
+        let comb = coat.comb.normalize_or(Vec3::new(0.0, 1.0, -0.5).normalize());
+        for (t, a) in tris {
+            left += a / each;
+            while left > 0.0 {
+                if r() > left { left = 0.0; break; }
+                left -= 1.0;
+                let [a, b, c] = t.map(|i| m.pos[i as usize]);
+                let (mut x, mut y) = (r(), r()); if x + y > 1.0 { (x, y) = (1.0 - x, 1.0 - y); }
+                let p = a + (b - a) * x + (c - a) * y;
+                let nrm = (b - a).cross(c - a).normalize_or(Vec3::Z);
+                let (w, k) = mix(p);
+                let len = coat.fur * k * (0.65 + 0.7 * r());
+                if len < coat.fur * 0.06 { continue; }
+                // Lies along the skin and lifts a little toward its tip.
+                let flat = (comb - nrm * comb.dot(nrm)).normalize_or(nrm.any_orthonormal_vector());
+                let side = nrm.cross(flat);
+                let turn = (r() - 0.5) * 0.7;
+                let (go, side) = ((flat * turn.cos() + side * turn.sin()), (side * turn.cos() - flat * turn.sin()));
+                let lift = 0.16 + 0.22 * r();
+                let wide = len * (0.055 + 0.035 * r());
+                let tip = p + go * len + nrm * len * lift * 0.7;
+                let root = p - nrm * len * 0.05 - go * len * 0.1;
+                let at = m.pos.len() as u32;
+                // Fine and flat, so the light falls on it as on the skin below.
+                m.pos.extend([root - side * wide, root + nrm * wide * 0.9, root + side * wide, tip]);
+                let shade = tone(p) - 0.1 + 0.22 * r();
+                for (v, l) in [(&[0u32, 1, 3][..], &[-0.1f32, -0.02, 0.2][..]), (&[1, 2, 3], &[-0.02, -0.1, 0.2]), (&[2, 0, 3], &[-0.05, -0.05, 0.1]), (&[2, 1, 0], &[-0.1; 3])] {
+                    let mut f = Face::new(&v.iter().map(|i| at + i).rev().collect::<Vec<_>>());
+                    f.smooth = true;
+                    let l: Vec<f32> = l.iter().rev().map(|x| shade + x).collect();
+                    place(&vec![&w; v.len()], &l, &mut f);
+                    m.faces.push(f);
+                }
+            }
+        }
+    }
+    Ok((m, Some(palette(&cols))))
 }
 fn noise3(p: Vec3, s: u32) -> f32 {
     let (i, f) = (p.floor(), p - p.floor());
@@ -231,23 +324,23 @@ mod t {
     fn blends_cuts_and_closes() {
         let ball = |x: f32| Blob { at: Vec3::X * x, size: Vec3::splat(2.0), ..Default::default() };
         let t = std::time::Instant::now();
-        let one = sculpt(&[ball(0.0)], 0.0, 60, 0.0, 1.0, 0).unwrap();
+        let one = sculpt(&[ball(0.0)], 0.0, 60, 0.0, 1.0, 0, &Coat::default()).unwrap().0;
         one.check();
         assert!(one.is_closed() && (one.volume() - 4.18879).abs() < 0.03, "{}", one.volume());
         assert!(one.pos.iter().all(|p| (p.length() - 1.0).abs() < 0.01));
-        let two = sculpt(&[ball(-0.9), ball(0.9)], 0.6, 90, 0.0, 1.0, 0).unwrap();
+        let two = sculpt(&[ball(-0.9), ball(0.9)], 0.6, 90, 0.0, 1.0, 0, &Coat::default()).unwrap().0;
         assert!(two.is_closed() && two.islands().1 == 1 && two.volume() > 7.5);
-        let cut = sculpt(&[ball(0.0), Blob { form: Form::Cylinder, how: How::Cut, size: Vec3::new(0.8, 0.8, 4.0), ..Default::default() }], 0.0, 80, 0.0, 1.0, 0).unwrap();
+        let cut = sculpt(&[ball(0.0), Blob { form: Form::Cylinder, how: How::Cut, size: Vec3::new(0.8, 0.8, 4.0), ..Default::default() }], 0.0, 80, 0.0, 1.0, 0, &Coat::default()).unwrap().0;
         assert!(cut.is_closed() && cut.volume() < one.volume() - 0.8);
-        let half = sculpt(&[ball(0.0), Blob { form: Form::Box, how: How::Keep, at: Vec3::Z * 2.0, size: Vec3::splat(4.0), ..Default::default() }], 0.0, 60, 0.0, 1.0, 0).unwrap();
+        let half = sculpt(&[ball(0.0), Blob { form: Form::Box, how: How::Keep, at: Vec3::Z * 2.0, size: Vec3::splat(4.0), ..Default::default() }], 0.0, 60, 0.0, 1.0, 0, &Coat::default()).unwrap().0;
         assert!((half.volume() - 2.09).abs() < 0.08, "{}", half.volume());
-        let rock = sculpt(&[ball(0.0)], 0.0, 80, 0.2, 0.5, 3).unwrap();
+        let rock = sculpt(&[ball(0.0)], 0.0, 80, 0.2, 0.5, 3, &Coat::default()).unwrap().0;
         assert!(rock.edge_faces().values().all(|f| f.len() % 2 == 0), "no holes");
-        let arms = sculpt(&[ball(0.0), Blob { form: Form::Limb, at: Vec3::X * 0.5, to: Some(Vec3::new(3.0, 0.0, 1.0)), radius: 0.3, end_radius: Some(0.1), mirror: true, ..Default::default() }], 0.3, 100, 0.0, 1.0, 0).unwrap();
+        let arms = sculpt(&[ball(0.0), Blob { form: Form::Limb, at: Vec3::X * 0.5, to: Some(Vec3::new(3.0, 0.0, 1.0)), radius: 0.3, end_radius: Some(0.1), mirror: true, ..Default::default() }], 0.3, 100, 0.0, 1.0, 0, &Coat::default()).unwrap().0;
         let (a, b) = arms.bounds();
         assert!(arms.islands().1 == 1 && (a.x + b.x).abs() < 0.02 && b.x > 3.0, "{a} {b}");
         println!("sculpted 6 in {:?}", t.elapsed());
-        assert!(sculpt(&[Blob { how: How::Cut, ..Default::default() }], 0.0, 30, 0.0, 1.0, 0).is_err());
+        assert!(sculpt(&[Blob { how: How::Cut, ..Default::default() }], 0.0, 30, 0.0, 1.0, 0, &Coat::default()).is_err());
     }
     #[test]
     fn sweeps_and_lofts() {

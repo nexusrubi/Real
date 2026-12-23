@@ -49,9 +49,16 @@ Then ask for something, such as "build a small house in Real and check how it lo
 | Tool | What it does |
 |---|---|
 | `get_scene` | Lists the objects with their position, size, color and modifiers |
-| `build` | Models meshes, outlines, turned shapes, pipes and text; extrudes, moves, colors, cuts, copies and deletes. Makes and tunes particle effects. Attaches and animates parts, and sets the lighting. One call is one undo |
-| `screenshot` | Takes a picture of the 3D view, at any moment of an animation or effect |
-| `undo` | Undoes the last change |
+| `build` | Up to 200 steps at once: meshes, sculpting with blended colors and fur, bodies, tracks, textures, effects, animation and lighting. Answers with a picture and a list of floating parts and holes. One call is one undo |
+| `script` | Runs a short program that makes up to 5000 steps. It can only build: no files, no internet, and it is stopped if it runs too long |
+| `check_model` | Finds parts that float, holes and meshes turned inside out |
+| `look_around` | Pictures from several sides, or from any spot, without moving your view |
+| `screenshot` | A picture of the 3D view, at any moment of an animation or effect |
+| `sound` | Makes a realistic sound effect and puts it into the animation |
+| `record_video` | Films the scene with sound, for you to save, and shows the AI moments from it |
+| `add_reference`, `see_reference` | Pins a picture or video in the studio and looks at it. Files from the internet are fetched by the Worker, not by your device |
+| `library` | Lists the ready-made textures, sounds, effects and motions |
+| `undo`, `redo` | Steps back and forward |
 
 The AI can't open, save or export files on your computer through this.
 

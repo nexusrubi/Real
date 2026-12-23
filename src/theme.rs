@@ -127,7 +127,7 @@ pub fn tool(ui: &mut Ui, g: &str, name: &str, on: bool, size: Vec2, tip: &str) -
 /// Pick one of a few, sized to its words.
 pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, id: &str, cur: T, items: &[(T, String, &str)], h: f32) -> Option<T> {
     let f = font(13.5);
-    let ws = items.iter().map(|i| ui.painter().layout_no_wrap(i.1.clone(), f.clone(), TEXT).size().x + 22.0).collect();
+    let ws = items.iter().map(|i| ui.painter().layout_no_wrap(i.1.clone(), f.clone(), TEXT).size().x + if ui.ctx().screen_rect().width() < 430.0 { 14.0 } else { 22.0 }).collect();
     switch(ui, id, cur, &items.iter().map(|i| (i.0, i.1.as_str(), i.2)).collect::<Vec<_>>(), ws, h)
 }
 /// Equal tabs across the full width.
