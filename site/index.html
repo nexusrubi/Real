@@ -71,16 +71,16 @@ footer span{margin-right:auto;padding-block:10px}
 
 <section id="download">
  <h2>Download</h2>
- <p>Version 1.0.0</p>
+ <p>Version <span class="v">1.0.0</span></p>
  <div class="get">
   <div><h3>Android</h3><p>Android 8 or newer</p>
-   <a class="btn" href="https://github.com/nexusrubi/Real/releases/download/v1.0.0/Real.apk">Download APK</a>
+   <a class="btn" href="https://github.com/nexusrubi/Real/releases/latest/download/Real.apk">Download APK</a>
    <p>Open the file, then allow installs from your browser if Android asks.</p></div>
   <div><h3>iPhone and iPad</h3><p>iOS 14 or newer</p>
-   <a class="btn" href="https://github.com/nexusrubi/Real/releases/download/v1.0.0/Real.ipa">Download IPA</a>
+   <a class="btn" href="https://github.com/nexusrubi/Real/releases/latest/download/Real.ipa">Download IPA</a>
    <p>It isn't signed by Apple, so install it with a sideloading app such as AltStore or Sideloadly.</p></div>
   <div><h3>Windows</h3><p>64-bit, with OpenGL 3.3</p>
-   <a class="btn" href="https://github.com/nexusrubi/Real/releases/download/v1.0.0/Real.exe">Download EXE</a>
+   <a class="btn" href="https://github.com/nexusrubi/Real/releases/latest/download/Real.exe">Download EXE</a>
    <p>There is nothing to install. If Windows warns that it doesn't know the app, choose More info, then Run anyway.</p></div>
  </div>
 </section>
@@ -104,5 +104,11 @@ footer span{margin-right:auto;padding-block:10px}
  <img class="shot" loading="lazy" src="img/approve.webp" width="390" height="844" alt="Real asking whether ChatGPT may connect, with Approve and Cancel buttons">
 </section>
 </main>
-<footer><span>Real 1.0.0</span><a href="https://github.com/nexusrubi/Real/releases">All versions</a><a href="https://github.com/nexusrubi/Real">Source code</a></footer>
+<footer><span>Real <span class="v" style="margin:0">1.0.0</span></span><a href="https://github.com/nexusrubi/Real/releases">All versions</a><a href="https://github.com/nexusrubi/Real">Source code</a></footer>
+<script>
+// The buttons always get the newest release, so show its number too.
+fetch("https://api.github.com/repos/nexusrubi/Real/releases/latest").then((r) => r.ok ? r.json() : 0).then((r) => {
+ if (r && /^v[\d.]+$/.test(r.tag_name)) for (const e of document.querySelectorAll(".v")) e.textContent = r.tag_name.slice(1);
+}).catch(() => {});
+</script>
 </html>
