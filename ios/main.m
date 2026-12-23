@@ -11,7 +11,13 @@
 // What the build test reads. Silent on real devices.
 #if TARGET_OS_SIMULATOR
 #import <notify.h>
-#define NOTE(...) NSLog(__VA_ARGS__)
+#import <stdio.h>
+static void note(NSString *s) {
+    static FILE *f; static double t0;
+    if (!f) { f = fopen([NSTemporaryDirectory() stringByAppendingPathComponent:@"notes.txt"].UTF8String, "a"); t0 = CACurrentMediaTime(); }
+    if (f) { fprintf(f, "%8.2f %s\n", CACurrentMediaTime() - t0, s.UTF8String); fflush(f); }
+}
+#define NOTE(...) note([NSString stringWithFormat:__VA_ARGS__])
 #else
 #define NOTE(...)
 #endif
@@ -133,7 +139,7 @@ void real_report(const char *s);
 // A call or an alarm stops the silence.
 - (void)cut:(NSNotification *)n { if (self.work && [n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded) { [AVAudioSession.sharedInstance setActive:YES error:nil]; [self.hush play]; } }
 - (void)back {
-    NOTE(@"back");
+    NOTE(@"back, state %ld", (long)UIApplication.sharedApplication.applicationState);
     if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
     [self rest];
     // The system may have taken the picture's memory while the app was away, so ask for it anew.
@@ -167,7 +173,14 @@ void real_report(const char *s);
 }
 - (void)tick { if (!self.view.window || UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return; if (self.screen.dirty || CACurrentMediaTime() >= self.next) { self.screen.dirty = NO; [self.screen display]; } }
 - (void)glkView:(GLKView *)v drawInRect:(CGRect)r {
+#if TARGET_OS_SIMULATOR
+    double was = CACurrentMediaTime();
+#endif
     int f = real_frame();
+#if TARGET_OS_SIMULATOR
+    static int seen; static double last; double now = CACurrentMediaTime();
+    if (now - was > 0.5 || now - last > 5 || seen++ < 3) { NOTE(@"frame %d took %.2f", seen, now - was); last = now; }
+#endif
     self.next = CACurrentMediaTime() + (f & 1023) / 1000.0;
     self.stay = (f & 2048) != 0;
     BOOL want = (f & 1024) != 0;
