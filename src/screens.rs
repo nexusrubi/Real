@@ -129,7 +129,7 @@ pub fn loading(ui: &mut Ui, tex: TextureId, t: f32, done: f32, what: &str) -> bo
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub enum MenuAct { New(Start), Open, Import, Sketchfab, Recent(String), Quit }
+pub enum MenuAct { New(Start), Open, Import, Recent(String), Quit }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Start { Cube, Empty, Sculpt, Parts }
 
@@ -143,45 +143,49 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
     ribbons(&p, r, t, ease(t / 1.4), lean);
     let narrow = r.width() < 860.0;
     let pad = (r.width() * 0.075).clamp(24.0, 130.0);
-    let short = (r.height() / 760.0).clamp(0.62, 1.0);
+    let short = if narrow { 0.72 } else { (r.height() / 760.0).clamp(0.62, 1.0) };
     let x = r.left() + pad;
     let mut out = None;
     // Everything arrives in a short cascade.
     let enter = |i: f32| ease((t - 0.08 - i * 0.055) / 0.55);
-    let top = r.center().y - 300.0 * short;
+    let top = if narrow { r.top() + 22.0 } else { r.center().y - 300.0 * short };
     let ls = 150.0 * short;
     logo(&p, tex, Rect::from_min_size(pos2(x - ls * 0.11, top) + lean * 5.0, Vec2::splat(ls)), ease(t / 0.9), t, fade(Color32::WHITE, ease(t / 0.5)));
     p.text(pos2(x + (1.0 - enter(1.0)) * -30.0 - 3.0, top + ls + 50.0 * short) + lean * 2.5, Align2::LEFT_CENTER, "Real", wide(70.0 * short), fade(Color32::WHITE, enter(1.0)));
     let mut y = top + ls + 118.0 * short;
-    let rows = [(ph::PLUS, "New project", MenuAct::New(Start::Cube)), (ph::FOLDER_OPEN, "Open project", MenuAct::Open), (ph::DOWNLOAD_SIMPLE, "Import a model", MenuAct::Import), (ph::GLOBE_HEMISPHERE_WEST, "Browse Sketchfab", MenuAct::Sketchfab), (ph::POWER, "Quit", MenuAct::Quit)];
+    let rows = [(ph::PLUS, "New project", MenuAct::New(Start::Cube)), (ph::FOLDER_OPEN, "Open project", MenuAct::Open), (ph::DOWNLOAD_SIMPLE, "Import a model", MenuAct::Import), (ph::POWER, "Quit", MenuAct::Quit)];
     for (i, (g, s, a)) in rows.into_iter().enumerate() {
         let e = enter(2.0 + i as f32);
-        let h = 46.0 * short;
+        if narrow && a == MenuAct::Quit { continue; }
+        let h = if narrow { 46.0 } else { 46.0 * short };
+        let col = tint(g);
         let w = if narrow { r.width() - pad * 2.0 } else { 310.0 };
         let rc = Rect::from_min_size(pos2(x, y), vec2(w, h));
         let q = ui.interact(rc, ui.id().with(("menu", i)), Sense::click());
         q.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, s));
         let o = ui.ctx().animate_bool_with_time(q.id, q.hovered() || q.has_focus(), 0.16);
         let dx = (1.0 - e) * -46.0;
-        // A white plate wipes in from the left on hover.
+        // A plate in the icon's colour wipes in from the left on hover.
         let plate = Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2((w + 16.0) * ease(o), h));
-        p.with_clip_rect(plate).rect_filled(Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2(w + 16.0, h)), 12.0, Color32::WHITE);
-        let c = mix(if i == 0 { Color32::WHITE } else { Color32::from_gray(200) }, Color32::BLACK, ease(o * 1.3));
-        p.text(rc.left_center() + vec2(dx + 13.0 + o * 6.0, 0.0), Align2::CENTER_CENTER, g, font(21.0 * short), fade(c, e));
-        p.text(rc.left_center() + vec2(dx + 40.0 + o * 6.0, 0.0), Align2::LEFT_CENTER, s, font(20.0 * short), fade(c, e));
-        p.text(rc.right_center() + vec2(dx - 18.0 - (1.0 - o) * 14.0, 0.0), Align2::CENTER_CENTER, ph::ARROW_RIGHT, font(18.0 * short), fade(Color32::BLACK, o));
+        let full = Rect::from_min_size(rc.min + vec2(dx - 16.0, 0.0), vec2(w + 16.0, h));
+        p.with_clip_rect(plate).add(cut(full.shrink(0.5), 11.0, fade(col, 0.15), Stroke::new(1.0, fade(col, 0.7))));
+        let c = mix(if i == 0 { Color32::WHITE } else { Color32::from_gray(205) }, Color32::WHITE, o);
+        glyph(&p, rc.left_center() + vec2(dx + 13.0 + o * 6.0, 0.0), g, 25.0 * short.max(0.9), fade(col, e));
+        p.text(rc.left_center() + vec2(dx + 40.0 + o * 6.0, 0.0), Align2::LEFT_CENTER, s, font(20.0 * short.max(0.9)), fade(c, e));
+        p.text(rc.right_center() + vec2(dx - 18.0 - (1.0 - o) * 14.0, 0.0), Align2::CENTER_CENTER, ph::ARROW_RIGHT, font(18.0 * short), fade(col, o));
         if q.clicked() { out = Some(a); }
         if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         y += h + 4.0;
     }
-    if !narrow {
-        let cw = ((r.width() - pad * 2.0 - 380.0).min(540.0) - 14.0) / 2.0;
-        let ch = 196.0 * short;
+    let room = ((r.bottom() - y - 100.0) / 2.0).min(170.0);
+    if !narrow || room > 90.0 {
+        let cw = (if narrow { r.width() - pad * 2.0 } else { (r.width() - pad * 2.0 - 380.0).min(540.0) } - 14.0) / 2.0;
+        let ch = if narrow { room } else { 196.0 * short };
         let cx = r.right() - pad - cw * 2.0 - 14.0;
-        let mut cy = top + 10.0 * short;
+        let mut cy = if narrow { y + 22.0 } else { top + 10.0 * short };
         p.text(pos2(cx, cy), Align2::LEFT_CENTER, "Start with", wide(13.5), fade(TEXT, enter(3.0)));
         cy += 24.0;
-        let cards = [(Start::Cube, "Cube", "A block to shape"), (Start::Parts, "Roblox parts", "Block, wedge, ball, cylinder"), (Start::Sculpt, "Sculpt", "A soft ball of clay"), (Start::Empty, "Empty", "Nothing but the grid")];
+        let cards = [(Start::Cube, "Cube", "A block to shape"), (Start::Parts, "Roblox parts", "Block, wedge, ball"), (Start::Sculpt, "Sculpt", "A soft ball of clay"), (Start::Empty, "Empty", "Nothing but the grid")];
         for (i, (st, n, d)) in cards.into_iter().enumerate() {
             let e = enter(3.5 + i as f32);
             let rc = Rect::from_min_size(pos2(cx + (i % 2) as f32 * (cw + 14.0), cy + (i / 2) as f32 * (ch + 14.0)), vec2(cw, ch));
@@ -191,7 +195,7 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
             let b = rc.translate(vec2(0.0, (1.0 - e) * 40.0 - o * 4.0));
             let b = b.translate(lean * -3.0);
             if o > 0.0 { p.add(Shadow { offset: [0, 14], blur: 40, spread: 0, color: fade(HOT, 0.13 * o) }.as_shape(b, 12.0)); }
-            p.rect_filled(b, 12.0, fade(Color32::from_rgb(11, 11, 12), e));
+            p.rect_filled(b, 12.0, fade(BG, e));
             let inside = p.with_clip_rect(b.shrink(1.0));
             // Light pools under the pointer.
             let spot = ui.input(|i| i.pointer.hover_pos()).filter(|_| q.hovered()).unwrap_or(b.center());
@@ -203,17 +207,17 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
             p.rect_stroke(b, 12.0, Stroke::new(1.0, fade(mix(Color32::from_rgb(38, 38, 42), HOT, o), e)), StrokeKind::Inside);
             let mut m = Mesh::default();
             let f = Rect::from_min_max(pos2(b.left() + 2.0, b.bottom() - 66.0), b.right_bottom() - vec2(2.0, 12.0));
-            for (q, a) in [(f.left_top(), 0.0), (f.right_top(), 0.0), (f.right_bottom(), 0.9), (f.left_bottom(), 0.9)] { m.colored_vertex(q, fade(Color32::from_rgb(11, 11, 12), a * e)); }
+            for (q, a) in [(f.left_top(), 0.0), (f.right_top(), 0.0), (f.right_bottom(), 0.9), (f.left_bottom(), 0.9)] { m.colored_vertex(q, fade(BG, a * e)); }
             m.add_triangle(0, 1, 2); m.add_triangle(0, 2, 3);
             p.add(m);
             p.text(b.left_bottom() + vec2(16.0, -35.0), Align2::LEFT_CENTER, n, bold(17.0), fade(TEXT, e));
-            p.text(b.left_bottom() + vec2(16.0, -16.0), Align2::LEFT_CENTER, d, font(13.0), fade(DIM, e));
+            p.text(b.left_bottom() + vec2(16.0, -16.0), Align2::LEFT_CENTER, d, font(if narrow { 11.5 } else { 13.0 }), fade(DIM, e));
             p.text(b.right_bottom() + vec2(-22.0 - (1.0 - o) * 8.0, -26.0), Align2::CENTER_CENTER, ph::ARROW_RIGHT, font(17.0), fade(HOT, o));
             if q.clicked() { out = Some(MenuAct::New(st)); }
             if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         }
         cy += 2.0 * (ch + 14.0) + 16.0;
-        if !recent.is_empty() {
+        if !recent.is_empty() && !narrow {
             p.text(pos2(cx, cy), Align2::LEFT_CENTER, "Recent", wide(13.5), fade(TEXT, enter(8.0)));
             cy += 18.0;
             for (i, f) in recent.iter().take(4).enumerate() {
@@ -232,13 +236,14 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String]) -> Option<Me
         }
     }
     // One useful tip at a time along the foot.
+    const TOUCH: [&str; 3] = ["Drag with one finger to look around", "Pinch to zoom, two fingers to pan", "Double-tap a shape to edit it"];
     const TIPS: [&str; 6] = ["Press F3 to search every command", "Drag the joystick to fly around your scene", "Press Tab to edit a shape's points, edges and faces", "Drop a model file onto the window to import it", "Export GLB for the cleanest meshes in Roblox Studio", "Ctrl R cuts a loop around a shape"];
     let (n, f) = ((t / 6.0) as usize % TIPS.len(), (t % 6.0) / 6.0);
     let a = ease(f * 12.0) * ease((1.0 - f) * 12.0) * enter(9.0);
     let at = pos2(x, r.bottom() - 30.0);
     if y + 24.0 < at.y {
         let g = p.text(at, Align2::LEFT_CENTER, ph::LIGHTBULB, font(15.0), fade(HOT, a));
-        p.text(pos2(g.right() + 8.0 + (1.0 - ease(f * 12.0)) * 10.0, at.y), Align2::LEFT_CENTER, TIPS[n], font(13.5), fade(DIM, a));
+        p.text(pos2(g.right() + 8.0 + (1.0 - ease(f * 12.0)) * 10.0, at.y), Align2::LEFT_CENTER, if narrow { TOUCH[n % 3] } else { TIPS[n] }, font(13.5), fade(DIM, a));
         p.text(pos2(r.right() - pad, at.y), Align2::RIGHT_CENTER, concat!("v", env!("CARGO_PKG_VERSION")), mono(11.0), fade(DIM, 0.7 * enter(9.0)));
     }
     ui.ctx().request_repaint();

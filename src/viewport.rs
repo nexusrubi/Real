@@ -19,6 +19,10 @@ pub struct View {
     a: V2,
     b: V2,
     measure: Option<(V3, V3)>,
+    /// Fingers, not a mouse: bigger targets, and drags that start where you press.
+    pub touch: bool,
+    /// A sheet is up and needs the room.
+    pub no_stick: bool,
 }
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Drag { #[default] None, Orbit, Pan, Look, Box, Line, Measure, Sculpt }
@@ -29,15 +33,10 @@ impl View {
         let id = Id::new("view3d");
         let resp = ui.interact(r, id, Sense::click_and_drag());
         self.size = V2::new(r.width(), r.height()).max(V2::ONE);
+        ed.cam.set_aspect(self.size.x / self.size.y);
         let dt = ui.input(|i| i.stable_dt).min(0.05);
         let mut act = None;
-        // Backdrop: a faint glow over black.
-        let mut bg = egui::Mesh::default();
-        let c0 = Color32::from_rgb(27, 27, 30);
-        bg.colored_vertex(r.center() - vec2(0.0, r.height() * 0.08), c0);
-        for i in 0..=40 { let a = i as f32 / 40.0 * std::f32::consts::TAU; bg.colored_vertex(r.center() + vec2(a.cos() * r.width() * 0.75, a.sin() * r.height() * 0.85), Color32::from_rgb(4, 4, 5)); if i > 0 { bg.add_triangle(0, i, i + 1); } }
-        ui.painter().rect_filled(r, 0.0, Color32::from_rgb(4, 4, 5));
-        ui.painter().with_clip_rect(r).add(bg);
+        ui.painter().rect_filled(r, 0.0, BG);
 
         self.input(ui, ed, &resp, r, dt, panel_keys);
         if ed.cam.tick(dt) { ui.ctx().request_repaint(); }
@@ -93,6 +92,12 @@ impl View {
             }
             if ui.input(|i| i.key_pressed(Key::Backspace)) { ed.modal.as_mut().unwrap().num.pop(); }
             if let Some(c) = xyz { ed.constrain(c); }
+            let finger = self.touch && ed.modal.as_ref().is_some_and(|m| !m.drag);
+            if finger {
+                // The tool was picked from a button, so wait for the finger and measure from there.
+                if resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) { let q = ed.modal.as_mut().unwrap(); q.start = m; q.drag = true; } else if ui.input(|i| i.key_pressed(Key::Escape)) { ed.cancel(); }
+                return;
+            }
             ed.modal_update(m, size, md.command, md.shift);
             let drag = ed.modal.as_ref().is_some_and(|m| m.drag);
             let (down, clicked, sec) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed(), i.pointer.secondary_pressed()));
@@ -179,7 +184,7 @@ impl View {
         let b = ed.basis();
         let seg = |a: V2, b: V2| { let t = ((m - a).dot(b - a) / (b - a).length_squared().max(1e-6)).clamp(0.0, 1.0); m.distance(a.lerp(b, t)) };
         let mut best: Option<(f32, Option<Con>)> = None;
-        let mut put = |d: f32, lim: f32, c: Option<Con>| if d < lim && best.map_or(true, |x| d < x.0) { best = Some((d, c)); };
+        let mut put = |d: f32, lim: f32, c: Option<Con>| if d < lim * if self.touch { 1.8 } else { 1.0 } && best.map_or(true, |x| d < x.0) { best = Some((d, c)); };
         if k == Xf::Rotate {
             for i in 0..3 { for w in ring(ed, c, b, i, l, s).windows(2) { if let (Some(a), Some(z)) = (w[0], w[1]) { put(seg(a, z), 11.0, Some(Con::Axis(i))); } } }
             return best.map(|b| (k, b.1));
@@ -289,29 +294,15 @@ impl View {
         let ctx = ui.ctx().clone();
         let area = |n: &str, p: Pos2, a: Align2| Area::new(Id::new(n)).order(Order::Middle).pivot(a).fixed_pos(p).constrain_to(r);
         // Joystick
-        area("stick", r.left_bottom() + vec2(18.0, -18.0), Align2::LEFT_BOTTOM).show(&ctx, |ui| ui.horizontal(|ui| {
+        if !self.no_stick { area("stick", r.left_bottom() + vec2(18.0, -18.0), Align2::LEFT_BOTTOM).show(&ctx, |ui| ui.horizontal(|ui| {
             let (q, s) = ui.allocate_exact_size(vec2(116.0, 116.0), Sense::click_and_drag());
             let (c, rad) = (q.center(), 56.0);
             let held = s.is_pointer_button_down_on() || s.dragged();
             if held { if let Some(p) = s.interact_pointer_pos() { let d = (p - c) / (rad - 14.0); let d = if d.length() > 1.0 { d.normalized() } else { d }; self.stick = V2::new(d.x, d.y); } } else { self.stick *= (-dt * 18.0).exp(); if self.stick.length() < 0.01 { self.stick = V2::ZERO; } }
             if self.stick != V2::ZERO { ctx.request_repaint(); }
-            let a = ctx.animate_bool_with_time(s.id, held || s.hovered(), 0.15);
             let p = ui.painter();
-            p.circle(c, rad, Color32::from_rgba_unmultiplied(8, 8, 9, 220), Stroke::new(1.0, mix(Color32::from_rgb(48, 48, 52), Color32::from_gray(120), a)));
-            // Dial marks light up toward the push.
-            for i in 0..48 {
-                let t = i as f32 / 48.0 * std::f32::consts::TAU;
-                let d = vec2(t.cos(), t.sin());
-                let on = ((V2::new(d.x, d.y).dot(self.stick) - self.stick.length() * 0.82) * 5.5).clamp(0.0, 1.0);
-                p.line_segment([c + d * (rad - 3.0), c + d * (rad - if i % 12 == 0 { 11.0 } else { 6.0 } - on * 3.0)], Stroke::new(1.0 + on, mix(Color32::from_gray(if i % 12 == 0 { 150 } else { 64 }), HOT, on)));
-            }
-            let k = c + vec2(self.stick.x, self.stick.y) * (rad - 27.0);
-            p.line_segment([c, k], Stroke::new(2.0, HOT));
-            let kr = 19.0 - held as i32 as f32;
-            let oct = |r: f32| (0..8).map(|i| { let t = (i as f32 + 0.5) / 8.0 * std::f32::consts::TAU; k + vec2(t.cos(), t.sin()) * r }).collect::<Vec<_>>();
-            p.add(Shape::convex_polygon(oct(kr), mix(Color32::from_rgb(30, 30, 33), Color32::from_rgb(52, 52, 57), a), Stroke::new(1.0, mix(Color32::from_gray(120), Color32::WHITE, a))));
-            p.add(Shape::closed_line(oct(kr - 6.0), Stroke::new(1.0, Color32::from_gray(78))));
-            p.circle_filled(k, 2.0, if held { HOT } else { TEXT });
+            p.circle(c, rad, Color32::from_black_alpha(200), Stroke::new(1.5, Color32::from_gray(70)));
+            p.circle_filled(c + vec2(self.stick.x, self.stick.y) * (rad - 24.0), 24.0, Color32::from_gray(if held { 235 } else { 150 }));
             s.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, "Move joystick"));
             if !held { s.on_hover_text("Drag to move around\nArrow keys work too"); }
             ui.vertical(|ui| {
@@ -321,14 +312,14 @@ impl View {
                     let (q, s) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click_and_drag());
                     let on = s.is_pointer_button_down_on();
                     if on { self.lift = d; ctx.request_repaint(); }
-                    ui.painter().add(cut(q.shrink(2.0), 8.0, if on { HOT } else { Color32::from_rgba_unmultiplied(8, 8, 9, 220) }, Stroke::new(1.0, if s.hovered() { Color32::from_gray(120) } else { Color32::from_rgb(48, 48, 52) })));
-                    ui.painter().text(q.center(), Align2::CENTER_CENTER, g, font(16.0), if on { Color32::BLACK } else { TEXT });
+                    ui.painter().circle(q.center(), 16.0, if on { Color32::from_gray(235) } else { Color32::from_black_alpha(200) }, Stroke::new(1.5, Color32::from_gray(70)));
+                    ui.painter().text(q.center(), Align2::CENTER_CENTER, g, font(16.0), if on { Color32::BLACK } else { Color32::from_gray(200) });
                     s.on_hover_text(t);
                 }
             });
-        }));
+        })); }
         // Axis ball
-        area("axes", r.right_top() + vec2(-14.0, 14.0), Align2::RIGHT_TOP).show(&ctx, |ui| {
+        area("axes", r.right_top() + vec2(-14.0, if r.width() < 700.0 { 12.0 } else { 60.0 }), Align2::RIGHT_TOP).show(&ctx, |ui| {
             let (q, s) = ui.allocate_exact_size(vec2(92.0, 92.0), Sense::click_and_drag());
             if s.dragged() { let d = s.drag_delta() * 1.3; ed.cam.orbit(V2::new(d.x, d.y)); }
             let c = q.center();
@@ -348,7 +339,7 @@ impl View {
     }
 
     /// Docked tool strip. The bar at its edge slides to the tool in use.
-    pub fn rail(&mut self, ui: &mut Ui, ed: &mut Editor) -> Option<C> {
+    pub fn rail(&mut self, ui: &mut Ui, ed: &mut Editor, flat: bool) -> Option<C> {
         use crate::sculpt::Brush::{self, *};
         #[derive(Clone, Copy)]
         enum A { B(Brush), T(Tool), C(C), Gap }
@@ -356,30 +347,24 @@ impl View {
             Brush::ALL.iter().map(|b| { let (g, t) = match b { Draw => (ph::PAINT_BRUSH, "Draw: raise the surface"), Clay => (ph::STACK, "Clay: build up flat layers"), Inflate => (ph::ARROWS_OUT, "Inflate: push outward"), Crease => (ph::CARET_DOUBLE_DOWN, "Crease: cut a sharp line"), Smooth => (ph::WAVES, "Smooth (hold Shift)"), Flatten => (ph::EQUALS, "Flatten"), Pinch => (ph::ARROWS_IN, "Pinch: pull together"), Grab => (ph::HAND_GRABBING, "Grab: move an area"), Mask => (ph::MASK_HAPPY, "Mask: protect an area") }; (A::B(*b), g, t) }).collect()
         } else {
             let mut l = vec![(A::T(Tool::Select), ph::CURSOR, "Select. Drag empty space to look around"), (A::T(Tool::Box), ph::SELECTION, "Box select (B)"), (A::Gap, "", ""), (A::T(Tool::Move), ph::ARROWS_OUT_CARDINAL, "Move (G)"), (A::T(Tool::Rotate), ph::ARROW_CLOCKWISE, "Rotate (R)"), (A::T(Tool::Scale), ph::RESIZE, "Scale (S)"), (A::Gap, "", ""), (A::T(Tool::Cursor), ph::CROSSHAIR, "Place the 3D cursor, where new shapes appear"), (A::T(Tool::Measure), ph::RULER, "Measure")];
-            if ed.mode == Mode::Edit { l.extend([(A::Gap, "", ""), (A::T(Tool::LoopCut), ph::SPLIT_HORIZONTAL, "Loop cut (Ctrl R)"), (A::T(Tool::Knife), ph::KNIFE, "Knife: drag a line to cut (K)"), (A::C(C::Extrude), ph::ARROW_LINE_UP, "Extrude (E)"), (A::C(C::Inset), ph::FRAME_CORNERS, "Inset faces (I)"), (A::C(C::Bevel), ph::POLYGON, "Bevel (Ctrl B)"), (A::C(C::Subdivide), ph::GRID_FOUR, "Subdivide")]); }
+            if ed.mode == Mode::Edit { l.extend([(A::Gap, "", ""), (A::T(Tool::LoopCut), ph::SPLIT_HORIZONTAL, "Loop cut (Ctrl R)"), (A::T(Tool::Knife), ph::KNIFE, "Knife: drag a line to cut (K)"), (A::C(C::Extrude), ph::ARROW_LINE_UP, "Extrude (E)"), (A::C(C::Inset), ph::FRAME_CORNERS, "Inset faces (I)"), (A::C(C::Bevel), ph::CORNERS_IN, "Bevel (Ctrl B)"), (A::C(C::Subdivide), ph::GRID_FOUR, "Subdivide")]); }
             l
         };
-        let (mut act, mut live) = (None, None);
-        let age = since(ui.ctx(), Id::new(("rail", ed.mode as u8)));
-        let edge = ui.max_rect().left() - 5.0;
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ScrollArea::vertical().scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| for (i, (a, g, t)) in l.into_iter().enumerate() {
-            if let A::Gap = a { ui.add_space(3.0); let r = ui.allocate_exact_size(vec2(36.0, 1.0), Sense::hover()).0; ui.painter().rect_filled(r.shrink2(vec2(6.0, 0.0)), 0.0, LINE); ui.add_space(3.0); continue; }
-            let on = match a { A::B(b) => ed.brush == b, A::T(t) => ed.tool == t, _ => false };
-            // Tools arrive one after another when the mode changes.
-            let r = ui.scope(|ui| { ui.set_opacity(ease((age - i as f32 * 0.018) / 0.2)); icon(ui, g, false, 36.0, t) }).inner;
-            if on { live = Some(r.rect); ui.painter().text(r.rect.center(), Align2::CENTER_CENTER, g, font(36.0 * 0.52), Color32::WHITE); }
-            if r.clicked() { match a { A::B(b) => ed.brush = b, A::T(t) => ed.tool = t, A::C(c) => act = Some(c), A::Gap => {} } }
-        });
-        if let Some(r) = live {
-            let y = ui.ctx().animate_value_with_time(Id::new("railbar"), r.center().y, 0.16);
-            let b = Rect::from_min_max(pos2(edge, y - 17.0), pos2(edge + 46.0, y + 17.0));
-            let mut m = egui::Mesh::default();
-            for (p, a) in [(b.left_top(), 0.22), (b.right_top(), 0.0), (b.right_bottom(), 0.0), (b.left_bottom(), 0.22)] { m.colored_vertex(p, fade(HOT, a)); }
-            m.add_triangle(0, 1, 2); m.add_triangle(0, 2, 3);
-            ui.painter().add(m);
-            ui.painter().rect_filled(Rect::from_min_size(b.min, vec2(2.0, 34.0)), 0.0, HOT);
-        }
+        let mut act = None;
+        let body = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            let size = if flat { vec2(56.0, 50.0) } else { vec2(60.0, 50.0) };
+            if flat && ed.mode == Mode::Edit { for (m, g, t) in [(ops::SelMode::Vert, ph::DOT_OUTLINE, "Points"), (ops::SelMode::Edge, ph::LINE_SEGMENT, "Edges"), (ops::SelMode::Face, ph::SQUARE, "Faces")] { if tool(ui, g, t, ed.smode == m, size, t).clicked() { ed.set_smode(m); } } ui.separator(); }
+            for (a, g, t) in l {
+                if let A::Gap = a { ui.separator(); continue; }
+                let on = match a { A::B(b) => ed.brush == b, A::T(t) => ed.tool == t, _ => false };
+                // The short name is the first word or two of the tip.
+                let name = match a { A::T(Tool::Cursor) => "Cursor", A::T(Tool::Box) => "Box", A::T(Tool::LoopCut) => "Loop cut", _ => t.split([':', '(', '.']).next().unwrap().trim().trim_end_matches(" faces") };
+                if tool(ui, g, name, on, size, t).clicked() { match a { A::B(b) => ed.brush = b, A::T(t) => ed.tool = t, A::C(c) => act = Some(c), A::Gap => {} } }
+            }
+        };
+        let hide = scroll_area::ScrollBarVisibility::AlwaysHidden;
+        if flat { ScrollArea::horizontal().scroll_bar_visibility(hide).show(ui, |ui| ui.horizontal_centered(|ui| body(ui))); } else { ScrollArea::vertical().scroll_bar_visibility(hide).show(ui, |ui| body(ui)); }
         act
     }
 }

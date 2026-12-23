@@ -648,8 +648,6 @@ pub fn import(path: &Path) -> Res<Vec<Object>> {
     if out.iter().any(|o| !o.pos.is_finite() || o.mesh.pos.iter().any(|p| !p.is_finite())) { return Err("The file has invalid coordinates".into()); }
     Ok(out)
 }
-/// From memory, for downloads.
-pub fn import_glb(b: &[u8]) -> Res<Vec<Object>> { let (d, bu, i) = gltf::import_slice(b).map_err(es)?; imp_gltf(d, bu, i) }
 
 #[cfg(test)]
 mod t {

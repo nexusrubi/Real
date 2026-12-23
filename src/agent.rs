@@ -13,7 +13,7 @@ pub enum Out { Text(String), Shot }
 struct Step {
     op: String, object: Option<String>, name: Option<String>,
     shape: Option<Prim>, segments: Option<u32>, rings: Option<u32>, inner: Option<f32>,
-    text: Option<String>, vertices: Vec<Vec3>, faces: Vec<Vec<u32>>,
+    text: Option<String>, vertices: Vec<Vec3>, points: Vec<glam::Vec2>, radius: Option<f32>, far_only: bool, faces: Vec<Vec<u32>>,
     position: Option<Vec3>, rotation: Option<Vec3>, size: Option<Vec3>,
     color: Option<String>, metallic: Option<f32>, roughness: Option<f32>, glow: Option<f32>, opacity: Option<f32>, smooth: Option<bool>, visible: Option<bool>,
     side: Option<String>, action: Option<String>, amount: Option<f32>,
@@ -113,6 +113,23 @@ fn put(ed: &mut Editor, base: &str, m: Mesh, prim: Option<Prim>, s: &Step) -> R<
     Ok(Some(id))
 }
 
+/// A drawn outline has to be a simple loop: enough corners, and no edge crossing another.
+fn outline_ok(p: &[glam::Vec2]) -> R<()> {
+    let n = p.len();
+    if !(3..=400).contains(&n) || p.iter().any(|q| !q.is_finite() || q.abs().max_element() > 1e5) { return Err("an outline needs 3 to 400 points".into()); }
+    let turn = |a: glam::Vec2, b: glam::Vec2, c: glam::Vec2| (b - a).perp_dot(c - a);
+    for i in 0..n {
+        let (a, b) = (p[i], p[(i + 1) % n]);
+        if a.distance(b) < 1e-6 { return Err(format!("outline points {i} and {} are in the same place", (i + 1) % n)); }
+        for j in i + 2..n {
+            if i == 0 && j == n - 1 { continue; }
+            let (c, d) = (p[j], p[(j + 1) % n]);
+            if turn(a, b, c) * turn(a, b, d) < 0.0 && turn(c, d, a) * turn(c, d, b) < 0.0 { return Err(format!("the outline crosses itself near points {i} and {j}")); }
+        }
+    }
+    Ok(())
+}
+
 /// Settings from the outside, held to the same limits as the sliders.
 fn limit(m: &mut Mod) -> R<()> {
     use Mod::*;
@@ -157,7 +174,7 @@ fn modifier(name: &str, set: Option<serde_json::Map<String, Value>>) -> R<Mod> {
 }
 
 fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
-    if ed.scene.objects.len() >= 5000 && matches!(s.op.as_str(), "add" | "text" | "mesh" | "duplicate") { return Err("the scene is full".into()); }
+    if ed.scene.objects.len() >= 5000 && matches!(s.op.as_str(), "add" | "text" | "mesh" | "outline" | "lathe" | "pipe" | "duplicate") { return Err("the scene is full".into()); }
     match s.op.as_str() {
         "add" => {
             let p = s.shape.ok_or("say which shape to add")?;
@@ -185,6 +202,60 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
             }
             ops::uv_box(&mut m, None, 0.5);
             put(ed, "Mesh", m, None, &s)
+        }
+        "outline" => {
+            let mut p = s.points.clone();
+            if p.len() > 1 && p[0].distance(p[p.len() - 1]) < 1e-5 { p.pop(); }
+            outline_ok(&p)?;
+            let d = s.amount.unwrap_or(1.0);
+            if !(1e-4..=1e4).contains(&d) { return Err("amount, the thickness, must be above 0".into()); }
+            if (0..p.len()).map(|i| p[i].perp_dot(p[(i + 1) % p.len()])).sum::<f32>() < 0.0 { p.reverse(); }
+            let (mut m, n) = (Mesh::default(), p.len() as u32);
+            for z in [0.0, d] { m.pos.extend(p.iter().map(|q| q.extend(z))); }
+            m.face(&(0..n).rev().collect::<Vec<_>>());
+            m.face(&(n..n * 2).collect::<Vec<_>>());
+            for i in 0..n { let j = (i + 1) % n; m.face(&[i, j, j + n, i + n]); }
+            ops::uv_box(&mut m, None, 0.5);
+            put(ed, "Shape", m, None, &s)
+        }
+        "lathe" => {
+            let mut p = s.points.clone();
+            if !(2..=256).contains(&p.len()) || p.iter().any(|q| !q.is_finite() || q.x < 0.0 || q.abs().max_element() > 1e5) { return Err("a lathe needs 2 to 256 points as [radius, height], with radius 0 or more".into()); }
+            // Close both ends on the axis, so the result is always solid.
+            if p[0].x > 1e-6 { p.insert(0, glam::Vec2::new(0.0, p[0].y)); }
+            let e = p[p.len() - 1];
+            if e.x > 1e-6 { p.push(glam::Vec2::new(0.0, e.y)); }
+            p.dedup_by(|a, b| a.distance(*b) < 1e-6);
+            if p.len() < 3 || p[1..p.len() - 1].iter().any(|q| q.x <= 1e-6) { return Err("only the first and last points of a lathe may touch the axis".into()); }
+            let (n, r) = (s.segments.unwrap_or(32).clamp(3, 128), p.len() as u32 - 2);
+            let mut m = Mesh::default();
+            m.pos.push(Vec3::new(0.0, 0.0, p[0].y));
+            for q in &p[1..p.len() - 1] { for i in 0..n { let a = i as f32 / n as f32 * std::f32::consts::TAU; m.pos.push(Vec3::new(a.cos() * q.x, a.sin() * q.x, q.y)); } }
+            m.pos.push(Vec3::new(0.0, 0.0, p[p.len() - 1].y));
+            let (at, top) = (|k: u32, i: u32| 1 + k * n + i % n, 1 + r * n);
+            for i in 0..n {
+                m.face(&[0, at(0, i + 1), at(0, i)]);
+                for k in 1..r { m.face(&[at(k - 1, i), at(k - 1, i + 1), at(k, i + 1), at(k, i)]); }
+                m.face(&[at(r - 1, i), at(r - 1, i + 1), top]);
+            }
+            if m.volume() < 0.0 { m.faces.iter_mut().for_each(|f| { f.v.reverse(); f.uv.reverse(); }); }
+            m.faces.iter_mut().for_each(|f| f.smooth = true);
+            ops::uv_box(&mut m, None, 0.5);
+            put(ed, "Turned", m, None, &s)
+        }
+        "pipe" => {
+            let n = s.vertices.len();
+            if !(2..=512).contains(&n) { return Err("a pipe needs 2 to 512 vertices along its path".into()); }
+            let mut m = Mesh::default();
+            for v in &s.vertices { m.pos.push(sane(*v, "a vertex")?); }
+            if s.vertices.windows(2).any(|w| w[0].distance(w[1]) < 1e-5) { return Err("two vertices in a row are in the same place".into()); }
+            m.loose = (1..n as u32).map(|i| [i - 1, i]).collect();
+            let mut o = Object::new("Pipe", m);
+            let radius = Some(s.radius.unwrap_or(0.1)).filter(|r| (1e-4..=1e3).contains(r)).ok_or("radius must be above 0")?;
+            o.mods.push(Modifier { on: true, m: Mod::Skin { radius, sides: s.segments.unwrap_or(16).clamp(3, 32), smooth: if s.smooth == Some(false) { 0 } else { 2 } } });
+            let m = ed.scene.eval(&o);
+            if m.faces.is_empty() { return Err("that path has no length".into()); }
+            put(ed, "Pipe", m, None, &s)
         }
         "edit" => { let id = find(ed, &s.object)?; dress(ed, id, &s, true)?; Ok(Some(id)) }
         "duplicate" => {
@@ -227,6 +298,9 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
             let d = match side { "top" => Vec3::Z, "bottom" => -Vec3::Z, "right" => Vec3::X, "left" => -Vec3::X, "back" => Vec3::Y, "front" => -Vec3::Y, "all" => Vec3::ZERO, x => return Err(format!("there is no side called \"{x}\"")) };
             let m = ed.scene.get(id).unwrap().mesh.clone();
             let f: Vec<usize> = (0..m.faces.len()).filter(|i| side == "all" || m.face_normal(&m.faces[*i]).dot(d) > 0.7).collect();
+            // The outermost of them, such as only the very top of a stack.
+            let far = |i: usize| { let f = &m.faces[i]; f.v.iter().map(|v| m.pos[*v as usize].dot(d)).sum::<f32>() / f.v.len() as f32 };
+            let f = if s.far_only && side != "all" { let k = f.iter().map(|i| far(*i)).fold(f32::MIN, f32::max); let e = m.bounds(); let e = (e.1 - e.0).max_element() * 1e-3; f.into_iter().filter(|i| far(*i) > k - e).collect() } else { f };
             if f.is_empty() { return Err(format!("no faces point to the {side}")); }
             let amt = s.amount.unwrap_or(0.1);
             if !amt.is_finite() || amt.abs() > 1e4 { return Err("amount is out of range".into()); }
@@ -236,6 +310,15 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
             let n = ed.toast.len();
             let ok = match s.action.as_deref() {
                 Some("extrude") => ed.run(Op::Extrude { dist: amt }),
+                Some("scale") => {
+                    if amt <= 0.0 { return Err("amount, the scale, must be above 0".into()); }
+                    let v = ed.esel.verts();
+                    let o = ed.scene.get_mut(id).unwrap();
+                    let c = v.iter().map(|i| o.mesh.pos[*i as usize]).sum::<Vec3>() / v.len().max(1) as f32;
+                    let k = Arc::make_mut(&mut o.mesh);
+                    for i in &v { let p = &mut k.pos[*i as usize]; *p = c + (*p - c) * amt; }
+                    true
+                }
                 Some("inset") => ed.run(Op::Inset { w: amt.max(0.0), depth: 0.0, each: false }),
                 Some("bevel") => ed.run(Op::Bevel { w: amt.max(0.0), segs: 3, profile: 0.5 }),
                 Some("subdivide") => { if f.len() > 50_000 { return Err("that object is already very detailed".into()); } ed.run(Op::Subdivide { n: 1, smooth: 0.0 }) }
@@ -301,6 +384,24 @@ mod t {
         assert!(describe(&e).contains("\"position\":[9.0,9.0,9.0]"), "{}", describe(&e));
         e.undo();
         assert!(e.scene.objects.is_empty());
+    }
+    #[test]
+    fn modeled_shapes_are_solid() {
+        let mut e = Editor::new(Scene::default());
+        go(&mut e, json!([
+            { "op": "outline", "name": "L", "points": [[0, 0], [0, 3], [1, 3], [1, 1], [3, 1], [3, 0]], "amount": 0.5 },
+            { "op": "lathe", "name": "Vase", "points": [[0.6, 0], [1, 0.8], [0.4, 1.8], [0.6, 2.2]], "segments": 24 },
+            { "op": "lathe", "name": "Down", "points": [[0, 2], [1, 1], [0, 0]] },
+            { "op": "pipe", "name": "Hose", "vertices": [[0, 0, 0], [0, 0, 2], [2, 0, 2]], "radius": 0.2 },
+            { "op": "mesh", "name": "Box", "vertices": [[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]], "faces": [[3,2,1,0],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]] },
+            { "op": "faces", "object": "Box", "side": "top", "action": "extrude", "amount": 1 },
+            { "op": "faces", "object": "Box", "side": "top", "action": "scale", "amount": 0.5, "far_only": true },
+            { "op": "faces", "object": "Box", "side": "top", "action": "extrude", "amount": 1, "far_only": true },
+        ])).unwrap();
+        for o in &e.scene.objects { assert!(o.mesh.is_closed() && o.mesh.volume() > 0.01, "{} {} {}", o.name, o.mesh.is_closed(), o.mesh.volume()); o.mesh.check(); assert!(o.prim.is_none()); }
+        let b = e.scene.objects.last().unwrap();
+        assert!((b.mesh.bounds().1.z - 3.0).abs() < 1e-3 && (e.scene.objects[0].mesh.volume() - 2.5).abs() < 1e-3);
+        for bad in [json!({ "op": "outline", "points": [[0, 0], [1, 1], [1, 0], [0, 1]] }), json!({ "op": "lathe", "points": [[-1, 0], [1, 1]] }), json!({ "op": "pipe", "vertices": [[0, 0, 0]] })] { assert!(go(&mut e, json!([bad])).is_err()); }
     }
     #[test]
     fn bad_steps_change_nothing() {

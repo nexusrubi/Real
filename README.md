@@ -24,7 +24,7 @@ On Linux, also install: `sudo apt install libasound2-dev libxkbcommon-x11-0`
 - **Sculpt mode:** nine brushes, mirroring, masking, remeshing
 - **Modifiers:** 18, including subdivision surface, mirror, array, boolean, solidify, decimate and remesh
 - **Materials:** color, metal, roughness, glow, opacity and textures
-- **Import:** GLB, GLTF, FBX, OBJ, STL, RBXM, RBXMX, and models from Sketchfab
+- **Import:** GLB, GLTF, FBX, OBJ, STL, RBXM, RBXMX
 - **Export:** GLB, FBX, OBJ, STL, RBXM, RBXMX
 
 ## Getting around
@@ -40,13 +40,13 @@ On Linux, also install: `sudo apt install libasound2-dev libxkbcommon-x11-0`
 
 The FPS counter and interface sounds can be turned off in the View menu. The counter keeps the view drawing constantly, so turn it off to save battery.
 
+## Phone layout
+
+Windows narrower than 700 points switch to a layout made for touch. Try it on a computer with `cargo run --release -- --phone`. There is no APK or IPA yet.
+
 ## Roblox
 
 RBXM files can't hold custom meshes. Plain blocks, wedges, balls and cylinders export as real Parts; other shapes are rebuilt from wedges. For a clean mesh, export GLB and use the 3D importer in Roblox Studio. If the mesh is already uploaded, enter its asset ID on the object and it exports as one MeshPart.
-
-## Sketchfab
-
-Downloading needs your own free API token from your Sketchfab account settings. It is stored only on your computer. Check each model's license before you publish it.
 
 ## Build with Claude
 
@@ -58,4 +58,4 @@ Real comes with an MCP server that lets Claude see and build in your open projec
 real --convert model.fbx model.glb
 ```
 
-Fonts: Titillium Web, Michroma and JetBrains Mono, under the SIL Open Font License (see `assets/fonts`).
+Fonts: Oxanium, Michroma and JetBrains Mono, under the SIL Open Font License (see `assets/fonts`).

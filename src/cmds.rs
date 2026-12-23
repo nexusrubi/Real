@@ -6,7 +6,7 @@ use glam::Vec2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum C {
-    New, Open, Save, SaveAs, Import, Export, Sketchfab, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Link, Keys,
+    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Link, Keys,
     Add(Prim), Text, Dup, Delete, DelV, DelE, DelF, Dissolve, DissolveFlat, Join, SepLoose, Separate, Hide, Unhide, Apply, ApplyMods, OriginCenter, OriginCursor, CursorSel, CursorZero,
     Smooth, Flat, Sub, Union, Inter, AddMod(u8), Tab, Sculpt, ObjMode, SV, SE, SF, All, None, Invert, Grow, Shrink, Linked, Bounds, NonManifold, BoxSel,
     Move, Rotate, Scale, Extrude, ExtrudeEach, Inset, Bevel, BevelV, Loop, Knife, Subdivide, Bridge, Fill, GridFill, FillHoles, Connect, MergeC, MergeF, MergeL, MergeAll, MergeD, Split, Tri, Quads, Poke, FlipN, RecalcN, Fatten, SmoothV, ToSphere, Random, Spin, Slice,
@@ -30,7 +30,6 @@ pub fn table() -> &'static [Cmd] {
         add(C::Save, "Save", ph::FLOPPY_DISK, "File", ANY, Some((c, K::S)));
         add(C::SaveAs, "Save as…", ph::FLOPPY_DISK, "File", ANY, Some((cs, K::S)));
         add(C::Import, "Import model…", ph::DOWNLOAD_SIMPLE, "File", ANY, Some((c, K::I)));
-        add(C::Sketchfab, "Browse Sketchfab", ph::GLOBE_HEMISPHERE_WEST, "File", ANY, None);
         add(C::Export, "Export…", ph::EXPORT, "File", ANY, Some((c, K::E)));
         add(C::Menu, "Main menu", ph::HOUSE, "File", ANY, None);
         add(C::Undo, "Undo", ph::ARROW_U_UP_LEFT, "Edit", ANY, Some((c, K::Z)));
@@ -52,25 +51,25 @@ pub fn table() -> &'static [Cmd] {
         add(C::Inter, "Boolean intersect", ph::INTERSECT, "Object", OBJ, None);
         for (i, x) in ["X", "Y", "Z"].iter().enumerate() { add(C::Mirror(i as u8), &format!("Mirror {x}"), ph::FLIP_HORIZONTAL, "Object", OBJ, None); }
         add(C::Smooth, "Shade smooth", ph::CIRCLE_HALF, "Object", ANY, None);
-        add(C::Flat, "Shade flat", ph::POLYGON, "Object", ANY, None);
-        add(C::Apply, "Apply transforms", ph::CHECK, "Object", OBJ, Some((c, K::A)));
+        add(C::Flat, "Shade flat", ph::DIAMOND, "Object", ANY, None);
+        add(C::Apply, "Apply transforms", ph::CHECK_SQUARE, "Object", OBJ, Some((c, K::A)));
         add(C::ApplyMods, "Apply all modifiers", ph::STACK, "Object", OBJ, None);
         add(C::OriginCenter, "Origin to center", ph::CROSSHAIR, "Object", OBJ, None);
-        add(C::OriginCursor, "Origin to cursor", ph::CROSSHAIR, "Object", OBJ, None);
-        add(C::CursorSel, "Cursor to selection", ph::CROSSHAIR, "Object", OBJ | EDT, None);
-        add(C::CursorZero, "Cursor to world center", ph::CROSSHAIR, "Object", OBJ | EDT, None);
+        add(C::OriginCursor, "Origin to cursor", ph::CROSSHAIR_SIMPLE, "Object", OBJ, None);
+        add(C::CursorSel, "Cursor to selection", ph::TARGET, "Object", OBJ | EDT, None);
+        add(C::CursorZero, "Cursor to world center", ph::GPS_FIX, "Object", OBJ | EDT, None);
         add(C::Remesh, "Remesh", ph::ATOM, "Object", OBJ | SCU, None);
         add(C::Hide, "Hide", ph::EYE_SLASH, "Object", OBJ, Some((n, K::H)));
         add(C::Unhide, "Show all", ph::EYE, "Object", OBJ, Some((a, K::H)));
-        for (i, m) in Mod::all().iter().enumerate() { add(C::AddMod(i as u8), m.name(), ph::WRENCH, "Modifiers", ANY, None); }
+        for (i, m) in Mod::all().iter().enumerate() { add(C::AddMod(i as u8), m.name(), mod_icon(m), "Modifiers", ANY, None); }
         add(C::Move, "Move", ph::ARROWS_OUT_CARDINAL, "Mesh", EDT, Some((n, K::G)));
         add(C::Rotate, "Rotate", ph::ARROW_CLOCKWISE, "Mesh", EDT, Some((n, K::R)));
         add(C::Scale, "Scale", ph::RESIZE, "Mesh", EDT, Some((n, K::S)));
         add(C::Extrude, "Extrude", ph::ARROW_LINE_UP, "Mesh", EDT, Some((n, K::E)));
-        add(C::ExtrudeEach, "Extrude individual", ph::ARROW_LINE_UP, "Mesh", EDT, Some((a, K::E)));
+        add(C::ExtrudeEach, "Extrude individual", ph::ARROWS_OUT_LINE_VERTICAL, "Mesh", EDT, Some((a, K::E)));
         add(C::Inset, "Inset faces", ph::FRAME_CORNERS, "Mesh", EDT, Some((n, K::I)));
-        add(C::Bevel, "Bevel edges", ph::POLYGON, "Mesh", EDT, Some((c, K::B)));
-        add(C::BevelV, "Bevel vertices", ph::POLYGON, "Mesh", EDT, Some((cs, K::B)));
+        add(C::Bevel, "Bevel edges", ph::CORNERS_IN, "Mesh", EDT, Some((c, K::B)));
+        add(C::BevelV, "Bevel vertices", ph::OCTAGON, "Mesh", EDT, Some((cs, K::B)));
         add(C::Loop, "Loop cut", ph::SPLIT_HORIZONTAL, "Mesh", EDT, Some((c, K::R)));
         add(C::Knife, "Knife", ph::KNIFE, "Mesh", EDT, Some((n, K::K)));
         add(C::Slice, "Slice in half", ph::SQUARE_HALF, "Mesh", EDT, None);
@@ -78,7 +77,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::Dup, "Duplicate", ph::COPY, "Mesh", EDT, Some((s, K::D)));
         add(C::Separate, "Separate to new object", ph::SCISSORS, "Mesh", EDT, Some((n, K::P)));
         add(C::Split, "Split off faces", ph::SCISSORS, "Mesh", EDT, Some((n, K::Y)));
-        add(C::Spin, "Spin around cursor", ph::ARROWS_CLOCKWISE, "Mesh", EDT, None);
+        add(C::Spin, "Spin around cursor", ph::SPIRAL, "Mesh", EDT, None);
         add(C::Delete, "Delete selected", ph::TRASH, "Mesh", EDT, Some((n, K::X)));
         add(C::DelV, "Delete vertices", ph::TRASH, "Mesh", EDT, None);
         add(C::DelE, "Delete edges", ph::TRASH, "Mesh", EDT, None);
@@ -89,7 +88,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::Connect, "Connect vertices", ph::LINE_SEGMENT, "Vertex & Edge", EDT, Some((n, K::J)));
         add(C::Bridge, "Bridge loops", ph::BRIDGE, "Vertex & Edge", EDT, None);
         add(C::GridFill, "Grid fill", ph::GRID_FOUR, "Vertex & Edge", EDT, None);
-        add(C::FillHoles, "Fill all holes", ph::SQUARE, "Vertex & Edge", EDT, None);
+        add(C::FillHoles, "Fill all holes", ph::PAINT_BUCKET, "Vertex & Edge", EDT, None);
         add(C::MergeC, "Merge at center", ph::ARROWS_IN, "Vertex & Edge", EDT, Some((n, K::M)));
         add(C::MergeF, "Merge at first", ph::ARROWS_IN, "Vertex & Edge", EDT, None);
         add(C::MergeL, "Merge at last", ph::ARROWS_IN, "Vertex & Edge", EDT, None);
@@ -102,7 +101,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::Tri, "Triangulate", ph::TRIANGLE, "Face & UV", EDT, Some((c, K::T)));
         add(C::Quads, "Tris to quads", ph::SQUARE, "Face & UV", EDT, Some((a, K::J)));
         add(C::Poke, "Poke faces", ph::DOT, "Face & UV", EDT, None);
-        add(C::FlipN, "Flip normals", ph::ARROWS_CLOCKWISE, "Face & UV", EDT, None);
+        add(C::FlipN, "Flip normals", ph::SWAP, "Face & UV", EDT, None);
         add(C::RecalcN, "Recalculate normals", ph::ARROWS_CLOCKWISE, "Face & UV", EDT, Some((s, K::N)));
         add(C::UvSmart, "Smart UV unwrap", ph::CHECKERBOARD, "Face & UV", EDT, Some((n, K::U)));
         add(C::UvBox, "UV cube projection", ph::CUBE, "Face & UV", EDT, None);
@@ -124,20 +123,20 @@ pub fn table() -> &'static [Cmd] {
         add(C::SV, "Vertex select", ph::DOT, "View", EDT, Some((n, K::Num1)));
         add(C::SE, "Edge select", ph::LINE_SEGMENT, "View", EDT, Some((n, K::Num2)));
         add(C::SF, "Face select", ph::SQUARE, "View", EDT, Some((n, K::Num3)));
-        add(C::Front, "Front view", ph::EYE, "View", ANY, Some((n, K::Num1)));
-        add(C::Right, "Right view", ph::EYE, "View", ANY, Some((n, K::Num3)));
-        add(C::Top, "Top view", ph::EYE, "View", ANY, Some((n, K::Num7)));
-        add(C::Back, "Back view", ph::EYE, "View", ANY, None);
-        add(C::Left, "Left view", ph::EYE, "View", ANY, None);
-        add(C::Bottom, "Bottom view", ph::EYE, "View", ANY, None);
+        add(C::Front, "Front view", ph::SQUARE_HALF_BOTTOM, "View", ANY, Some((n, K::Num1)));
+        add(C::Right, "Right view", ph::ALIGN_RIGHT, "View", ANY, Some((n, K::Num3)));
+        add(C::Top, "Top view", ph::ALIGN_TOP, "View", ANY, Some((n, K::Num7)));
+        add(C::Back, "Back view", ph::SQUARE_HALF, "View", ANY, None);
+        add(C::Left, "Left view", ph::ALIGN_LEFT, "View", ANY, None);
+        add(C::Bottom, "Bottom view", ph::ALIGN_BOTTOM, "View", ANY, None);
         add(C::Ortho, "Perspective / orthographic", ph::PERSPECTIVE, "View", ANY, Some((n, K::Num5)));
         add(C::FrameSel, "Frame selected", ph::CORNERS_OUT, "View", ANY, Some((n, K::Period)));
         add(C::FrameAll, "Frame everything", ph::CORNERS_OUT, "View", ANY, Some((n, K::Home)));
-        add(C::ShadeW, "Wireframe view", ph::GLOBE, "View", ANY, None);
-        add(C::ShadeS, "Solid view", ph::CIRCLE, "View", ANY, None);
+        add(C::ShadeW, "Wireframe view", ph::GLOBE_SIMPLE, "View", ANY, None);
+        add(C::ShadeS, "Solid view", ph::CIRCLE_HALF, "View", ANY, None);
         add(C::ShadeM, "Material view", ph::PALETTE, "View", ANY, None);
-        add(C::Xray, "X-ray", ph::CIRCLE_HALF, "View", ANY, Some((a, K::Z)));
-        add(C::Wire, "Show wires", ph::GLOBE, "View", ANY, None);
+        add(C::Xray, "X-ray", ph::SCAN, "View", ANY, Some((a, K::Z)));
+        add(C::Wire, "Show wires", ph::POLYGON, "View", ANY, None);
         add(C::Grid, "Show grid", ph::GRID_FOUR, "View", ANY, None);
         add(C::Checker, "Checker texture", ph::CHECKERBOARD, "View", ANY, None);
         add(C::UvWin, "UV layout", ph::IMAGE, "View", ANY, None);
@@ -152,7 +151,12 @@ pub fn table() -> &'static [Cmd] {
 }
 pub fn prim_icon(p: Prim) -> &'static str {
     use Prim::*;
-    match p { Plane => ph::SQUARE, Cube => ph::CUBE, Circle => ph::CIRCLE, UvSphere => ph::GLOBE, IcoSphere => ph::SPHERE, Cylinder => ph::CYLINDER, Cone | Pyramid => ph::TRIANGLE, Torus => ph::CIRCLE_HALF, Grid => ph::GRID_FOUR, Wedge | CornerWedge => ph::POLYGON, Tube => ph::PIPE, Capsule => ph::PILL, Stairs => ph::STAIRS, Arch => ph::BRIDGE, Gear => ph::GEAR_SIX, Path => ph::PATH, Vertex => ph::DOT }
+    match p { Plane => ph::SQUARE, Cube => ph::CUBE, Circle => ph::CIRCLE, UvSphere => ph::GLOBE, IcoSphere => ph::SPHERE, Cylinder => ph::CYLINDER, Cone => ph::TRAFFIC_CONE, Pyramid => ph::TRIANGLE, Torus => ph::RECORD, Grid => ph::GRID_FOUR, Wedge => ph::ANGLE, CornerWedge => ph::TENT, Tube => ph::PIPE, Capsule => ph::PILL, Stairs => ph::STAIRS, Arch => ph::BRIDGE, Gear => ph::GEAR_SIX, Path => ph::PATH, Vertex => ph::DOT }
+}
+
+pub fn mod_icon(m: &Mod) -> &'static str {
+    use Mod::*;
+    match m { Subsurf { .. } => ph::CIRCLES_THREE_PLUS, Mirror { .. } => ph::FLIP_HORIZONTAL, Array { .. } => ph::DOTS_THREE_OUTLINE, RadialArray { .. } => ph::FLOWER, Solidify { .. } => ph::STACK, Mod::Bevel { .. } => ph::CORNERS_IN, Boolean { .. } => ph::UNITE, Decimate { .. } => ph::TRIANGLE, Remesh { .. } => ph::ATOM, Smooth { .. } => ph::WAVES, SimpleDeform { .. } => ph::SPIRAL, Displace { .. } => ph::MOUNTAINS, Cast { .. } => ph::SPHERE, Wireframe { .. } => ph::GLOBE_SIMPLE, Skin { .. } => ph::PIPE, Screw { .. } => ph::SCREWDRIVER, Triangulate => ph::TRIANGLE_DASHED, Weld { .. } => ph::DROP }
 }
 
 /// Run everything that only touches the editor. Returns false if the app has to handle it.

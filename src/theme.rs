@@ -1,14 +1,52 @@
 //! Look and feel: black docked surfaces, hairlines, cut corners, and one warm colour for whatever is live.
 use eframe::egui::*;
 pub const BG: Color32 = Color32::from_rgb(0, 0, 0);
-pub const PANEL: Color32 = Color32::from_rgb(10, 10, 11);
-pub const RAISED: Color32 = Color32::from_rgb(22, 22, 24);
-pub const HOVER: Color32 = Color32::from_rgb(34, 34, 37);
-pub const LINE: Color32 = Color32::from_rgb(33, 33, 36);
+pub const PANEL: Color32 = Color32::from_rgb(0, 0, 0);
+pub const RAISED: Color32 = Color32::from_rgb(13, 13, 15);
+pub const HOVER: Color32 = Color32::from_rgb(26, 26, 30);
+/// Behind whatever is picked.
+pub const PLATE: Color32 = Color32::from_rgb(30, 30, 34);
+pub const LINE: Color32 = Color32::from_rgb(32, 32, 37);
 pub const TEXT: Color32 = Color32::from_rgb(236, 236, 238);
 pub const DIM: Color32 = Color32::from_rgb(146, 146, 152);
 pub const HOT: Color32 = Color32::from_rgb(255, 132, 48);
 pub const AXIS: [Color32; 3] = [Color32::from_rgb(238, 72, 84), Color32::from_rgb(118, 200, 66), Color32::from_rgb(64, 138, 255)];
+
+pub const BLUE: Color32 = Color32::from_rgb(76, 150, 255);
+pub const CYAN: Color32 = Color32::from_rgb(45, 212, 228);
+pub const GREEN: Color32 = Color32::from_rgb(92, 220, 122);
+pub const YELLOW: Color32 = Color32::from_rgb(255, 200, 61);
+pub const PINK: Color32 = Color32::from_rgb(255, 96, 164);
+pub const PURPLE: Color32 = Color32::from_rgb(172, 126, 255);
+pub const RED: Color32 = Color32::from_rgb(255, 84, 94);
+
+/// Each family of tools has its own colour, so it reads the same in every menu, panel and strip.
+pub fn tint(g: &str) -> Color32 {
+    use egui_phosphor::regular::*;
+    const T: &[(Color32, &[&str])] = &[
+        // Solids and objects
+        (BLUE, &[CUBE, SPHERE, CYLINDER, GLOBE, SQUARE, CIRCLE, RECORD, TRAFFIC_CONE, TRIANGLE, ANGLE, TENT, PILL, STAIRS, BRIDGE, PATH, GRID_FOUR, COPY, FOLDER_OPEN, STACK, CIRCLE_HALF, DIAMOND]),
+        // Moving things and finding your way
+        (CYAN, &[ARROWS_OUT_CARDINAL, ARROW_CLOCKWISE, RESIZE, CORNERS_OUT, PERSPECTIVE, EYE, SQUARE_HALF_BOTTOM, ALIGN_RIGHT, ALIGN_TOP, SQUARE_HALF, ALIGN_LEFT, ALIGN_BOTTOM, MAGNIFYING_GLASS, SCAN, DOWNLOAD_SIMPLE, SIDEBAR_SIMPLE, CURSOR, ARROW_UP, ARROW_DOWN, GAUGE, MAGNET]),
+        // Building onto a mesh
+        (GREEN, &[PLUS, FILE_PLUS, ARROW_LINE_UP, ARROWS_OUT_LINE_VERTICAL, FRAME_CORNERS, UNITE, LINK, PAINT_BUCKET, CHECK, CHECK_SQUARE, FLOPPY_DISK, EXPORT, INTERSECT, ARROWS_OUT, HOUSE, PLUGS_CONNECTED, PIPE, FLOWER]),
+        // Points, edges and measuring
+        (YELLOW, &[DOT, DOT_OUTLINE, LINE_SEGMENT, LINE_SEGMENTS, VECTOR_THREE, RULER, CROSSHAIR, CROSSHAIR_SIMPLE, TARGET, GPS_FIX, SELECTION, SELECTION_ALL, SELECTION_INVERSE, LIGHTBULB, KEYBOARD, WARNING, LOCK_SIMPLE, LOCK_SIMPLE_OPEN, SPEAKER_HIGH, DOTS_THREE_OUTLINE]),
+        // Surfaces, brushes and looks
+        (PINK, &[PAINT_BRUSH, PALETTE, CHECKERBOARD, IMAGE, HAND_GRABBING, SPARKLE, ARROWS_IN, DROP, CARET_DOUBLE_DOWN, EQUALS, MASK_HAPPY, TEXT_T]),
+        // Procedural
+        (PURPLE, &[WRENCH, CIRCLES_THREE_PLUS, FLIP_HORIZONTAL, ATOM, WAVES, SPIRAL, MOUNTAINS, GLOBE_SIMPLE, SCREWDRIVER, TRIANGLE_DASHED, POLYGON, CIRCLE_DASHED, CORNERS_IN, OCTAGON, GEAR_SIX, SWAP, ARROWS_CLOCKWISE, SLIDERS_HORIZONTAL]),
+        // Cutting and removing
+        (RED, &[TRASH, SCISSORS, KNIFE, SUBTRACT, SPLIT_HORIZONTAL, X, POWER, EYE_SLASH]),
+        (HOT, &[ARROW_U_UP_LEFT, ARROW_U_UP_RIGHT]),
+    ];
+    T.iter().find(|t| t.1.contains(&g)).map_or(DIM, |t| t.0)
+}
+/// Two-tone icon: a soft solid body under a crisp outline.
+pub fn glyph(p: &Painter, c: Pos2, g: &str, size: f32, col: Color32) {
+    p.text(c, Align2::CENTER_CENTER, g, FontId::new(size, FontFamily::Name("fill".into())), fade(col, 0.30));
+    p.text(c, Align2::CENTER_CENTER, g, font(size), col);
+}
 
 pub fn bold(s: f32) -> FontId { FontId::new(s, FontFamily::Name("bold".into())) }
 /// Wide face for the name and titles.
@@ -18,9 +56,13 @@ pub fn font(s: f32) -> FontId { FontId::new(s, FontFamily::Proportional) }
 
 pub fn install(ctx: &Context) {
     let mut f = FontDefinitions::default();
-    f.font_data.insert("ui".into(), FontData::from_static(include_bytes!("../assets/fonts/TitilliumWeb-SemiBold.ttf")).into());
-    f.font_data.insert("uib".into(), FontData::from_static(include_bytes!("../assets/fonts/TitilliumWeb-Bold.ttf")).into());
+    // Oxanium sits high in its line; bring it level with the icons.
+    let drop = FontTweak { y_offset_factor: 0.075, ..Default::default() };
+    f.font_data.insert("ui".into(), FontData::from_static(include_bytes!("../assets/fonts/Oxanium-Medium.ttf")).tweak(drop).into());
+    f.font_data.insert("uib".into(), FontData::from_static(include_bytes!("../assets/fonts/Oxanium-Bold.ttf")).tweak(drop).into());
     egui_phosphor::add_to_fonts(&mut f, egui_phosphor::Variant::Regular);
+    f.font_data.insert("fill".into(), egui_phosphor::Variant::Fill.font_data().into());
+    f.families.insert(FontFamily::Name("fill".into()), vec!["fill".into()]);
     let rest = f.families[&FontFamily::Proportional].clone();
     f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "ui".into());
     let mut b = vec!["uib".to_string()];
@@ -48,30 +90,30 @@ pub fn install(ctx: &Context) {
     let v = &mut s.visuals;
     *v = Visuals::dark();
     v.panel_fill = PANEL;
-    v.window_fill = Color32::from_rgb(14, 14, 15);
+    v.window_fill = BG;
     v.window_stroke = Stroke::new(1.0, LINE);
-    v.window_corner_radius = CornerRadius::same(2);
-    v.menu_corner_radius = CornerRadius::same(2);
+    v.window_corner_radius = CornerRadius::same(10);
+    v.menu_corner_radius = CornerRadius::same(10);
     v.window_shadow = Shadow { offset: [0, 12], blur: 36, spread: 0, color: Color32::from_black_alpha(190) };
     v.popup_shadow = v.window_shadow;
-    v.extreme_bg_color = Color32::from_rgb(5, 5, 6);
-    v.faint_bg_color = Color32::from_rgb(15, 15, 16);
+    v.extreme_bg_color = BG;
+    v.faint_bg_color = Color32::from_rgb(8, 8, 9);
     v.override_text_color = None;
     v.selection.bg_fill = Color32::from_rgb(70, 70, 76);
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     v.slider_trailing_fill = true;
     v.striped = false;
-    v.handle_shape = style::HandleShape::Rect { aspect_ratio: 0.42 };
+    v.handle_shape = style::HandleShape::Circle;
     v.window_highlight_topmost = false;
-    let r = CornerRadius::same(1);
+    let r = CornerRadius::same(7);
     for (w, bg, fg) in [(&mut v.widgets.inactive, RAISED, TEXT), (&mut v.widgets.hovered, HOVER, Color32::WHITE), (&mut v.widgets.active, Color32::from_rgb(52, 52, 57), Color32::WHITE), (&mut v.widgets.open, HOVER, Color32::WHITE), (&mut v.widgets.noninteractive, PANEL, TEXT)] {
         w.bg_fill = bg; w.weak_bg_fill = bg; w.corner_radius = r; w.expansion = 0.0;
         w.bg_stroke = Stroke::new(1.0, LINE);
         w.fg_stroke = Stroke::new(1.0, fg);
     }
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(50, 50, 54));
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(40, 40, 45));
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_gray(110));
-    v.widgets.active.bg_stroke = Stroke::new(1.0, HOT);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, Color32::from_gray(170));
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     ctx.set_style(s);
 }
@@ -88,62 +130,70 @@ pub fn since(ctx: &Context, id: Id) -> f32 {
     if age < 0.6 { ctx.request_repaint(); }
     age
 }
-/// The house shape: top-right and bottom-left corners cut off.
-pub fn cut(r: Rect, c: f32, fill: Color32, st: Stroke) -> Shape {
-    let c = c.min(r.height() * 0.5).min(r.width() * 0.5);
-    Shape::convex_polygon(vec![r.left_top(), r.right_top() - vec2(c, 0.0), r.right_top() + vec2(0.0, c), r.right_bottom(), r.left_bottom() + vec2(c, 0.0), r.left_bottom() - vec2(0.0, c)], fill, st)
-}
+/// The house shape: a softly rounded box.
+pub fn cut(r: Rect, c: f32, fill: Color32, st: Stroke) -> Shape { Shape::Rect(epaint::RectShape::new(r, c.min(9.0), fill, st, StrokeKind::Middle)) }
 /// Floating panel in the house shape.
 pub fn card<R>(ui: &mut Ui, m: impl Into<Margin>, f: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     let i = ui.painter().add(Shape::Noop);
     let r = Frame::new().inner_margin(m).show(ui, f);
-    ui.painter().set(i, cut(r.response.rect.shrink(0.5), 11.0, Color32::from_rgba_unmultiplied(11, 11, 12, 246), Stroke::new(1.0, Color32::from_rgb(48, 48, 52))));
+    ui.painter().set(i, cut(r.response.rect.shrink(0.5), 11.0, Color32::from_rgba_unmultiplied(0, 0, 0, 246), Stroke::new(1.0, Color32::from_rgb(48, 48, 52))));
     r
 }
-/// Square icon button. `on` lights it and underlines it in the live colour.
-pub fn icon(ui: &mut Ui, g: &str, on: bool, size: f32, tip: &str) -> Response {
-    let (r, p) = ui.allocate_exact_size(vec2(size, size), Sense::click());
-    let t = ui.ctx().animate_bool_with_time(p.id.with("on"), on, 0.16);
+/// Square icon button. `on` puts a plate behind it.
+pub fn icon(ui: &mut Ui, g: &str, on: bool, size: f32, tip: &str) -> Response { tool(ui, g, "", on, vec2(size, size), tip) }
+/// Icon with an optional name under it.
+pub fn tool(ui: &mut Ui, g: &str, name: &str, on: bool, size: Vec2, tip: &str) -> Response {
+    let (r, p) = ui.allocate_exact_size(size, Sense::click());
+    let t = ui.ctx().animate_bool_with_time(p.id.with("on"), on, 0.14);
     let h = ui.ctx().animate_bool_with_time(p.id.with("h"), p.hovered(), 0.1);
     let d = ui.ctx().animate_bool_with_time(p.id.with("d"), p.is_pointer_button_down_on(), 0.06);
-    let c = r.center() + vec2(0.0, d * 1.5);
     let en = ui.is_enabled();
-    ui.painter().add(cut(r.shrink(1.0), size * 0.2, mix(fade(HOVER, h), Color32::from_rgb(40, 40, 44), t), Stroke::NONE));
-    let w = (size - 14.0) * 0.5 * ease(t);
-    if t > 0.0 { ui.painter().line_segment([pos2(r.center().x - w, r.bottom() - 3.0), pos2(r.center().x + w, r.bottom() - 3.0)], Stroke::new(2.0, HOT)); }
-    ui.painter().text(c - vec2(0.0, t), Align2::CENTER_CENTER, g, font(size * 0.52 * (1.0 - d * 0.08)), if !en { fade(DIM, 0.4) } else { mix(DIM, Color32::WHITE, h.max(t)) });
-    p.widget_info(|| WidgetInfo::selected(WidgetType::Button, en, on, tip));
-    if tip.is_empty() { p } else { p.on_hover_text(tip) }
+    ui.painter().rect_filled(r.shrink(1.0), 8.0, mix(fade(RAISED, h), PLATE, t));
+    let k = if name.is_empty() { size.min_elem() * 0.56 } else { 22.0 };
+    let c = if name.is_empty() { r.center() } else { r.center() - vec2(0.0, 8.0) };
+    glyph(ui.painter(), c, g, k * (1.0 - d * 0.1), if en { mix(tint(g), Color32::WHITE, h * 0.25) } else { fade(DIM, 0.4) });
+    if !name.is_empty() { ui.painter().text(r.center() + vec2(0.0, 13.0), Align2::CENTER_CENTER, name, font(11.0), mix(DIM, Color32::WHITE, t.max(h))); }
+    let say = if tip.is_empty() { name } else { tip };
+    p.widget_info(|| WidgetInfo::selected(WidgetType::Button, en, on, say));
+    if tip.is_empty() || tip == name { p } else { p.on_hover_text(tip) }
 }
-/// Row of tabs with an underline that slides to the current one.
+/// Pick one of a few, sized to its words.
 pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, id: &str, cur: T, items: &[(T, String, &str)], h: f32) -> Option<T> {
-    let f = bold(14.0);
-    let ws: Vec<f32> = items.iter().map(|i| ui.painter().layout_no_wrap(i.1.clone(), f.clone(), TEXT).size().x + 24.0).collect();
+    let f = bold(13.5);
+    let ws = items.iter().map(|i| ui.painter().layout_no_wrap(i.1.clone(), f.clone(), TEXT).size().x + 24.0).collect();
+    switch(ui, id, cur, &items.iter().map(|i| (i.0, "", i.1.as_str(), i.2)).collect::<Vec<_>>(), ws, h)
+}
+/// Equal tabs across the full width, each with its icon.
+pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, id: &str, cur: T, items: &[(T, &str, &str)]) -> Option<T> {
+    let w = ui.available_width() / items.len() as f32;
+    switch(ui, id, cur, &items.iter().map(|i| (i.0, i.1, i.2, "")).collect::<Vec<_>>(), vec![w; items.len()], 36.0)
+}
+/// One black track with a plate that slides to the current choice.
+fn switch<T: PartialEq + Copy>(ui: &mut Ui, id: &str, cur: T, items: &[(T, &str, &str, &str)], ws: Vec<f32>, h: f32) -> Option<T> {
     let (r, _) = ui.allocate_exact_size(vec2(ws.iter().sum::<f32>(), h), Sense::hover());
-    ui.painter().line_segment([r.left_bottom() - vec2(0.0, 0.5), r.right_bottom() - vec2(0.0, 0.5)], Stroke::new(1.0, LINE));
-    let (mut x, mut out) = (r.left(), None);
-    for (i, w) in ws.iter().enumerate() {
-        let c = Rect::from_min_size(pos2(x, r.top()), vec2(*w, h));
-        x += w;
-        let on = items[i].0 == cur;
-        if on {
-            let i0 = Id::new(id);
-            let l = ui.ctx().animate_value_with_time(i0.with("l"), c.left() - r.left(), 0.18);
-            let k = ui.ctx().animate_value_with_time(i0.with("w"), *w, 0.18);
-            let q = Rect::from_min_size(pos2(r.left() + l, r.top()), vec2(k, h));
-            let mut m = Mesh::default();
-            for (p, a) in [(q.left_top(), 0.0), (q.right_top(), 0.0), (q.right_bottom(), 0.16), (q.left_bottom(), 0.16)] { m.colored_vertex(p, fade(HOT, a)); }
-            m.add_triangle(0, 1, 2); m.add_triangle(0, 2, 3);
-            ui.painter().add(m);
-            ui.painter().rect_filled(Rect::from_min_max(pos2(q.left(), q.bottom() - 2.0), q.right_bottom()), 0.0, HOT);
-        }
-        let p = ui.interact(c, ui.id().with((id, i)), Sense::click());
+    ui.painter().rect(r.shrink(0.5), 9.0, BG, Stroke::new(1.0, LINE), StrokeKind::Inside);
+    let mut x = r.left();
+    let cells: Vec<Rect> = ws.iter().map(|w| { let c = Rect::from_min_size(pos2(x, r.top()), vec2(*w, h)); x += w; c }).collect();
+    if let Some(i) = items.iter().position(|i| i.0 == cur) {
+        let k = Id::new(id);
+        let l = ui.ctx().animate_value_with_time(k.with("l"), cells[i].left() - r.left(), 0.16);
+        let w = ui.ctx().animate_value_with_time(k.with("w"), cells[i].width(), 0.16);
+        ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + l, r.top()), vec2(w, h)).shrink(3.0), 7.0, PLATE);
+    }
+    let mut out = None;
+    for (i, (c, it)) in cells.iter().zip(items).enumerate() {
+        let on = it.0 == cur;
+        let p = ui.interact(*c, ui.id().with((id, i)), Sense::click());
         let v = ui.ctx().animate_bool_with_time(p.id, p.hovered() || on, 0.12);
-        ui.painter().text(c.center(), Align2::CENTER_CENTER, &items[i].1, f.clone(), mix(DIM, Color32::WHITE, v));
-        p.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, &items[i].1));
-        let hit = p.clicked();
-        if !items[i].2.is_empty() { p.on_hover_text(items[i].2); }
-        if hit { out = Some(items[i].0); }
+        let g = ui.painter().layout_no_wrap(it.2.into(), if it.1.is_empty() { bold(13.5) } else { bold(12.5) }, mix(DIM, Color32::WHITE, v));
+        // Icons give way first when tabs get tight.
+        let ic = if it.1.is_empty() || g.size().x + 30.0 > c.width() { 0.0 } else { 21.0 };
+        let l = c.center().x - (g.size().x + ic) * 0.5;
+        if ic > 0.0 { glyph(ui.painter(), pos2(l + 7.0, c.center().y), it.1, 16.0, fade(tint(it.1), 0.6 + 0.4 * v)); }
+        ui.painter().galley(pos2(l + ic, c.center().y - g.size().y * 0.5), g, TEXT);
+        p.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, it.2));
+        if p.clicked() { out = Some(it.0); }
+        if !it.3.is_empty() { p.on_hover_text(it.3); }
     }
     out
 }
@@ -158,9 +208,6 @@ fn push(ui: &mut Ui, s: &str, main: bool) -> Response {
     let a = if en { 1.0 } else { 0.4 };
     if main {
         ui.painter().add(cut(b, 8.0, fade(mix(Color32::from_gray(232), Color32::WHITE, h), a), Stroke::NONE));
-        // A bar in the live colour runs along the foot on hover.
-        let w = (b.width() - 8.0) * ease(h);
-        ui.painter().rect_filled(Rect::from_min_size(pos2(b.right() - w, b.bottom() - 2.5), vec2(w, 2.5)), 0.0, HOT);
     } else {
         ui.painter().add(cut(b, 6.0, fade(mix(mix(RAISED, HOVER, h), Color32::from_rgb(52, 52, 57), d), a), Stroke::new(1.0, fade(mix(Color32::from_rgb(42, 42, 46), Color32::from_gray(130), h), a))));
     }
@@ -170,10 +217,6 @@ fn push(ui: &mut Ui, s: &str, main: bool) -> Response {
 }
 pub fn primary(ui: &mut Ui, s: &str) -> Response { push(ui, s, true) }
 pub fn btn(ui: &mut Ui, s: impl AsRef<str>) -> Response { push(ui, s.as_ref(), false) }
-/// Highlight for a list row: a light fill with a bar at the left edge that grows in.
-pub fn hilite(p: &Painter, r: Rect, k: f32, col: Color32) {
-    if k <= 0.0 { return; }
-    p.rect_filled(r, 0.0, fade(Color32::from_rgb(38, 38, 42), k));
-    let h = r.height() * ease(k);
-    p.rect_filled(Rect::from_center_size(pos2(r.left() + 1.0, r.center().y), vec2(2.0, h)), 0.0, fade(col, k));
+/// Highlight for a list row.
+pub fn hilite(p: &Painter, r: Rect, k: f32) { p.rect_filled(r, 7.0, fade(PLATE, k));
 }

@@ -34,7 +34,7 @@ Then ask for something, such as "build a small house in Real and check how it lo
 | Tool | What it does |
 |---|---|
 | `get_scene` | Lists the objects with their position, size, color and modifiers |
-| `build` | Adds shapes, text and meshes; moves, colors, cuts, copies and deletes. One call is one undo |
+| `build` | Models meshes, outlines, turned shapes, pipes and text; extrudes, moves, colors, cuts, copies and deletes. One call is one undo |
 | `screenshot` | Takes a picture of the 3D view |
 | `undo` | Undoes the last change |
 

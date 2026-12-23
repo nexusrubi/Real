@@ -9,11 +9,13 @@ pub struct Camera {
     pub pitch: f32,
     pub ortho: bool,
     pub fov: f32,
+    /// Width over height of the view, or 0 until it is first shown.
+    aspect: f32,
     /// Where an animated move is heading: target, distance, yaw, pitch.
     goal: Option<(Vec3, f32, f32, f32)>,
 }
 impl Default for Camera {
-    fn default() -> Self { Camera { target: Vec3::ZERO, dist: 11.0, yaw: -0.9, pitch: 0.48, ortho: false, fov: 0.72, goal: None } }
+    fn default() -> Self { Camera { target: Vec3::ZERO, dist: 11.0, yaw: -0.9, pitch: 0.48, ortho: false, fov: 0.72, aspect: 0.0, goal: None } }
 }
 impl Camera {
     pub fn forward(&self) -> Vec3 { let (sp, cp) = self.pitch.sin_cos(); let (sy, cy) = self.yaw.sin_cos(); -Vec3::new(cp * cy, cp * sy, sp) }
@@ -82,9 +84,19 @@ impl Camera {
         let g = self.goal.unwrap_or((self.target, self.dist, 0., 0.));
         self.goal = Some((g.0, g.1, y, pitch));
     }
+    /// Tall screens see less to the sides, so things have to be framed from further back.
+    fn narrow(&self) -> f32 { if self.aspect > 0.0 { self.aspect.clamp(0.3, 1.0) } else { 1.0 } }
+    pub fn set_aspect(&mut self, a: f32) {
+        let first = self.aspect == 0.0;
+        self.aspect = a;
+        let k = self.narrow();
+        if first { if let Some(g) = &mut self.goal { g.1 /= k; } }
+    }
     pub fn frame(&mut self, lo: Vec3, hi: Vec3) {
         let r = ((hi - lo).length() * 0.5).max(0.05);
-        self.goal = Some(((lo + hi) * 0.5, r / (self.fov * 0.5).sin() * 1.15, self.yaw, self.pitch));
+        // Keep any turn already under way.
+        let (y, p) = self.goal.map_or((self.yaw, self.pitch), |g| (g.2, g.3));
+        self.goal = Some(((lo + hi) * 0.5, r / (self.fov * 0.5).sin() * 1.15 / self.narrow(), y, p));
     }
     /// Advance any animated move. True while still moving.
     pub fn tick(&mut self, dt: f32) -> bool {
@@ -99,5 +111,18 @@ impl Camera {
             self.goal = None;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod t {
+    use super::*;
+    #[test]
+    fn framing_keeps_the_chosen_view() {
+        let mut c = Camera::default();
+        c.view(-std::f32::consts::FRAC_PI_2, 0.0);
+        c.frame(Vec3::splat(-1.0), Vec3::splat(1.0));
+        for _ in 0..200 { c.tick(0.05); }
+        assert!((c.yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-3 && c.pitch.abs() < 1e-3);
     }
 }
