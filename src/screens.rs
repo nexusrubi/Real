@@ -127,14 +127,16 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, BG);
     ribbons(&p, r, t, ease(t / 1.4), Vec2::ZERO);
-    let narrow = r.width() < 860.0;
+    // A phone on its side: columns like a computer, sized for thumbs.
+    let side = r.height() < 480.0 && r.width() > r.height();
+    let narrow = r.width() < 860.0 && !side;
     let pad = (r.width() * 0.075).clamp(24.0, 130.0);
     let short = if narrow { 0.72 } else { (r.height() / 760.0).clamp(0.62, 1.0) };
     let x = r.left() + pad;
     let mut out = None;
     // Everything arrives in a short cascade.
     let enter = |i: f32| ease((t - 0.08 - i * 0.055) / 0.55);
-    let top = if narrow { r.top() + 22.0 } else { r.center().y - 300.0 * short };
+    let top = if narrow { r.top() + 22.0 } else { (r.center().y - 300.0 * short).max(r.top() + 4.0) };
     let ls = 150.0 * short;
     logo(&p, tex, Rect::from_min_size(pos2(x - ls * 0.11, top), Vec2::splat(ls)), ease(t / 0.9), t, fade(Color32::WHITE, ease(t / 0.5)));
     p.text(pos2(x - 3.0, top + ls + 50.0 * short), Align2::LEFT_CENTER, "Real", wide(70.0 * short), fade(Color32::WHITE, enter(1.0)));
@@ -143,8 +145,8 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
     for (i, (g, s, a)) in rows.into_iter().enumerate() {
         let e = enter(2.0 + i as f32);
         if (narrow || crate::files::MOBILE) && a == MenuAct::Quit { continue; }
-        let h = if narrow { 46.0 } else { 46.0 * short };
-        let w = if narrow { r.width() - pad * 2.0 } else { 310.0 };
+        let h = if narrow { 46.0 } else if side { 40.0 } else { 46.0 * short };
+        let w = if narrow { r.width() - pad * 2.0 } else if side { 220.0 } else { 310.0 };
         let rc = Rect::from_min_size(pos2(x, y), vec2(w, h));
         let q = ui.interact(rc, ui.id().with(("menu", i)), Sense::click());
         q.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, s));
@@ -157,7 +159,7 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
     }
     let room = ((r.bottom() - y - 100.0) / 2.0).min(170.0);
     if !narrow || room > 90.0 {
-        let cw = (if narrow { r.width() - pad * 2.0 } else { (r.width() - pad * 2.0 - 380.0).min(540.0) } - 14.0) / 2.0;
+        let cw = (if narrow { r.width() - pad * 2.0 } else { (r.width() - pad * 2.0 - if side { 250.0 } else { 380.0 }).min(540.0) } - 14.0) / 2.0;
         let ch = if narrow { room } else { 196.0 * short };
         let cx = r.right() - pad - cw * 2.0 - 14.0;
         let mut cy = if narrow { y + 22.0 } else { top + 10.0 * short };
@@ -181,7 +183,7 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
             m.add_triangle(0, 1, 2); m.add_triangle(0, 2, 3);
             p.add(m);
             p.text(b.left_bottom() + vec2(16.0, -35.0), Align2::LEFT_CENTER, n, bold(17.0), fade(TEXT, e));
-            p.text(b.left_bottom() + vec2(16.0, -16.0), Align2::LEFT_CENTER, d, font(if narrow { 11.5 } else { 13.0 }), fade(DIM, e));
+            p.text(b.left_bottom() + vec2(16.0, -16.0), Align2::LEFT_CENTER, d, font(if narrow || side { 11.5 } else { 13.0 }), fade(DIM, e));
             if q.clicked() { out = Some(MenuAct::New(st)); }
             if q.hovered() { ui.ctx().set_cursor_icon(CursorIcon::PointingHand); }
         }
@@ -204,7 +206,7 @@ pub fn menu(ui: &mut Ui, tex: TextureId, t: f32, recent: &[String], music: bool)
             }
         }
     }
-    let q = Rect::from_center_size(pos2(r.right() - pad.min(60.0) - 6.0, r.top() + 42.0), vec2(44.0, 44.0));
+    let q = Rect::from_center_size(if side { pos2(r.right() - 28.0, r.top() + 28.0) } else { pos2(r.right() - pad.min(60.0) - 6.0, r.top() + 42.0) }, vec2(44.0, 44.0));
     let s = ui.interact(q, ui.id().with("music"), Sense::click());
     s.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, music, "Menu music"));
     glyph(&p, q.center(), if music { ph::MUSIC_NOTES } else { ph::SPEAKER_SLASH }, 22.0, fade(if s.hovered() { Color32::WHITE } else { DIM }, enter(2.0)));

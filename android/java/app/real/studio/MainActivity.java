@@ -2,7 +2,6 @@ package app.real.studio;
 
 import android.app.Activity;
 import android.content.*;
-import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -26,7 +25,6 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        if (getResources().getConfiguration().smallestScreenWidthDp < 600) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         if (b != null) giving = b.getString("giving");
         projects = new File(getFilesDir(), "projects");
         scratch = new File(getCacheDir(), "scratch");

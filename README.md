@@ -56,7 +56,7 @@ The FPS counter, interface sounds and menu music can be turned off in the View m
 
 ## Phone layout
 
-Windows narrower than 700 points switch to a layout made for touch. Try it on a computer with `cargo run --release -- --phone`.
+Windows narrower than 700 points switch to a layout made for touch. Turn the phone on its side and the tools and menus move to the left and right edges. Try it on a computer with `cargo run --release -- --phone`.
 
 ## Menu music
 

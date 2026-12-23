@@ -342,7 +342,7 @@ impl View {
     }
 
     /// Docked tool strip. The bar at its edge slides to the tool in use.
-    pub fn rail(&mut self, ui: &mut Ui, ed: &mut Editor, flat: bool) -> Option<C> {
+    pub fn rail(&mut self, ui: &mut Ui, ed: &mut Editor, phone: bool, tall: bool) -> Option<C> {
         use crate::sculpt::Brush::{self, *};
         #[derive(Clone, Copy)]
         enum A { B(Brush), T(Tool), C(C), Gap }
@@ -353,11 +353,12 @@ impl View {
             if ed.mode == Mode::Edit { l.extend([(A::Gap, "", ""), (A::T(Tool::LoopCut), ph::SPLIT_HORIZONTAL, "Loop cut (Ctrl R)"), (A::T(Tool::Knife), ph::KNIFE, "Knife: drag a line to cut (K)"), (A::C(C::Extrude), ph::ARROW_LINE_UP, "Extrude (E)"), (A::C(C::Inset), ph::FRAME_CORNERS, "Inset faces (I)"), (A::C(C::Bevel), ph::CORNERS_IN, "Bevel (Ctrl B)"), (A::C(C::Subdivide), ph::GRID_FOUR, "Subdivide")]); }
             l
         };
+        let flat = phone && !tall;
         let mut act = None;
         let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
             let size = if flat { vec2(56.0, 50.0) } else { vec2(60.0, 50.0) };
-            if flat && ed.mode == Mode::Edit { for (m, g, t) in [(ops::SelMode::Vert, ph::DOT_OUTLINE, "Points"), (ops::SelMode::Edge, ph::LINE_SEGMENT, "Edges"), (ops::SelMode::Face, ph::CUBE_FOCUS, "Faces")] { if tool(ui, g, t, ed.smode == m, size, t).clicked() { ed.set_smode(m); } } ui.separator(); }
+            if phone && ed.mode == Mode::Edit { for (m, g, t) in [(ops::SelMode::Vert, ph::DOT_OUTLINE, "Points"), (ops::SelMode::Edge, ph::LINE_SEGMENT, "Edges"), (ops::SelMode::Face, ph::CUBE_FOCUS, "Faces")] { if tool(ui, g, t, ed.smode == m, size, t).clicked() { ed.set_smode(m); } } ui.separator(); }
             for (a, g, t) in l {
                 if let A::Gap = a { ui.separator(); continue; }
                 let on = match a { A::B(b) => ed.brush == b, A::T(t) => ed.tool == t, _ => false };

@@ -112,8 +112,10 @@ struct App {
     refused: (String, f64),
 }
 
-/// Narrow screens get a layout made for thumbs.
-fn is_phone(ctx: &Context) -> bool { ctx.screen_rect().width() < 700.0 }
+/// Phones get a layout made for thumbs, upright or on their side. Tablets and computers are bigger than this either way.
+fn is_phone(ctx: &Context) -> bool { let s = ctx.screen_rect().size(); s.x < 700.0 || is_side(ctx) }
+/// A phone on its side. The height is less still while the keyboard is up.
+fn is_side(ctx: &Context) -> bool { let s = ctx.screen_rect().size(); s.y < 480.0 && s.x < 980.0 && s.x > s.y && s.x > 480.0 }
 #[derive(Clone, Copy, PartialEq)]
 enum Sheet { Menu(&'static str), Props }
 
@@ -177,7 +179,7 @@ impl App {
         if !self.music_open { return; }
         let mut open = true;
         let w = (ctx.screen_rect().width() - 40.0).min(400.0);
-        Window::new(RichText::new("Menu music").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        Window::new(RichText::new("Menu music").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).vscroll(is_side(ctx)).max_height(ctx.screen_rect().height() - if is_side(ctx) { 60.0 } else { 0.0 }).open(&mut open).show(ctx, |ui| {
             ui.set_width(w);
             ui.add_space(4.0);
             let mut on = !self.set.no_music;
@@ -345,7 +347,8 @@ impl App {
         // Egui turns these into Copy/Cut/Paste events; nothing to do with them here.
 
         let phone = is_phone(ctx);
-        self.view.no_stick = phone && self.sheet.is_some();
+        let side = is_side(ctx);
+        self.view.no_stick = phone && if side { typing } else { self.sheet.is_some() };
         self.view.touch = phone || ctx.input(|i| i.any_touches());
         let small = ctx.screen_rect().width() < 900.0;
         if phone { self.phone_bars(ctx, &mut act); } else { TopBottomPanel::top("bar").exact_height(44.0).frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(12, 0))).show_separator_line(false).show(ctx, |ui| {
@@ -375,10 +378,10 @@ impl App {
             });
         });
         self.status(ctx); }
-        if self.ed.vfx && (!phone || self.sheet.is_none()) { self.clock(ctx, phone); }
+        if self.ed.vfx && (!phone || self.sheet.is_none()) && !(side && typing) { self.clock(ctx, phone); }
         let edge = |m: Margin| egui::Frame::new().fill(PANEL).inner_margin(m);
-        SidePanel::right("side").default_width(312.0).width_range(268.0..=460.0).frame(edge(Margin::same(12))).show_animated(ctx, self.side && !small, |ui| { if let Some(c) = self.panels.show(ui, &mut self.ed, false) { act = Some(c); } });
-        if !phone { SidePanel::left("rail").exact_width(70.0).resizable(false).frame(edge(Margin { left: 5, right: 5, top: 8, bottom: 8 })).show(ctx, |ui| if let Some(c) = self.view.rail(ui, &mut self.ed, false) { act = Some(c); }); }
+        SidePanel::right("side").default_width(312.0).width_range(268.0..=460.0).frame(edge(Margin::same(12))).show_animated(ctx, self.side && !small && !phone, |ui| { if let Some(c) = self.panels.show(ui, &mut self.ed, false) { act = Some(c); } });
+        if !phone { SidePanel::left("rail").exact_width(70.0).resizable(false).frame(edge(Margin { left: 5, right: 5, top: 8, bottom: 8 })).show(ctx, |ui| if let Some(c) = self.view.rail(ui, &mut self.ed, false, false) { act = Some(c); }); }
         CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ctx, |ui| {
             let r = ui.available_rect_before_wrap();
             self.view_rect = r;
@@ -462,7 +465,9 @@ impl App {
     /// Phone chrome: modes on top; tools, five big buttons and a pull-up sheet within thumb reach.
     fn phone_bars(&mut self, ctx: &Context, act: &mut Option<C>) {
         let bar = |x: i8| egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(x, 0));
-        TopBottomPanel::top("bar").exact_height(50.0).frame(bar(8)).show(ctx, |ui| ui.horizontal_centered(|ui| {
+        let (side, typing) = (is_side(ctx), ctx.wants_keyboard_input());
+        // On its side with the keyboard up there is barely room for the field being typed in.
+        if !(side && typing) { TopBottomPanel::top("bar").exact_height(if side { 44.0 } else { 50.0 }).frame(bar(8)).show(ctx, |ui| ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let (r, s) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
             screens::logo(ui.painter(), self.logo.id(), r.expand(4.0), 1.0, 0.0, Color32::WHITE);
@@ -470,14 +475,15 @@ impl App {
             ui.add_space(6.0);
             self.modes(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| for (g, c, t) in [(ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, false, 38.0, t).clicked() { *act = Some(c); } });
-        }));
+        })); }
         let (vfx, tools) = (self.ed.vfx, match self.ed.mode { Mode::Edit => "Mesh", _ => "Object" });
-        TopBottomPanel::bottom("nav").exact_height(62.0).frame(bar(0)).show(ctx, |ui| {
+        let mut nav = |ui: &mut Ui| {
             let r = ui.max_rect();
             let l = [(ph::PLUS, "Add", Sheet::Menu(if vfx { "Effects" } else { "Add" })), (ph::WRENCH, "Tools", Sheet::Menu(tools)), (ph::SLIDERS_HORIZONTAL, "Properties", Sheet::Props), (ph::EYE, "View", Sheet::Menu("View")), (ph::FOLDER_OPEN, "File", Sheet::Menu("File"))];
-            let w = r.width() / l.len() as f32;
+            let k = l.len() as f32;
+            let z = if side { vec2(r.width(), r.height() / k) } else { vec2(r.width() / k, r.height()) };
             for (i, (g, n, s)) in l.into_iter().enumerate() {
-                let q = Rect::from_min_size(r.min + vec2(i as f32 * w, 0.0), vec2(w, r.height()));
+                let q = Rect::from_min_size(r.min + if side { vec2(0.0, i as f32 * z.y) } else { vec2(i as f32 * z.x, 0.0) }, z);
                 let p = ui.interact(q, ui.id().with(n), Sense::click());
                 p.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, n));
                 let on = self.sheet == Some(s);
@@ -486,11 +492,19 @@ impl App {
                 ui.painter().text(q.center() + vec2(0.0, 15.0), Align2::CENTER_CENTER, n, font(11.5), col);
                 if p.clicked() { self.sheet = if on { None } else { Some(s) }; }
             }
-        });
-        TopBottomPanel::bottom("tools").exact_height(58.0).frame(bar(4)).show(ctx, |ui| if let Some(c) = self.view.rail(ui, &mut self.ed, true) { *act = Some(c); });
+        };
+        if side {
+            if !typing {
+                SidePanel::right("nav side").exact_width(72.0).resizable(false).frame(bar(0)).show(ctx, |ui| nav(ui));
+                SidePanel::left("tools side").exact_width(70.0).resizable(false).frame(egui::Frame::new().fill(BG).inner_margin(5)).show(ctx, |ui| if let Some(c) = self.view.rail(ui, &mut self.ed, true, true) { *act = Some(c); });
+            }
+        } else {
+            TopBottomPanel::bottom("nav").exact_height(62.0).frame(bar(0)).show(ctx, |ui| nav(ui));
+            TopBottomPanel::bottom("tools").exact_height(58.0).frame(bar(4)).show(ctx, |ui| if let Some(c) = self.view.rail(ui, &mut self.ed, true, false) { *act = Some(c); });
+        }
         if let Some(s) = self.sheet {
-            let h = ctx.screen_rect().height() * 0.42 * ease(since(ctx, Id::new("sheet")) / 0.2).max(0.05);
-            TopBottomPanel::bottom("sheet").exact_height(h).frame(bar(12)).show(ctx, |ui| match s {
+            let k = ease(since(ctx, Id::new("sheet")) / 0.2).max(0.05);
+            let mut body = |ui: &mut Ui| match s {
                 Sheet::Props => { ui.add_space(8.0); if let Some(c) = self.panels.show(ui, &mut self.ed, true) { *act = Some(c); } }
                 Sheet::Menu(m) => {
                     let l: &[&'static str] = match (m, self.ed.mode) { ("File" | "Edit", _) => &["File", "Edit"], ("View" | "Select", _) => &["View", "Select"], ("Add" | "Effects", _) => &["Add", "Effects"], (_, Mode::Edit) => &["Mesh", "Vertex & Edge", "Face & UV"], _ => &["Object", "Modifiers"] };
@@ -498,7 +512,10 @@ impl App {
                     if l.len() > 1 { let v: Vec<_> = l.iter().map(|x| (*x, *x)).collect(); if let Some(x) = tabs(ui, "sheet", m, &v) { self.sheet = Some(Sheet::Menu(x)); } ui.add_space(4.0); }
                     self.grid(ui, m, act);
                 }
-            });
+            };
+            let full = ctx.screen_rect().size();
+            if side { SidePanel::right("sheet side").exact_width((full.x * 0.42).clamp(260.0, 360.0)).resizable(false).frame(bar(12)).show(ctx, |ui| body(ui)); }
+            else { TopBottomPanel::bottom("sheet").exact_height(full.y * 0.42 * k).frame(bar(12)).show(ctx, |ui| body(ui)); }
             if act.is_some() && !matches!(s, Sheet::Props | Sheet::Menu("View")) { self.sheet = None; }
         }
     }
@@ -588,7 +605,7 @@ impl App {
         // Messages
         ed.toast.retain(|t| now - t.2 < if t.1 { 5.0 } else { 2.6 });
         if ed.toast.len() > 3 { let n = ed.toast.len() - 3; ed.toast.drain(..n); }
-        let mut y = r.bottom() - if is_phone(ctx) && self.sheet.is_none() { 150.0 } else { 26.0 };
+        let mut y = r.bottom() - if is_phone(ctx) && !is_side(ctx) && self.sheet.is_none() { 150.0 } else { 26.0 };
         for (s, bad, t) in ed.toast.iter().rev() {
             let (age, life) = ((now - t) as f32, if *bad { 5.0 } else { 2.6 });
             let a = ease(age / 0.22) * ((life - age) / 0.3).clamp(0.0, 1.0);
@@ -623,13 +640,13 @@ impl App {
             hits.sort_by_key(|x| !w.first().is_some_and(|w| x.name.to_lowercase().starts_with(w.as_str())));
             ctx.input(|k| { if k.key_pressed(Key::ArrowDown) { *i += 1; } if k.key_pressed(Key::ArrowUp) { *i = i.saturating_sub(1); } });
             *i = (*i).min(hits.len().saturating_sub(1));
-            let a = Area::new(Id::new("search")).order(Order::Foreground).pivot(Align2::CENTER_TOP).fixed_pos(ctx.screen_rect().center_top() + vec2(0., 110.)).show(ctx, |ui| card(ui, 10, |ui| {
+            let a = Area::new(Id::new("search")).order(Order::Foreground).pivot(Align2::CENTER_TOP).fixed_pos(ctx.screen_rect().center_top() + vec2(0., (ctx.screen_rect().height() * 0.13).min(110.0))).show(ctx, |ui| card(ui, 10, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 40.0).min(440.0));
                 let e = ui.add(TextEdit::singleline(q).hint_text("Search commands").font(font(17.0)).desired_width(f32::INFINITY).margin(vec2(10., 9.)));
                 e.request_focus();
                 if e.changed() { *i = 0; }
                 if ui.input(|i| i.key_pressed(Key::Enter)) { pick = hits.get(*i).map(|h| h.c); }
-                ScrollArea::vertical().max_height(330.0).show(ui, |ui| for (n, h) in hits.iter().enumerate() {
+                ScrollArea::vertical().max_height((ctx.screen_rect().height() * 0.87 - 90.0).clamp(60.0, 330.0)).show(ui, |ui| for (n, h) in hits.iter().enumerate() {
                     let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                     let on = n == *i;
                     if s.hovered() { ui.painter().rect_filled(r, 0.0, RAISED); }
@@ -647,7 +664,7 @@ impl App {
             if pick.is_some() { *act = pick; close = true; }
             if close { self.search = None; }
         }
-        let win = |t: &str| Window::new(RichText::new(t).font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO);
+        let win = |t: &str| Window::new(RichText::new(t).font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).vscroll(is_side(ctx)).max_height(ctx.screen_rect().height() - if is_side(ctx) { 60.0 } else { 0.0 });
         if self.keys {
             let mut open = true;
             win("Keyboard shortcuts").open(&mut open).show(ctx, |ui| {
@@ -789,7 +806,7 @@ impl App {
         if !self.link_open { return; }
         let mut open = true;
         if self.set.link_key.is_empty() { self.set.link_key = link::new_key(); }
-        Window::new(RichText::new("Connect an AI").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).open(&mut open).show(ctx, |ui| {
+        Window::new(RichText::new("Connect an AI").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).vscroll(is_side(ctx)).max_height(ctx.screen_rect().height() - if is_side(ctx) { 60.0 } else { 0.0 }).open(&mut open).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 40.0).min(460.0));
             ui.add_space(4.0);
             ui.add(Label::new(RichText::new("Copy your link and add it to ChatGPT, Claude or Gemini as a custom connector. Real asks you to approve each AI before it can do anything.").color(DIM)).wrap());
