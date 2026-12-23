@@ -15,13 +15,13 @@ tap 360 480 4; pic 4-added
 adb shell input swipe $((w / 2)) $((h / 4)) $((w * 4 / 5)) $((h / 4)) 400; sleep 2; pic 5-turned
 tap 495 955 3; pic 6-properties
 tap 500 560 3; pic 7-typing
-adb shell input keyevent 4; sleep 2
-# Effects use a shader of their own, so draw one here too.
-tap 640 85 3; tap 100 955 3; pic 8-effects
-tap 140 540 6; pic 9-fire
 adb shell input text 5; adb shell input keyevent ENTER; sleep 2; pic 8-typed
 adb shell input keyevent HOME; sleep 3
 adb shell am start -n app.real.studio/.MainActivity; sleep 4; pic 9-back
+adb shell input keyevent 4; sleep 2
+# Effects use a shader of their own, so draw one here too.
+tap 640 85 3; tap 100 955 3; pic a-effects
+tap 140 540 6; pic b-fire
 adb logcat -d > $o/log.txt; grep -E " Real |FATAL|F DEBUG|AndroidRuntime" $o/log.txt | head -60
 adb shell pidof app.real.studio || { echo "Real is not running"; exit 1; }
 ! grep -qE "FATAL EXCEPTION|Fatal signal.*real" $o/log.txt
