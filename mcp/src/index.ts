@@ -66,7 +66,7 @@ export class Room extends DurableObject<Env> {
         const v = m.params?.protocolVersion;
         // Real shows its Approve notification now, but the answer can take a while, so the AI isn't kept waiting for it here.
         this.tell({ id: crypto.randomUUID(), tool: "connect", args: {}, from: named(m) });
-        return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "real", title: "Real", version: "0.1.0" }, instructions: INSTRUCTIONS });
+        return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "real", title: "Real", version: "1.0.0" }, instructions: INSTRUCTIONS });
       }
       case "ping": return ok({});
       case "tools/list": return ok({ tools: TOOLS });
