@@ -209,6 +209,13 @@ impl App {
         files::report(&format!("Real {} was closed about {secs} s after it left the screen. Building in the background: {}", env!("CARGO_PKG_VERSION"), if stays { "on" } else { "off" }));
         Some(l.next().unwrap_or("").into())
     }
+    /// Goes back to the project that was open when the phone closed the app.
+    fn reopen(&mut self, now: f64) {
+        let Some(n) = self.away.lost.take().filter(|n| !n.is_empty()) else { return };
+        let Some(p) = self.set.recent.iter().map(PathBuf::from).find(|p| p.file_name().is_some_and(|x| *x == *n)) else { return };
+        self.open(&p, now);
+        if self.ed.path.is_some() { self.ed.say("Real was closed while you were away. Your project is back"); }
+    }
     /// The app is on the screen again.
     fn welcome(&mut self) {
         if self.away.left.take().is_some() { if let Some(f) = files::settings() { let _ = std::fs::remove_file(f.with_file_name("away.txt")); } }
@@ -219,7 +226,7 @@ impl App {
         if n > 0 { self.ed.say(format!("AI made {n} change{} while you were away", if n == 1 { "" } else { "s" })); }
     }
     /// The app is leaving the screen and may never come back, so keep the work.
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
     fn pause(&mut self) { self.sound.music(false); self.away.left = Some(std::time::SystemTime::now()); if self.ed.modal.is_some() { self.ed.confirm(); } if !self.stays() { /* The system freezes the app next. Hanging up lets the server hold requests until it is back. */ self.link = None; } if self.ed.dirty && self.stage == Stage::Editor && self.ed.modal.is_none() { self.save(false); } self.mark(); }
     /// The phone's back button. False if there is nothing left to go back from.
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1042,9 +1049,7 @@ impl App {
                 full.show(ctx, |ui| fin = screens::loading(ui, self.logo.id(), t, if ready { 1.0 } else { 0.4 }, what));
                 if fin || skip {
                     self.go(Stage::Menu, now);
-                    if let Some(n) = self.away.lost.take() {
-                        if let Some(p) = self.set.recent.iter().map(PathBuf::from).find(|p| !n.is_empty() && p.file_name().is_some_and(|x| *x == *n)) { self.open(&p, now); self.ed.say("Real was closed while you were away. Your project is back"); }
-                    }
+                    self.reopen(now);
                 }
             }
             Stage::Menu => {
@@ -1158,5 +1163,36 @@ mod away {
         assert!(a.ed.toast.last().unwrap().0.contains("while you were away"));
         a.set.link_rest = true;
         assert!(!a.work(&ctx, 40.0) && a.link.is_none());
+    }
+    /// The phone ends the app while it is away, and it is opened again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn comes_back_to_the_project() {
+        let d = std::env::temp_dir().join(format!("real-away-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("real")).unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", &d);
+        let (ctx, p, note) = (Context::default(), d.join("My house.real"), d.join("real/away.txt"));
+        let mut a = App::new(&ctx, vec![], true);
+        a.set = Settings { link_on: true, link_host: "localhost:1".into(), ..Default::default() };
+        a.stage = Stage::Editor;
+        a.ed.path = Some(p.clone());
+        a.ed.dirty = true;
+        a.pause();
+        assert!(p.exists() && !a.ed.dirty);
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), "0\ntrue\nMy house.real");
+        // Coming back by itself leaves nothing behind.
+        a.welcome();
+        assert!(!note.exists());
+        a.pause();
+        drop(a);
+        let mut b = App::new(&ctx, vec![], false);
+        b.stage = Stage::Menu;
+        b.set.recent = vec![p.display().to_string()];
+        b.away.lost = App::lost();
+        b.reopen(1.0);
+        assert!(b.stage == Stage::Editor && b.ed.path == Some(p) && !note.exists());
+        assert!(b.ed.toast.last().unwrap().0.contains("Your project is back"));
+        assert!(std::fs::read_to_string(d.join("real/report.txt")).unwrap().contains("was closed about"));
+        let _ = std::fs::remove_dir_all(d);
     }
 }

@@ -105,9 +105,10 @@ jobs:
           ok=0; mcp/try.sh build target/ai.json target/try || ok=1
           xcrun simctl launch "$id" app.real.studio; sleep 8; pic 7-built
           # Leave, have the system end the app, and open it: the project must be back.
-          xcrun simctl launch "$id" com.apple.Preferences; sleep 5
-          cat "$set/away.txt"; xcrun simctl terminate "$id" app.real.studio; sleep 2
-          xcrun simctl launch "$id" app.real.studio; sleep 15; pic 8-reopened; cat "$set/report.txt"
+          xcrun simctl launch "$id" com.apple.Preferences
+          for i in $(seq 40); do [ -f "$set/away.txt" ] && break; sleep 1; done
+          ls "$set"; cat "$set/away.txt" || echo "No note after $i s"; sleep 3; xcrun simctl terminate "$id" app.real.studio; sleep 2
+          xcrun simctl launch "$id" app.real.studio; sleep 15; pic 8-reopened; cat "$set/report.txt" || true
           grep -q "was closed about" "$set/report.txt" || { echo "No note of being closed"; ok=1; }
           head -c 6000 target/try/err.txt
           [ $ok = 0 ] || exit 1
