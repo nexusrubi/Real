@@ -1,0 +1,25 @@
+name: Publish 1.0.1
+# Puts out Android and Windows from a finished build while its iPhone job is still waiting for a Mac, then adds the iPhone file once that is done.
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/publish.yml"]
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+permissions: { contents: write, actions: read }
+concurrency: { group: publish }
+env: { RUN: "51391727094", TAG: v1.0.1, SHA: 1e587ab, GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir out
+          for n in Real-Android Real-Windows Real-iOS; do gh run download $RUN -n $n -D out || echo "$n isn't ready"; done
+          [ -f out/real.exe ] && mv out/real.exe out/Real.exe
+          ls -la out; test -f out/Real.apk && test -f out/Real.exe
+          sha=$(gh api repos/$GH_REPO/commits/$SHA --jq .sha)
+          gh release view $TAG >/dev/null 2>&1 || gh release create $TAG out/Real.apk out/Real.exe --target "$sha" --title "Real ${TAG#v}" --notes "Real now turns sideways with your phone. Downloads and install steps: https://real-mcp.dev"
+          if [ -f out/Real.ipa ] && [ "$(gh api repos/$GH_REPO/actions/runs/$RUN/jobs --jq '.jobs[]|select(.name=="ios")|.conclusion')" = success ]; then gh release upload $TAG out/Real.ipa --clobber; fi
+          gh release view $TAG --json assets --jq '.assets[].name'
