@@ -30,6 +30,8 @@ Every push to `main` builds all three. To release a new version, change the numb
 - **Android 8 or newer:** open the APK and allow installing from that app. To build it yourself, see `android/build.sh`.
 - **iPhone and iPad, iOS 14 or newer:** the IPA is not signed, so install it with a sideloading tool that signs it with your Apple ID. To build it yourself on a Mac, run `ios/build.sh`.
 
+An approved AI can keep building while Real is in the background on a phone. The Connect AI window has a switch for it. It uses some battery, and stops after an hour without a request.
+
 On a phone, projects save inside the app. Use Save As to put a copy somewhere else.
 
 ## What it does

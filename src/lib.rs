@@ -1,5 +1,5 @@
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod agent; mod anim; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sculpt; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
+mod agent; mod anim; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
 
@@ -22,7 +22,7 @@ struct Song { file: String, title: String, artist: String }
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Settings { songs: Vec<Song>, recent: Vec<String>, hide_fps: bool, mute: bool, no_music: bool, link_host: String, link_key: String, link_on: bool, /** AIs the user approved for this link. */ link_ok: Vec<String> }
+struct Settings { songs: Vec<Song>, recent: Vec<String>, hide_fps: bool, mute: bool, no_music: bool, link_host: String, link_key: String, link_on: bool, /** AIs the user approved for this link. */ link_ok: Vec<String>, /** Stop when the app leaves the screen. */ link_rest: bool }
 impl Settings {
     fn file() -> Option<PathBuf> { files::settings() }
     fn load() -> Self {
@@ -69,6 +69,12 @@ impl Fps {
 
 /// A picture an AI asked for: taken once the camera has settled.
 struct Shot { id: String, at: f64, asked: bool }
+/// Work done for an AI while the app is off the screen. Times are of the clock on the wall, which runs on in the phone's sleep.
+#[derive(Default)]
+struct Away { on: bool, done: usize, asked: Option<std::time::SystemTime>, seen: Option<std::time::SystemTime>, save: Option<std::time::SystemTime> }
+fn passed(t: Option<std::time::SystemTime>) -> f32 { t.and_then(|t| t.elapsed().ok()).map_or(0.0, |d| d.as_secs_f32()) }
+/// Seconds without a request before the app lets the phone rest.
+const REST: f32 = 3600.0;
 const NO: &str = "The user turned this connection down in Real. Don't try again unless they ask you to.";
 
 struct App {
@@ -113,6 +119,7 @@ struct App {
     /// AIs waiting for a yes or no, with when each asked, and the requests held until then.
     knocks: Vec<(String, f64)>,
     held: std::collections::VecDeque<link::Ask>,
+    away: Away,
     /// The last AI turned away. It isn't asked about again for a moment.
     refused: (String, f64),
 }
@@ -151,16 +158,48 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), refused: (String::new(), -99.0) };
+        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Default::default(), refused: (String::new(), -99.0) };
         a.send_songs();
         a
     }
     /// Carry on in a new drawing context.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn rebind(mut self, ctx: &Context) -> Self { self.logo = Self::look(ctx); self.rd = None; self.step = 0; self.link = None; self.shot = None; self }
+    /// Whether to keep working for the AI once the app is off the screen.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    fn stays(&self) -> bool { self.set.link_on && !self.set.link_rest && !self.set.link_ok.is_empty() && self.stage != Stage::Loading }
+    /// Runs a few times a second while the app is off the screen. Nothing here may touch the graphics chip. False once there is no reason to go on.
+    #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+    fn work(&mut self, ctx: &Context, now: f64) -> bool {
+        let t = Some(std::time::SystemTime::now());
+        if !std::mem::replace(&mut self.away.on, true) { self.away = Away { on: true, asked: t, seen: t, ..Default::default() }; }
+        // The phone may have put the app to sleep anyway. The old connection is dead then, though nothing says so.
+        if passed(self.away.seen) > 20.0 { self.link = None; }
+        self.away.seen = t;
+        if !self.stays() || passed(self.away.asked) > REST { self.link = None; return false; }
+        self.ed.now = now;
+        self.agent(ctx, now);
+        if let Some(s) = self.shot.take() {
+            for _ in 0..400 { if !self.ed.cam.tick(0.05) { break; } }
+            let a = (self.view.size.x / self.view.size.y).clamp(0.6, 2.4);
+            let i = soft::picture(&self.ed.frame(), if a > 1.0 { 960 } else { (960.0 * a) as usize }, if a > 1.0 { (960.0 / a) as usize } else { 960 });
+            match agent::jpeg(&i) { Ok(b) => self.reply(&s.id, true, "The 3D view in Real.".into(), Some(b)), Err(e) => self.reply(&s.id, false, e, None) }
+        }
+        // The system may end the app at any time, so save soon after each change.
+        if MOBILE && self.ed.dirty && self.stage == Stage::Editor && self.away.save.is_some() && passed(self.away.save) > 3.0 { self.away.save = None; self.save(false); }
+        true
+    }
+    /// The app is on the screen again.
+    fn welcome(&mut self) {
+        if !std::mem::take(&mut self.away.on) { return; }
+        if passed(self.away.seen) > 20.0 { self.link = None; }
+        self.ed.toast.clear();
+        let n = self.away.done;
+        if n > 0 { self.ed.say(format!("AI made {n} change{} while you were away", if n == 1 { "" } else { "s" })); }
+    }
     /// The app is leaving the screen and may never come back, so keep the work.
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn pause(&mut self) { self.sound.music(false); /* The system freezes the app next. Hanging up lets the server hold requests until it is back. */ self.link = None; if self.ed.dirty && self.stage == Stage::Editor && self.ed.modal.is_none() { self.save(false); } }
+    fn pause(&mut self) { self.sound.music(false); if self.ed.modal.is_some() { self.ed.confirm(); } if !self.stays() { /* The system freezes the app next. Hanging up lets the server hold requests until it is back. */ self.link = None; } if self.ed.dirty && self.stage == Stage::Editor && self.ed.modal.is_none() { self.save(false); } }
     /// The phone's back button. False if there is nothing left to go back from.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn back(&mut self) -> bool {
@@ -804,6 +843,7 @@ impl App {
         while let Some(q) = self.link.as_ref().and_then(|l| l.next()) {
             if !self.set.link_ok.contains(&q.from) && self.refused.0 == q.from && now - self.refused.1 < 20.0 { self.reply(&q.id, false, NO.into(), None); continue; }
             if !self.set.link_ok.contains(&q.from) && !self.knocks.iter().any(|k| k.0 == q.from) { self.knocks.truncate(4); self.knocks.push((q.from.clone(), now)); self.sound.play(Fx::Open, now); }
+            self.away.asked = Some(std::time::SystemTime::now());
             if q.tool != "connect" { self.held.push_back(q); }
         }
         // Nothing an AI asks for runs before the user says yes to it.
@@ -816,7 +856,7 @@ impl App {
             if self.stage == Stage::Menu { self.start(Start::Empty, now); }
             let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::run(&mut self.ed, &q.tool, &q.args) };
             match r {
-                Ok(agent::Out::Text(s)) => { if q.tool == "build" { self.ed.say("AI changed the scene"); } self.reply(&q.id, true, s, None); }
+                Ok(agent::Out::Text(s)) => { if q.tool != "get_scene" { self.away.done += 1; self.away.save = Some(std::time::SystemTime::now()); } if q.tool == "build" { self.ed.say("AI changed the scene"); } self.reply(&q.id, true, s, None); }
                 Ok(agent::Out::Shot) if self.shot.is_none() => self.shot = Some(Shot { id: q.id, at: now + 0.7, asked: false }),
                 Ok(agent::Out::Shot) => self.reply(&q.id, false, "Another picture is being taken. Try again.".into(), None),
                 Err(e) => self.reply(&q.id, false, e, None),
@@ -872,7 +912,7 @@ impl App {
         Window::new(RichText::new("Connect an AI").font(bold(16.0))).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).vscroll(is_side(ctx)).max_height(ctx.screen_rect().height() - if is_side(ctx) { 60.0 } else { 0.0 }).open(&mut open).show(ctx, |ui| {
             ui.set_width((ctx.screen_rect().width() - 40.0).min(460.0));
             ui.add_space(4.0);
-            for (n, s) in ["Tap Copy link.", "In ChatGPT, Claude or Gemini, open the settings, find Connectors or Apps, and add a custom one. Paste the link there.", if MOBILE { "Ask the AI to build something, then switch back here right away. It can only work while Real is on the screen." } else { "Ask the AI to build something." }, "Tap Approve when Real asks."].iter().enumerate() {
+            for (n, s) in ["Tap Copy link.", "In ChatGPT, Claude or Gemini, open the settings, find Connectors or Apps, and add a custom one. Paste the link there.", if MOBILE { "Ask the AI to connect, then come back here and tap Approve." } else { "Ask the AI to build something." }, if MOBILE && !self.set.link_rest { "Ask it to build. You can leave Real, and it keeps building in the background." } else if MOBILE { "Ask it to build, then switch back here right away." } else { "Tap Approve when Real asks." }].iter().enumerate() {
                 ui.horizontal_top(|ui| { ui.label(RichText::new(format!("{}", n + 1)).font(bold(14.0)).color(Color32::WHITE)); ui.add(Label::new(RichText::new(*s).color(DIM)).wrap()); });
             }
             ui.add_space(10.0);
@@ -889,6 +929,11 @@ impl App {
                 ui.painter().circle_filled(r.center(), 4.0, c);
                 ui.add(Label::new(s).wrap());
             });
+            if MOBILE {
+                let mut on = !self.set.link_rest;
+                if ui.checkbox(&mut on, "Build in the background").changed() { self.set.link_rest = !on; self.set.save(); }
+                ui.add(Label::new(RichText::new("Uses some battery. Stops after an hour without a request.").color(DIM)).wrap());
+            }
             if !self.set.link_ok.is_empty() {
                 ui.add_space(8.0);
                 ui.separator();
@@ -921,6 +966,7 @@ impl App {
     fn frame(&mut self, ctx: &Context, gl: &Arc<egui_glow::glow::Context>) {
         let now = ctx.input(|i| i.time);
         if self.t0 < 0.0 { self.t0 = now; }
+        self.welcome();
         self.fps.tick(now);
         // A live counter needs live frames; let the machine rest when the window is in the background.
         if self.stage == Stage::Editor && !self.set.hide_fps && ctx.input(|i| i.focused) { ctx.request_repaint(); }
@@ -1027,4 +1073,41 @@ pub fn desktop() -> eframe::Result {
     let vp = ViewportBuilder::default().with_title("Real").with_app_id("real").with_inner_size(size).with_min_inner_size([360.0, 480.0]).with_icon(IconData { width: ic.width(), height: ic.height(), rgba: ic.into_raw() }).with_drag_and_drop(true);
     let opts = eframe::NativeOptions { viewport: vp, renderer: eframe::Renderer::Glow, ..Default::default() };
     eframe::run_native("Real", opts, Box::new(move |cc| Ok(Box::new(Desk(App::new(&cc.egui_ctx, files, skip))))))
+}
+
+#[cfg(test)]
+mod away {
+    use super::*;
+    use tungstenite::Message;
+    /// Stands in for the server and an AI that builds and looks while the app is off the screen.
+    #[test]
+    fn builds_off_the_screen() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let ai = std::thread::spawn(move || {
+            let mut w = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            let mut go = |tool: &str, args: serde_json::Value| -> serde_json::Value {
+                w.send(Message::text(serde_json::json!({ "id": tool, "tool": tool, "args": args, "from": "Try" }).to_string())).unwrap();
+                loop { if let Message::Text(t) = w.read().unwrap() { if let Ok(v) = serde_json::from_str(&t) { return v; } } }
+            };
+            let b = go("build", serde_json::json!({ "steps": [{ "op": "add", "shape": "Cone", "name": "Hat", "position": [0, 0, 3] }] }));
+            let s = go("screenshot", serde_json::json!({ "view": "front" }));
+            (b, s)
+        });
+        let ctx = Context::default();
+        let mut a = App::new(&ctx, vec![], true);
+        a.set = Settings { link_host: format!("localhost:{port}"), link_key: "ab".repeat(20), link_on: true, link_ok: vec!["Try".into()], ..Default::default() };
+        a.view.size = glam::Vec2::new(800.0, 400.0);
+        let t = std::time::Instant::now();
+        while !ai.is_finished() && t.elapsed().as_secs() < 30 { assert!(a.work(&ctx, t.elapsed().as_secs_f64())); std::thread::sleep(std::time::Duration::from_millis(20)); }
+        assert!(ai.is_finished(), "no answer");
+        let (b, s) = ai.join().unwrap();
+        assert_eq!((&b["ok"], &s["ok"]), (&true.into(), &true.into()), "{b} {}", s["text"]);
+        assert!(s["image"].as_str().unwrap().len() > 5000);
+        assert!(a.ed.scene.objects.iter().any(|o| o.name == "Hat"));
+        a.welcome();
+        assert!(a.ed.toast.last().unwrap().0.contains("while you were away"));
+        a.set.link_rest = true;
+        assert!(!a.work(&ctx, 40.0) && a.link.is_none());
+    }
 }

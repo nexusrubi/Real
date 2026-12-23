@@ -1,6 +1,6 @@
 [package]
 name = "real"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 description = "Real - a modern 3D building and modeling app"
 

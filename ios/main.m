@@ -22,6 +22,7 @@ void real_text(const char *s);
 void real_key(int k);
 void real_picked(const char *kind, const char *path);
 void real_pause(void);
+bool real_work(void);
 int real_frame(void);
 bool real_ask(char *buf, size_t len);
 
@@ -57,6 +58,9 @@ bool real_ask(char *buf, size_t len);
 @property(nonatomic, strong) CADisplayLink *link;
 @property(nonatomic) CFTimeInterval next;
 @property(nonatomic, copy) NSString *kind;
+@property(nonatomic) BOOL stay;
+@property(nonatomic, strong) NSTimer *work;
+@property(nonatomic, strong) AVAudioPlayer *hush;
 @end
 @implementation Main
 - (void)loadView {
@@ -80,10 +84,43 @@ bool real_ask(char *buf, size_t len);
     // Drawing in the background ends the app, so stop before it leaves the screen.
     [n addObserver:self selector:@selector(leave) name:UIApplicationWillResignActiveNotification object:nil];
     [n addObserver:self selector:@selector(back) name:UIApplicationDidBecomeActiveNotification object:nil];
+    [n addObserver:self selector:@selector(cut:) name:AVAudioSessionInterruptionNotification object:nil];
 }
-- (void)leave { NOTE(@"leave"); self.link.paused = YES; [EAGLContext setCurrentContext:self.screen.context]; real_pause(); glFinish(); }
+- (void)leave { NOTE(@"leave"); self.link.paused = YES; [EAGLContext setCurrentContext:self.screen.context]; real_pause(); glFinish(); if (self.stay) [self awake]; }
+// An app off the screen is put to sleep unless it plays something, so play silence while an AI may be building.
+- (void)awake {
+    if (self.work) return;
+    if (!self.hush) {
+        NSMutableData *d = [NSMutableData data];
+        uint32_t n = 16000, h[] = { 0x46464952, 36 + n, 0x45564157, 0x20746d66, 16, 0x00010001, 8000, 16000, 0x00100002, 0x61746164, n };
+        [d appendBytes:h length:sizeof h];
+        [d increaseLengthBy:n];
+        self.hush = [[AVAudioPlayer alloc] initWithData:d error:nil];
+        self.hush.numberOfLoops = -1;
+    }
+    AVAudioSession *s = AVAudioSession.sharedInstance;
+    [s setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+    [s setActive:YES error:nil];
+    BOOL ok = [self.hush play];
+    NOTE(@"awake %d", ok); (void)ok;
+    self.work = [NSTimer timerWithTimeInterval:0.25 target:self selector:@selector(working) userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:self.work forMode:NSRunLoopCommonModes];
+}
+- (void)working { if (!real_work()) [self rest]; }
+- (void)rest {
+    if (!self.work) return;
+    [self.work invalidate];
+    self.work = nil;
+    [self.hush pause];
+    [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryAmbient error:nil];
+    [AVAudioSession.sharedInstance setActive:YES error:nil];
+}
+// A call or an alarm stops the silence.
+- (void)cut:(NSNotification *)n { if (self.work && [n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded) { [AVAudioSession.sharedInstance setActive:YES error:nil]; [self.hush play]; } }
 - (void)back {
     NOTE(@"back");
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+    [self rest];
     // The system may have taken the picture's memory while the app was away, so ask for it anew.
     [EAGLContext setCurrentContext:self.screen.context];
     [self.screen deleteDrawable];
@@ -117,6 +154,7 @@ bool real_ask(char *buf, size_t len);
 - (void)glkView:(GLKView *)v drawInRect:(CGRect)r {
     int f = real_frame();
     self.next = CACurrentMediaTime() + (f & 1023) / 1000.0;
+    self.stay = (f & 2048) != 0;
     BOOL want = (f & 1024) != 0;
     if (want != self.screen.typing) {
         self.screen.typing = want;

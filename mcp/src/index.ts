@@ -11,7 +11,7 @@ const KEY = /^[0-9a-f]{40}$/;
 const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_BODY = 2_000_000;
 const WAIT = 30_000;
-// A phone freezes Real while another app is in front, such as the one the AI is in. Give people time to switch back.
+// A phone may freeze Real while another app is in front, if building in the background is off. Give people time to switch back.
 const BACK = 25_000;
 const RECENT = 60 * 60_000;
 
@@ -70,7 +70,7 @@ export class Room extends DurableObject<Env> {
         const v = m.params?.protocolVersion;
         // Real shows its Approve notification now, but the answer can take a while, so the AI isn't kept waiting for it here.
         this.tell({ id: crypto.randomUUID(), tool: "connect", args: {}, from: named(m) });
-        return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "real", title: "Real", version: "1.0.4" }, instructions: INSTRUCTIONS });
+        return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "real", title: "Real", version: "1.0.5" }, instructions: INSTRUCTIONS });
       }
       case "ping": return ok({});
       case "tools/list": return ok({ tools: TOOLS });
@@ -96,7 +96,7 @@ export class Room extends DurableObject<Env> {
       if (this.app()) end();
     });
     const ws = this.app();
-    if (!ws) return { ok: false, text: "Real isn't connected. Ask the user to open Real, tap Connect AI and turn it on. On a phone, Real only works while it is on the screen, so ask them to switch to it right after sending their message." };
+    if (!ws) return { ok: false, text: "Real isn't connected. Ask the user to open Real, tap Connect AI and turn it on. On a phone it goes on working in the background if Build in the background is on there, for up to an hour between requests." };
     const id = crypto.randomUUID();
     return new Promise((done) => {
       const end = (r: Reply) => { clearTimeout(t); this.waiting.delete(id); done(r); };

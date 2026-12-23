@@ -1,0 +1,237 @@
+//! Pictures of the scene made without the graphics chip, which phones close to apps that aren't on the screen.
+//! Follows the look of the shaders in render.rs, without outlines, grid lines and edit marks.
+use crate::{light::Day, render::*, scene::Material, vfx};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4, Vec4Swizzles};
+use std::{collections::HashMap, ops::Range};
+
+const N: usize = 9; // numbers per corner in `Geo::tri`
+const SUN: usize = 1536;
+fn step(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
+fn show(c: Vec3) -> Vec3 { c.clamp(Vec3::ZERO, Vec3::ONE).powf(1.0 / 2.2) }
+
+/// Visit every pixel of a triangle in these rows with its depth and the share each corner has there.
+fn fill(c: [Vec4; 3], w: usize, h: usize, rows: &Range<usize>, mut f: impl FnMut(usize, usize, f32, Vec3)) {
+    if !c.iter().all(|c| c.is_finite()) { return; }
+    let (mut poly, mut n) = ([(Vec4::ZERO, Vec3::ZERO); 4], 0);
+    // Cut off what is behind the viewer.
+    for i in 0..3 {
+        let (a, b) = (c[i], c[(i + 1) % 3]);
+        let (da, db) = (a.z + a.w, b.z + b.w);
+        if da > 0.0 { poly[n] = (a, Vec3::AXES[i]); n += 1; }
+        if (da > 0.0) != (db > 0.0) { let t = da / (da - db); poly[n] = (a.lerp(b, t), Vec3::AXES[i].lerp(Vec3::AXES[(i + 1) % 3], t)); n += 1; }
+    }
+    for k in 2..n {
+        let t = [poly[0], poly[k - 1], poly[k]];
+        if t.iter().any(|q| q.0.w < 1e-9) { continue; }
+        let p = t.map(|q| Vec2::new((q.0.x / q.0.w * 0.5 + 0.5) * w as f32, (0.5 - q.0.y / q.0.w * 0.5) * h as f32));
+        let area = (p[1] - p[0]).perp_dot(p[2] - p[0]);
+        if area.abs() < 1e-9 || !area.is_finite() { continue; }
+        let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+        let (x0, x1) = ((lo.x - 0.5).ceil().max(0.0) as usize, (hi.x + 0.5).floor().clamp(0.0, w as f32) as usize);
+        let (y0, y1) = (((lo.y - 0.5).ceil().max(0.0) as usize).max(rows.start), ((hi.y + 0.5).floor().clamp(0.0, h as f32) as usize).min(rows.end));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let q = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let b = Vec3::new((p[1] - q).perp_dot(p[2] - q), (p[2] - q).perp_dot(p[0] - q), (p[0] - q).perp_dot(p[1] - q)) / area;
+                if b.min_element() < 0.0 { continue; }
+                let z = (0..3).map(|i| b[i] * t[i].0.z / t[i].0.w).sum::<f32>();
+                if z > 1.0 { continue; }
+                let v = Vec3::new(b.x / t[0].0.w, b.y / t[1].0.w, b.z / t[2].0.w);
+                let v = v / (v.x + v.y + v.z);
+                f(x, y, z, t[0].1 * v.x + t[1].1 * v.y + t[2].1 * v.z);
+            }
+        }
+    }
+}
+
+struct Light<'a> { d: Day, f: &'a Frame, map: Vec<f32>, mat: Mat4, off: f32 }
+impl Light<'_> {
+    fn shade(&self, p: Vec3, n: Vec3) -> f32 {
+        if self.map.is_empty() { return 1.0; }
+        let c = self.mat.project_point3(p + n * self.off);
+        let (x, y) = ((c.x * 0.5 + 0.5) * SUN as f32, (0.5 - c.y * 0.5) * SUN as f32);
+        if !(1.0..SUN as f32 - 2.0).contains(&x) || !(1.0..SUN as f32 - 2.0).contains(&y) || c.z < -1.0 { return 1.0; }
+        let mut s = 0;
+        for j in 0..3 { for i in 0..3 { if c.z.min(0.999) - 0.002 <= self.map[(y as usize + j - 1) * SUN + x as usize + i - 1] { s += 1; } } }
+        s as f32 / 9.0
+    }
+    fn lamps(&self, p: Vec3, n: Vec3) -> Vec3 {
+        self.f.lamps.iter().map(|l| {
+            let d = l.pos - p;
+            let q = d.length_squared() / (l.range * l.range);
+            if q >= 1.0 { return Vec3::ZERO; }
+            let d = d.normalize_or_zero();
+            let mut k = (1.0 - q) * (1.0 - q) * n.dot(d).max(0.0);
+            if l.cone > -1.5 { k *= step(l.cone, l.cone * 0.75 + 0.25, -d.dot(l.dir)); }
+            l.col * k
+        }).sum()
+    }
+    fn amb(&self, n: Vec3) -> Vec3 { self.d.down.lerp(self.d.up, n.z * 0.5 + 0.5) }
+    fn sky(&self, d: Vec3) -> Vec3 { self.d.low.lerp(self.d.top, d.z.clamp(0.0, 1.0).powf(0.55)) }
+    /// A point on a surface, as seen on the screen. `v` points at the viewer.
+    fn lit(&self, m: &Material, a: Vec3, p: Vec3, n: Vec3, v: Vec3) -> Vec3 {
+        let (d, a) = (&self.d, a.max(Vec3::ZERO).powf(2.2));
+        let k = n.dot(d.dir).max(0.0);
+        let s = if k > 0.0 { self.shade(p, n) } else { 0.0 };
+        let back = n * 2.0 * n.dot(v) - v;
+        let c = if self.f.shading != Shading::Material {
+            a * (self.amb(n) + d.sun * k * s + self.lamps(p, n) + d.up * 0.22 * n.dot(v).max(0.0) + m.emission) + d.sun * s * 0.05 * back.dot(d.dir).max(0.0).powf(24.0)
+        } else {
+            let (r, nv) = (m.roughness.clamp(0.04, 1.0), n.dot(v).max(1e-3));
+            let f0 = Vec3::splat(0.04).lerp(a, m.metallic);
+            let fr = f0 + (f0.max(Vec3::splat(1.0 - r)) - f0) * (1.0 - nv).powi(5);
+            let e = self.amb(back).lerp(d.down.lerp(self.sky(back), step(-0.05 - r * 0.6, 0.05 + r * 0.6, back.z)), 1.0 - r * r) + d.sun * s * back.dot(d.dir).max(0.0).powf(300.0 + (4.0 - 300.0) * r.sqrt()) * (5.0 + (0.35 - 5.0) * r.sqrt());
+            a * (1.0 - m.metallic) * (Vec3::ONE - fr) * (self.amb(n) + d.sun * k * s + self.lamps(p, n)) + e * fr * (1.0 - 0.25 * r) + fr * self.lamps(p, back) * 0.5 + a * m.emission * 2.0
+        };
+        show(c / (Vec3::ONE + (c - 0.7).max(Vec3::ZERO) * 0.5))
+    }
+}
+
+/// How solid a particle is at a point of its square, and how white-hot.
+fn puff(look: i32, uv: Vec2, seed: f32) -> (f32, f32) {
+    let h = |p: Vec2| { let mut p = (p * Vec2::new(0.1031, 0.1030)).fract_gl(); p += p.dot(Vec2::new(p.y, p.x) + 33.33); ((p.x + p.y) * p.x).rem_euclid(1.0) };
+    let n = |p: Vec2| { let (i, f) = (p.floor(), p.fract_gl()); let f = f * f * (Vec2::splat(3.0) - f * 2.0); let m = |a: f32, b: f32, t: f32| a + (b - a) * t; m(m(h(i), h(i + Vec2::X), f.x), m(h(i + Vec2::Y), h(i + Vec2::ONE), f.x), f.y) };
+    let fbm = |p: Vec2| n(p) * 0.55 + n(p * 2.1 + 7.0) * 0.3 + n(p * 4.3 + 19.0) * 0.15;
+    let (r, s) = (uv.length(), Vec2::new(seed * 83.0, seed * 47.0));
+    match look {
+        0 => ((1.0 - r).max(0.0).powf(1.6), 1.0 - step(0.0, 0.45, r)),
+        1 => (((1.0 - r).max(0.0).powf(1.1) * 1.8).min(1.0), 1.0 - step(0.1, 0.7, r)),
+        2 => { let f = fbm(uv * 1.9 + s); ((1.0 - step(0.15, 1.0, r + (f - 0.5) * 0.95)) * (0.55 + 0.6 * f) * (1.0 - step(0.8, 1.0, r)), 0.0) }
+        3 => {
+            let x = uv.x + (fbm(Vec2::new(uv.y * 1.6, s.x)) - 0.5) * 0.5;
+            let w = 0.72 - 0.62 * step(-0.7, 0.95, uv.y);
+            let d = Vec2::new(x / w, (uv.y + 0.25).min(0.0) * 1.5).length();
+            ((1.0 - step(0.1, 1.0, d)) * (1.0 - step(0.35, 1.0, uv.y)) * (1.0 - step(0.75, 1.0, r)) * (0.6 + 0.6 * fbm(uv * 2.2 + s)), (1.0 - step(0.0, 0.6, d)) * (1.0 - step(-0.6, 0.3, uv.y)))
+        }
+        4 => { let q = uv.abs(); let g = (1.0 - q.x * 9.0 * (q.y + 0.12) - q.y).max(0.0) + (1.0 - q.y * 9.0 * (q.x + 0.12) - q.x).max(0.0); ((g * 0.8).clamp(0.0, 1.0) * (1.0 - step(0.6, 1.0, r)), 1.0 - step(0.0, 0.25, r)) }
+        5 => (1.0 - step(0.0, 0.16, (r - 0.8).abs()), 0.0),
+        _ => (1.0 - step(0.92, 1.0, uv.abs().max_element()), 0.0),
+    }
+}
+
+/// Split the rows of a picture among the processor's cores.
+fn split<T: Send>(rows: usize, f: impl Fn(Range<usize>) -> Vec<T> + Sync) -> Vec<T> {
+    let n = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
+    std::thread::scope(|s| { let l: Vec<_> = (0..n).map(|i| { let f = &f; s.spawn(move || f(rows * i / n..rows * (i + 1) / n)) }).collect(); l.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect() })
+}
+fn mat(o: &DrawObj, i: u16) -> Material { o.mats.get(i as usize).or(o.mats.last()).cloned().unwrap_or_default() }
+
+pub fn picture(f: &Frame, w: usize, h: usize) -> egui::ColorImage {
+    let day = f.sky.day();
+    // The scene as the sun sees it.
+    let mut b: Option<(Vec3, Vec3)> = None;
+    for o in &f.objs { for i in 0..8 { let p = o.model.transform_point3(Vec3::new(if i & 1 == 0 { o.bb.0.x } else { o.bb.1.x }, if i & 2 == 0 { o.bb.0.y } else { o.bb.1.y }, if i & 4 == 0 { o.bb.0.z } else { o.bb.1.z })); if p.is_finite() { b = Some(b.map_or((p, p), |(a, c)| (a.min(p), c.max(p)))); } } }
+    let mut l = Light { d: day, f, map: vec![], mat: Mat4::IDENTITY, off: 0.0 };
+    if let Some((lo, hi)) = b.filter(|_| f.sky.shadows) {
+        let (c, r) = ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.1) * 1.02);
+        l.mat = Mat4::orthographic_rh_gl(-r, r, -r, r, 0.0, r * 4.0) * Mat4::look_to_rh(c + day.dir * r * 2.0, -day.dir, if day.dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z });
+        l.off = r * 3.0 / SUN as f32;
+        l.map = split(SUN, |rows| {
+            let mut z = vec![1.0f32; rows.len() * SUN];
+            for o in &f.objs {
+                let (Some(g), m) = (&o.geo, l.mat * o.model) else { continue };
+                for b in &g.batches {
+                    if mat(o, b.0).color[3] < 0.5 { continue; }
+                    for t in g.tri[b.1 as usize * N..(b.1 + b.2) as usize * N].chunks_exact(3 * N) { fill([0, 1, 2].map(|i| m * Vec3::from_slice(&t[i * N..]).extend(1.0)), SUN, SUN, &rows, |x, y, d, _| { let q = &mut z[(y - rows.start) * SUN + x]; *q = q.min(d); }); }
+                }
+            }
+            z
+        });
+    }
+    let mut tex: HashMap<u64, Option<image::RgbaImage>> = HashMap::new();
+    for t in f.objs.iter().flat_map(|o| &o.mats).filter_map(|m| m.tex.as_ref()) { tex.entry(t.id).or_insert_with(|| image::load_from_memory(&t.bytes).ok().map(|i| i.to_rgba8())); }
+    // Twice the size each way, then averaged, for smooth edges.
+    let (bw, bh) = (w * 2, h * 2);
+    let vp = f.cam.view_proj(w as f32 / h as f32);
+    let (eye, fwd) = (f.cam.eye(), f.cam.forward());
+    let far = |o: &DrawObj| (o.model.transform_point3((o.bb.0 + o.bb.1) * 0.5) - eye).dot(fwd);
+    let mut clear: Vec<&DrawObj> = f.objs.iter().filter(|o| o.mats.iter().any(|m| m.color[3] < 0.999)).collect();
+    clear.sort_by(|a, b| far(b).total_cmp(&far(a)));
+    let fog = (f.cam.dist * 4.0).max(260.0);
+    let px = split(bh, |rows| {
+        let mut col = Vec::with_capacity(rows.len() * bw);
+        let mut dep = Vec::with_capacity(rows.len() * bw);
+        for y in rows.clone() { for x in 0..bw {
+            let (o, d) = f.cam.ray(Vec2::new(x as f32 + 0.5, y as f32 + 0.5), Vec2::new(bw as f32, bh as f32));
+            let s = d.dot(day.dir).max(0.0);
+            let (mut c, mut z) = (l.sky(d) + day.sun * (s.powf(900.0) * 4.0 + s.powf(24.0) * 0.12), 1.0);
+            let t = -o.z / d.z;
+            let p = o + d * t;
+            if f.sky.base && t > 0.0 && p.x.abs() < PLATE && p.y.abs() < PLATE {
+                let q = vp * p.extend(1.0);
+                if q.z > -q.w {
+                    let odd = ((p.x / 2.0).floor() + (p.y / 2.0).floor()).rem_euclid(2.0);
+                    // Squares smaller than a pixel blend into one grey.
+                    let k = odd + (0.5 - odd) * step(0.3, 1.0, f.cam.px(p, bh as f32) / d.z.abs().max(1e-3) / 2.0);
+                    let g = Vec3::splat(0.235 + 0.165 * k) * (l.amb(Vec3::Z) + day.sun * day.dir.z.max(0.0) * l.shade(p, Vec3::Z) + l.lamps(p, Vec3::Z));
+                    let e = (p - eye).length() / fog;
+                    (c, z) = (g.lerp(day.low, 1.0 - (-e * e).exp()), q.z / q.w);
+                }
+            }
+            col.push(show(c));
+            dep.push(z);
+        } }
+        let mut draw = |o: &DrawObj, solid: bool| {
+            let Some(g) = &o.geo else { return };
+            let (m, nm) = (vp * o.model, Mat3::from_mat4(o.model).inverse().transpose());
+            for b in &g.batches {
+                let mt = mat(o, b.0);
+                if (mt.color[3] >= 0.999) != solid || mt.color[3] < 0.05 { continue; }
+                let im = mt.tex.as_ref().and_then(|t| tex.get(&t.id)?.as_ref());
+                for t in g.tri[b.1 as usize * N..(b.1 + b.2) as usize * N].chunks_exact(3 * N) {
+                    let at = |i: usize, k: usize| Vec3::from_slice(&t[i * N + k..]);
+                    fill([0, 1, 2].map(|i| m * at(i, 0).extend(1.0)), bw, bh, &rows, |x, y, z, s| {
+                        let i = (y - rows.start) * bw + x;
+                        if z > dep[i] { return; }
+                        let mix = |k: usize| at(0, k) * s.x + at(1, k) * s.y + at(2, k) * s.z;
+                        let p = o.model.transform_point3(mix(0));
+                        let v = if f.cam.ortho { -fwd } else { (eye - p).normalize_or(-fwd) };
+                        let n = (nm * mix(3)).normalize_or(v);
+                        let back = n.dot(v) < 0.0;
+                        let (mut a, uv) = (Vec4::from(mt.color), mix(6).truncate());
+                        if let Some(im) = im { let q = |u: f32, n: u32| ((u.rem_euclid(1.0) * n as f32) as u32).min(n - 1); a *= Vec4::from(im.get_pixel(q(uv.x, im.width()), q(uv.y, im.height())).0.map(|c| c as f32 / 255.0)); }
+                        if a.w < 0.05 { return; }
+                        let mut c = l.lit(&mt, a.xyz(), p, if back { -n } else { n }, v);
+                        if back { c *= 0.8; }
+                        col[i] = col[i].lerp(c, if solid && im.is_none() { 1.0 } else { a.w });
+                        if solid { dep[i] = z; }
+                    });
+                }
+            }
+        };
+        for o in &f.objs { draw(o, true); }
+        for o in &clear { draw(o, false); }
+        for t in f.fx.chunks_exact(vfx::STRIDE * 3) {
+            let v = |i: usize| &t[i * vfx::STRIDE..];
+            let (c, glow) = (Vec4::from_slice(&t[5..]), t[10]);
+            fill([0, 1, 2].map(|i| vp * Vec3::from_slice(v(i)).extend(1.0)), bw, bh, &rows, |x, y, z, s| {
+                let i = (y - rows.start) * bw + x;
+                if z > dep[i] { return; }
+                let uv = Vec2::from_slice(&v(0)[3..]) * s.x + Vec2::from_slice(&v(1)[3..]) * s.y + Vec2::from_slice(&v(2)[3..]) * s.z;
+                let (a, core) = puff(t[9] as i32, uv, t[11]);
+                let a = a.clamp(0.0, 1.0) * c.w;
+                col[i] = (col[i] * (1.0 - a * (1.0 - glow)) + c.xyz().lerp(Vec3::ONE, core * 0.55 * glow) * a).min(Vec3::ONE);
+            });
+        }
+        col
+    });
+    let pixels = (0..w * h).map(|i| { let (x, y) = (i % w * 2, i / w * 2); let c = (px[y * bw + x] + px[y * bw + x + 1] + px[(y + 1) * bw + x] + px[(y + 1) * bw + x + 1]) * 63.75; egui::Color32::from_rgb(c.x as u8, c.y as u8, c.z as u8) }).collect();
+    egui::ColorImage { size: [w, h], pixels }
+}
+
+#[cfg(test)]
+mod t {
+    #[test]
+    fn draws_what_is_there() {
+        use crate::{editor::Editor, scene::*};
+        let mut s = crate::starter(crate::Start::Cube);
+        s.objects[0].mats = vec![Material { color: [1.0, 0.1, 0.1, 1.0], ..Default::default() }];
+        let mut e = Editor::new(s);
+        e.frame_all();
+        while e.cam.tick(0.1) {}
+        let i = super::picture(&e.frame(), 160, 90);
+        let (mid, sky) = (i.pixels[45 * 160 + 80], i.pixels[80]);
+        assert!(mid.r() > mid.g() + 60, "{mid:?}");
+        assert!(sky.b() >= sky.r(), "{sky:?}");
+    }
+}

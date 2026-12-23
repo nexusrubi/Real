@@ -35,8 +35,23 @@ public final class MainActivity extends Activity {
         screen.requestFocus();
     }
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putString("giving", giving); }
-    @Override protected void onPause() { screen.queueEvent(Core::pause); screen.onPause(); super.onPause(); }
-    @Override protected void onResume() { super.onResume(); screen.onResume(); }
+    /** An AI may go on building once Real is off the screen. Set by the drawing thread. */
+    private volatile boolean stay;
+    private boolean away;
+    private final Handler hands = new Handler(Looper.getMainLooper());
+    private final Runnable work = this::work;
+    @Override protected void onPause() {
+        screen.queueEvent(Core::pause);
+        screen.onPause();
+        away = stay;
+        if (away) { startForegroundService(new Intent(this, Stay.class)); hands.postDelayed(work, 250); }
+        super.onPause();
+    }
+    @Override protected void onResume() { super.onResume(); rest(); screen.onResume(); }
+    @Override protected void onDestroy() { rest(); super.onDestroy(); }
+    /** The drawing thread still takes jobs while there is nothing to draw on. */
+    private void work() { if (away) screen.queueEvent(() -> { final boolean on = Core.work(); hands.post(() -> { if (!away) return; if (on) hands.postDelayed(work, 250); else rest(); }); }); }
+    private void rest() { away = false; hands.removeCallbacks(work); stopService(new Intent(this, Stay.class)); }
     @Override public void onBackPressed() { screen.send(() -> Core.key(2)); }
 
     /** Requests from the app: a word, or a word and a value after a colon. */
@@ -130,6 +145,11 @@ public final class MainActivity extends Activity {
         @Override public void onDrawFrame(GL10 gl) {
             int f = Core.frame();
             for (String q; (q = Core.ask()) != null; ) { final String s = q; main.post(() -> MainActivity.this.ask(s)); }
+            if (((f & 2048) != 0) != stay) {
+                stay = !stay;
+                // Android shows that Real is working in the background only if it may send notifications.
+                if (stay && Build.VERSION.SDK_INT >= 33) main.post(() -> { if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 9); });
+            }
             boolean want = (f & 1024) != 0;
             if (want != typing) { typing = want; main.post(() -> keyboard(want)); }
             int wait = f & 1023;

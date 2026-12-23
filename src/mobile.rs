@@ -72,8 +72,10 @@ fn key(k: i32) {
 }
 fn picked(kind: &str, p: PathBuf) { files::chosen(match kind { "open" => Pick::Open, "image" => Pick::Image, "song" => Pick::Song, _ => Pick::Import }, p); }
 fn pause() { with(|a| a.app.pause()) }
+/// Called a few times a second while off the screen. False when the shell may let the app sleep.
+fn work() -> bool { with(|a| { let now = a.t0.elapsed().as_secs_f64(); a.app.work(&a.ctx, now) }) }
 
-/// Draws a frame. Returns milliseconds until the next one is due, plus 1024 while a text field wants the keyboard.
+/// Draws a frame. Returns milliseconds until the next one is due, plus 1024 while a text field wants the keyboard, plus 2048 while an AI may go on building off the screen.
 fn frame() -> i32 {
     with(|a| {
         let s = a.scale;
@@ -96,7 +98,7 @@ fn frame() -> i32 {
         }
         if std::mem::take(&mut a.shot) { a.events.push(Event::Screenshot { viewport_id: ViewportId::ROOT, user_data: Default::default(), image: Arc::new(a.painter.read_screen_rgba(px)) }); wait = 0; }
         for c in out.platform_output.commands { match c { OutputCommand::CopyText(t) => ask(format!("copy:{t}")), OutputCommand::OpenUrl(u) => ask(format!("url:{}", u.url)), _ => {} } }
-        wait + if a.ctx.wants_keyboard_input() { 1024 } else { 0 }
+        wait + if a.ctx.wants_keyboard_input() { 1024 } else { 0 } + if a.app.stays() { 2048 } else { 0 }
     })
 }
 fn next_ask() -> Option<String> { let mut l = ASKS.lock().unwrap(); if l.is_empty() { None } else { Some(l.remove(0)) } }
@@ -134,6 +136,7 @@ mod android {
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_key(_: JNIEnv, _: JClass, k: jint) { key(k); }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_picked(mut env: JNIEnv, _: JClass, kind: JString, p: JString) { let (k, p) = (st(&mut env, &kind), st(&mut env, &p)); picked(&k, p.into()); }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_pause(_: JNIEnv, _: JClass) { pause(); }
+    #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_work(_: JNIEnv, _: JClass) -> jni::sys::jboolean { work() as u8 }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_frame(_: JNIEnv, _: JClass) -> jint { frame() }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_ask(env: JNIEnv, _: JClass) -> jstring { next_ask().and_then(|s| env.new_string(s).ok()).map_or(std::ptr::null_mut(), |s| s.into_raw()) }
 }
@@ -152,6 +155,7 @@ mod ios {
     #[no_mangle] pub extern "C" fn real_key(k: i32) { key(k); }
     #[no_mangle] pub unsafe extern "C" fn real_picked(kind: *const c_char, p: *const c_char) { picked(&st(kind), st(p).into()); }
     #[no_mangle] pub extern "C" fn real_pause() { pause(); }
+    #[no_mangle] pub extern "C" fn real_work() -> bool { work() }
     #[no_mangle] pub extern "C" fn real_frame() -> i32 { frame() }
     /// Copies the next request into `buf`. False if there is none.
     #[no_mangle] pub unsafe extern "C" fn real_ask(buf: *mut c_char, len: usize) -> bool {
