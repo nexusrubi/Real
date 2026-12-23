@@ -58,22 +58,32 @@ jobs:
         if: always()
         with: { name: try-android, path: target/try }
   ios:
-    runs-on: macos-15
-    timeout-minutes: 40
+    # The Apple silicon Macs often have a queue longer than GitHub will wait.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-ios x86_64-apple-ios
       - uses: actions/cache@v4
-        with: { path: "~/.cargo/registry\ntarget/*/release", key: "${{ runner.os }}-${{ github.job }}-${{ hashFiles('Cargo.lock') }}" }
+        with: { path: "~/.cargo/registry\ntarget/*/release", key: "${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock') }}" }
       - run: ios/build.sh
       - run: mkdir -p target/out && cp target/real.ipa target/out/Real.ipa
       - uses: actions/upload-artifact@v4
         with: { name: Real-iOS, path: target/out/Real.ipa }
+  ios-try:
+    # The Apple silicon Macs often have a queue longer than GitHub will wait.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-ios x86_64-apple-ios
+      - uses: actions/cache@v4
+        with: { path: "~/.cargo/registry\ntarget/*/release", key: "${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock') }}" }
       - run: ios/build.sh sim
       - name: Try it on a simulator
         run: |
           mkdir -p target/try
-          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for l in json.load(sys.stdin)['devices'].values() for d in l if d['name'].startswith('iPhone 16')))")
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for l in json.load(sys.stdin)['devices'].values() for d in l if d['name'].startswith('iPhone')))")
           xcrun simctl boot "$id"; xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" target/sim/Real.app
           xcrun simctl launch --stdout="$PWD/target/try/out.txt" --stderr="$PWD/target/try/err.txt" "$id" app.real.studio
@@ -94,18 +104,30 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with: { name: Real-Windows, path: target/release/real.exe }
-  # Once every build has passed, a new version number in Cargo.toml becomes a release, which the website links to.
+  # A new version number in Cargo.toml becomes a release, which the website links to. The iPhone file joins it when it is ready.
   release:
-    needs: [android, ios, windows]
+    needs: [android, windows]
     runs-on: ubuntu-latest
     permissions: { contents: write }
-    env: { GH_TOKEN: "${{ github.token }}" }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+    outputs: { tag: "${{ steps.v.outputs.tag }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { pattern: Real-*, path: out, merge-multiple: true }
-      - run: |
-          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+      - id: v
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); echo "tag=v$v" >> "$GITHUB_OUTPUT"
           if gh release view "v$v" >/dev/null 2>&1; then echo "Version $v is already out."; exit 0; fi
           mv out/real.exe out/Real.exe; ls -la out
-          gh release create "v$v" out/Real.apk out/Real.ipa out/Real.exe --target "$GITHUB_SHA" --title "Real $v" --notes "Downloads for Android, iPhone and iPad, and Windows. See https://real-mcp.dev for how to install each one."
+          gh release create "v$v" out/Real.apk out/Real.exe --target "$GITHUB_SHA" --title "Real $v" --notes "Downloads for Android, iPhone and iPad, and Windows. See https://real-mcp.dev for how to install each one."
+  release-ios:
+    needs: [release, ios, ios-try]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", TAG: "${{ needs.release.outputs.tag }}" }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: Real-iOS, path: out }
+      - run: |
+          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx Real.ipa; then echo "$TAG already has it."; else gh release upload "$TAG" out/Real.ipa; fi
