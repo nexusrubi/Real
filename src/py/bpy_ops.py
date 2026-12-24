@@ -141,7 +141,7 @@ def modifier_move_down(modifier=''): m = context._active.modifiers; i = m.find(m
 def _bake(o, b):
     me = o.data
     if not isinstance(me, bpy.Mesh): n = data.meshes.new(o.name); n.materials = bpy._Slots(me.materials); o.__dict__['data'] = me = n
-    me._bm = b; me._src = None; me._touched = True
+    me._bm = b; me._src = None; me._cuts = []; me._touched = True
 @_op('object')
 def modifier_apply(modifier='', report=False, merge_customdata=True, single_user=False, **k):
     o = context._active

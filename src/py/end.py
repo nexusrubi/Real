@@ -50,15 +50,15 @@ def END():
             for m, n in list(zip(mods, nat))[at:]:
                 n = dict(n) if 'mod' in (n if isinstance(n, dict) else {}) else {'mod': n}; keep.append({'on': True, 'mod': n['mod'], 'target': key[id(m.object)] if m.type == 'BOOLEAN' else None})
             e['mods'] = keep + [{'on': False, 'mod': m._native, 'target': None} for m in o.modifiers if m not in mods and m._native is not None]
-            if B is not None or not mesh or me._src is None and (me._touched or new):
+            if B is not None or not mesh or (me._src is None or isinstance(me._src, dict) or me._cuts) and (me._touched or new):
                 if B is None and id(me) in seen: e['mesh'] = seen[id(me)]
                 else:
-                    f = (B if B is not None else o._bm() if not mesh else me._b())._flat(); e['mesh'] = len(meshes); meshes.append(f)
+                    f = me._raw() if B is None and mesh else (B if B is not None else o._bm())._flat(); e['mesh'] = len(meshes); meshes.append(f)
                     if B is None: seen[id(me)] = e['mesh']
             elif new:
                 # A copy of something that was already there.
                 e['mesh'] = seen.setdefault(id(me), len(meshes))
-                if e['mesh'] == len(meshes): meshes.append(me._b()._flat())
+                if e['mesh'] == len(meshes): meshes.append(me._raw())
             e['mats'] = [(x._was[1] if x._was and x._was[0] == x._look() else x._look()) if x else {'name': 'Material', 'color': [.8, .8, .8, 1], 'metallic': 0, 'roughness': .5, 'emission': 0} for x in me.materials]
             a = getattr(me, '_angle', None); e['angle'] = a if a is not None else o._smooth
         elif t == 'EMPTY' and new: e['mesh'] = len(meshes); meshes.append({'v': [], 'f': []})

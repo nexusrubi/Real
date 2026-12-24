@@ -293,7 +293,7 @@ class BMesh:
         return v / 6 if signed else abs(v / 6)
     def from_mesh(self, me, face_normals=True, vertex_normals=True, use_shape_key=False, shape_key_index=0):
         me = getattr(me, '_mesh', me); s = me._b(); n = len(self.verts); self._read(s._flat()); _carry(s, self)
-    def to_mesh(self, me): me._bm = self.copy(); me._touched = True
+    def to_mesh(self, me): me._bm = self.copy(); me._src = None; me._cuts = []; me._touched = True
     def from_object(self, o, depsgraph=None): self._read(o._evaluated_bm()._flat())
     # ---- to and from Real
     def _flat(self):

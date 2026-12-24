@@ -237,11 +237,18 @@ class _Loops:
     def __getitem__(self, i): return self._l()[i]
 class Mesh(_ID):
     type = 'MESH'
-    def __init__(self): self.materials = _Slots(); self._bm = bmesh.BMesh(); self._src = None; self._touched = True; self._angle = None; self.attributes = _Attrs(); self.vertex_colors = _Attrs(); self.color_attributes = _Attrs(); self.attributes._me = self; self._auto = False; self.shape_keys = None
+    def __init__(self): self.materials = _Slots(); self._bm = bmesh.BMesh(); self._src = None; self._cuts = []; self._touched = True; self._angle = None; self.attributes = _Attrs(); self.vertex_colors = _Attrs(); self.color_attributes = _Attrs(); self.attributes._me = self; self._auto = False; self.shape_keys = None
     def _b(self):
         # Reads a mesh that was already in the scene the first time it is needed.
-        if self._src is not None: s = self._src; self._src = None; self._bm._read(_real.call('mesh', s)); self._touched = True
+        if self._cuts: self._raw()
+        if self._src is not None: s = self._src; self._src = None; self._bm._read(_real.call('kept', {'mesh': s}) if isinstance(s, dict) else _real.call('mesh', s)); self._touched = True
         return self._bm
+    def _keep(self, s): self._src = s; self._bm = bmesh.BMesh(); self._touched = True
+    def _raw(self):
+        # The mesh to hand to Real. Cuts wait until something needs the shape, since many at once take no longer than one.
+        l = self._cuts; self._cuts = []
+        if l: self._keep(_real.call('carve', {'mesh': self._raw(), 'cuts': l}))
+        return self._src if isinstance(self._src, dict) else self._b()._flat()
     vertices = property(lambda s: s._b().verts); edges = property(lambda s: s._b().edges); loops = property(lambda s: _Loops(s)); uv_layers = property(lambda s: _UVs(s))
     @property
     def polygons(self): b = self._b(); _Loops(self)._l(); return b.faces
@@ -265,7 +272,10 @@ class Mesh(_ID):
         self._b().transform(m)
     def flip_normals(self): [f.normal_flip() for f in self._b().faces]
     def copy(self):
-        m = data.meshes.new(self.name); m._bm = self._b().copy(); m.materials = _Slots(self.materials); m._angle, m._auto = self._angle, self._auto; return m
+        m = data.meshes.new(self.name); r = self._raw() if self._cuts or isinstance(self._src, dict) else None
+        if r: m._src = r
+        else: m._bm = self._b().copy()
+        m.materials = _Slots(self.materials); m._angle, m._auto = self._angle, self._auto; return m
     def shade_smooth(self): [setattr(f, '_smooth', True) for f in self._b().faces]
     def shade_flat(self): [setattr(f, '_smooth', False) for f in self._b().faces]
     def shade_auto_smooth(self, angle=0.523): self.shade_smooth(); self._angle = degrees(angle)
@@ -869,7 +879,7 @@ def _show(o):
     if not o._colls or o.type not in ('MESH', 'CURVE', 'FONT'): return
     try:
         l, q, s = o.matrix_world.decompose(); a = getattr(o.data, '_angle', None)
-        _real.call('show', {'key': id(o), 'name': o.name, 'at': l, 'rot': q.to_euler('XYZ'), 'scale': s, 'mesh': (o.data._b() if o.type == 'MESH' else o._bm())._flat(), 'mats': [x._look() if x else {'name': 'Material', 'color': [.8, .8, .8, 1], 'metallic': 0, 'roughness': .5, 'emission': 0} for x in o.data.materials], 'angle': a if a is not None else o._smooth})
+        _real.call('show', {'key': id(o), 'name': o.name, 'at': l, 'rot': q.to_euler('XYZ'), 'scale': s, 'mesh': o.data._raw() if o.type == 'MESH' else o._bm()._flat(), 'mats': [x._look() if x else {'name': 'Material', 'color': [.8, .8, .8, 1], 'metallic': 0, 'roughness': .5, 'emission': 0} for x in o.data.materials], 'angle': a if a is not None else o._smooth})
     except Exception: pass
 def _watch(o):
     if not _real.call('live', None): return

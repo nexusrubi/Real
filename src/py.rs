@@ -17,7 +17,7 @@ const FILES: [(&str, &str); 7] = [("base", include_str!("py/base.py")), ("mathut
 pub struct Made { pub objects: Vec<Object>, pub gone: Vec<u64>, pub steps: Vec<Value>, pub said: String, pub active: Option<u64>, pub length: Option<u32>, pub sky: Option<crate::light::Sky>, /** The scene it started from. */ pub from: Vec<Object>, /** What the script looked up the measurements of. */ pub thing: Option<String> }
 
 #[derive(Default)]
-struct Desk { thing: Option<String>, scene: Scene, said: String, out: Option<Value>, skins: Vec<Skin> }
+struct Desk { thing: Option<String>, scene: Scene, said: String, out: Option<Value>, skins: Vec<Skin>, /** Meshes scripts only hold a number of, so big ones needn't go back and forth. */ kept: Vec<Arc<Mesh>>, surfs: Vec<crate::skin::Surf> }
 /// Triangles of a shape, the way their face looks and its number, kept for shooting many rays at it.
 type Skin = Vec<([Vec3; 3], Vec3, usize)>;
 thread_local! { static DESK: RefCell<Desk> = RefCell::default(); }
@@ -85,10 +85,10 @@ fn say(s: &str) { DESK.with_borrow_mut(|d| if d.said.len() < if cfg!(test) { 600
 /// A mesh as the scripts hold it.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Flat { v: Vec<f32>, f: Vec<Vec<u32>>, uv: Vec<Vec<f32>>, m: Vec<u16>, s: Vec<bool>, e: Vec<Edge>, c: Vec<(u32, u32, f32)> }
+struct Flat { v: Vec<f32>, f: Vec<Vec<u32>>, uv: Vec<Vec<f32>>, m: Vec<u16>, s: Vec<bool>, e: Vec<Edge>, c: Vec<(u32, u32, f32)>, #[serde(skip_serializing)] kept: Option<usize> }
 fn flat(m: &Mesh) -> Flat {
     let uv = m.faces.iter().any(|f| f.uv.iter().any(|u| *u != Vec2::ZERO));
-    Flat { v: m.pos.iter().flat_map(|p| p.to_array()).collect(), f: m.faces.iter().map(|f| f.v.to_vec()).collect(), uv: if uv { m.faces.iter().map(|f| f.uv.iter().flat_map(|u| u.to_array()).collect()).collect() } else { vec![] }, m: m.faces.iter().map(|f| f.mat).collect(), s: m.faces.iter().map(|f| f.smooth).collect(), e: m.loose.clone(), c: m.crease.iter().map(|(e, w)| (e[0], e[1], *w)).collect() }
+    Flat { v: m.pos.iter().flat_map(|p| p.to_array()).collect(), f: m.faces.iter().map(|f| f.v.to_vec()).collect(), uv: if uv { m.faces.iter().map(|f| f.uv.iter().flat_map(|u| u.to_array()).collect()).collect() } else { vec![] }, m: m.faces.iter().map(|f| f.mat).collect(), s: m.faces.iter().map(|f| f.smooth).collect(), e: m.loose.clone(), c: m.crease.iter().map(|(e, w)| (e[0], e[1], *w)).collect(), kept: None }
 }
 fn round(l: Flat) -> R<Mesh> {
     let n = (l.v.len() / 3) as u32;
@@ -109,7 +109,11 @@ fn round(l: Flat) -> R<Mesh> {
     m.crease = l.c.iter().filter(|c| c.0 < n && c.1 < n && c.0 != c.1 && c.2 > 0.0).map(|c| (ek(c.0, c.1), c.2.min(1.0))).collect();
     Ok(m)
 }
-fn take(v: &mut Value, k: &str) -> R<Mesh> { round(serde_json::from_value(v[k].take()).map_err(|e| format!("not a mesh: {e}"))?) }
+fn keep(m: Mesh) -> Value { DESK.with_borrow_mut(|d| { d.kept.push(Arc::new(m)); json!({ "kept": d.kept.len() - 1 }) }) }
+fn take(v: &mut Value, k: &str) -> R<Mesh> {
+    if let Some(i) = v[k]["kept"].as_u64() { return DESK.with_borrow(|d| d.kept.get(i as usize).map(|m| (**m).clone()).ok_or("that mesh is gone".into())); }
+    round(serde_json::from_value(v[k].take()).map_err(|e| format!("not a mesh: {e}"))?)
+}
 fn num(v: &Value, k: &str, d: f32) -> f32 { v[k].as_f64().map_or(d, |x| x as f32) }
 fn vec(v: &Value, k: &str) -> Vec3 { Vec3::deserialize(&v[k]).unwrap_or_default() }
 
@@ -133,6 +137,36 @@ fn native(name: &str, mut a: Value) -> R<Value> {
             serde_json::to_value(flat(&m)).map_err(bad)?
         }
         "op" => edit(a)?,
+        "kept" => serde_json::to_value(flat(&take(&mut a, "mesh")?)).map_err(bad)?,
+        "skin" => {
+            let l: Vec<Vec<Vec3>> = serde_json::from_value(a["lines"].take()).map_err(|_| "every guide line needs points of 3 numbers")?;
+            let (u, w) = (a["along"].as_u64().unwrap_or(8).clamp(1, 40) as usize, a["across"].as_u64().unwrap_or(6).clamp(1, 40) as usize);
+            if l.len() < 2 || l[0].len() < 3 || l.iter().any(|x| x.len() != l[0].len()) { return Err("it needs 2 or more guide lines with 3 or more points each".into()); }
+            if l.iter().flatten().any(|p| !p.is_finite()) || l.len() * l[0].len() * u * w > 300_000 { return Err("that is too much detail. Lower along or across".into()); }
+            json!(crate::skin::grid(&l, u, w, &serde_json::from_value::<Vec<usize>>(a["creases"].take()).unwrap_or_default()))
+        }
+        "shell" => {
+            let g: Vec<Vec<Vec3>> = serde_json::from_value(a["grid"].take()).map_err(|_| "shape has to give back [x, y, z]")?;
+            if g.iter().flatten().any(|p| !p.is_finite()) { return Err("shape gave back a point at an impossible place".into()); }
+            keep(crate::skin::shell(&g, num(&a, "thickness", 0.02)))
+        }
+        "carve" => {
+            let m = take(&mut a, "mesh")?;
+            let mut l = vec![];
+            for c in a["cuts"].as_array_mut().into_iter().flatten() { l.push((BoolOp::deserialize(&c["how"]).map_err(bad)?, take(c, "mesh")?)); }
+            keep(crate::skin::carve(m, l))
+        }
+        "surface" => {
+            let mut l = vec![];
+            for c in a["of"].as_array_mut().into_iter().flatten() { let mut m = take(c, "mesh")?; let r: [[f32; 4]; 4] = serde_json::from_value(c["to"].take()).map_err(bad)?; m.transform(glam::Mat4::from_cols_array_2d(&r).transpose()); l.push(m); }
+            let s = crate::skin::Surf::new(&l);
+            if s.lo.x > s.hi.x { return Err("there is nothing there to put things on".into()); }
+            DESK.with_borrow_mut(|d| { let v = json!([d.surfs.len(), s.lo, s.hi]); d.surfs.push(s); v })
+        }
+        "shoot" => {
+            let l: Vec<(Vec3, Vec3)> = serde_json::from_value(a["rays"].take()).map_err(bad)?;
+            DESK.with_borrow(|d| { let s = d.surfs.get(a["on"].as_u64().unwrap_or(0) as usize).ok_or("no such surface")?; Ok::<_, String>(json!(l.iter().map(|(o, r)| s.shoot(*o, *r)).collect::<Vec<_>>())) })?
+        }
         "boolean" => { let (x, y) = (take(&mut a, "mesh")?, take(&mut a, "other")?);
             serde_json::to_value(flat(&csg::boolean(&x, &y, BoolOp::deserialize(&a["how"]).map_err(bad)?))).map_err(bad)? }
         "text" => serde_json::to_value(flat(&crate::prims::text(a["text"].as_str().unwrap_or("").get(..).unwrap_or(""), num(&a, "size", 1.0), num(&a, "depth", 0.0)))).map_err(bad)?,
@@ -368,7 +402,7 @@ struct Look { name: String, color: [f32; 4], metallic: f32, roughness: f32, emis
 fn collect(mut out: Value, d: Desk, from: Vec<Object>, sky: crate::light::Sky) -> R<Made> {
     let list: Vec<Left> = serde_json::from_value(out["objects"].clone()).map_err(|e| format!("The script left something Real can't read: {e}. Nothing was changed."))?;
     let shapes: Vec<Flat> = serde_json::from_value(out["meshes"].take()).map_err(|e| format!("The script left a mesh Real can't read: {e}. Nothing was changed."))?;
-    let shapes: Vec<R<Arc<Mesh>>> = shapes.into_iter().map(|m| round(m).map(|mut m| { m.compact(&|_| false); Arc::new(m) })).collect();
+    let shapes: Vec<R<Arc<Mesh>>> = shapes.into_iter().map(|m| match m.kept { Some(i) => d.kept.get(i).map(|m| (**m).clone()).ok_or("a mesh is gone".into()), None => round(m) }.map(|mut m| { m.compact(&|_| false); Arc::new(m) })).collect();
     let ids: HashMap<u64, u64> = list.iter().map(|l| (l.key, l.id.unwrap_or_else(new_id))).collect();
     let old: HashMap<u64, &Object> = from.iter().map(|o| (o.id, o)).collect();
     let mut objects = vec![];
@@ -497,7 +531,7 @@ for x in (-.79, .79):
     fn film() {
         let mut e = Editor::new(Scene::default());
         let v: Vec<f32> = std::env::var("EYE").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
-        crate::craft::aim(&mut e, Vec3::from_slice(&v), Vec3::from_slice(&v[3..]));
+        crate::craft::aim(&mut e, Vec3::from_slice(&v), Vec3::from_slice(&v[3..6]));
         crate::live::ON.store(true, std::sync::atomic::Ordering::Relaxed);
         let t = std::time::Instant::now();
         let m = run(std::fs::read_to_string(std::env::var("SCRIPT").unwrap()).unwrap(), e.scene.resting()).recv().unwrap().unwrap();
@@ -534,8 +568,8 @@ for x in (-.79, .79):
         for l in std::env::var("SHOTS").unwrap_or_default().split(';').filter(|l| !l.is_empty()) {
             let (n, v) = l.split_once('=').unwrap();
             let v: Vec<f32> = v.split(',').map(|x| x.trim().parse().unwrap()).collect();
-            let mut d = crate::craft::double(&e, Some(0.0));
-            crate::craft::aim(&mut d, Vec3::from_slice(&v), Vec3::from_slice(&v[3..]));
+            let mut d = crate::craft::double(&e, Some(v.get(6).copied().unwrap_or(0.0)));
+            crate::craft::aim(&mut d, Vec3::from_slice(&v), Vec3::from_slice(&v[3..6]));
             let i = crate::soft::picture(&d.frame(), 1500, 900);
             let b: Vec<u8> = i.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
             image::RgbImage::from_raw(1500, 900, b).unwrap().save(format!("{out}/{n}.png")).unwrap();

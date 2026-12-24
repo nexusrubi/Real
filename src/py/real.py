@@ -107,6 +107,24 @@ def sweep(name, path, profile=0.02, material=None, closed=False, up=(0, 0, 1), s
         for j in range(m): bm.faces.new((a[j], a[(j + 1) % m], b[(j + 1) % m], b[j]))
     if not closed: bm.faces.new(rows[0]); bm.faces.new(rows[-1][::-1])
     return _new(name, bm, material, bevel, smooth)
+def body(name, lines, material=None, along=8, across=6, creases=(), shape=None, thickness=0.02, smooth=30):
+    """One smooth, seamless skin for a car, boat, helmet or machine, drawn with guide lines the way designers do it. lines: from the lowest to the top middle. Each runs from the middle of the front (x = 0) around the +X side to the middle of the back (x = 0), with the same number of points, so point 4 of every line belongs to the same place along the body. The last line runs over the top at x = 0. The other side is mirrored. creases: numbers of lines that stay sharp edges. shape: a function that gets [x, y, z] and gives it back changed, for bulges such as fenders. It is a hollow shell, open underneath."""
+    L = [[[float(c) for c in q] for q in l] for l in lines]; w = len(L[0])
+    for i, l in enumerate(L):
+        if len(l) != w: raise ValueError('line %d has %d points, the first has %d' % (i, len(l), w))
+    C = _real.call('skin', {'lines': L, 'along': along, 'across': across, 'creases': list(creases)}); m, n = len(C), len(C[0])
+    for j in range(m):
+        c = C[j]
+        for i in range(n):
+            mid = j in (0, m - 1) or i == n - 1
+            if shape: c[i] = [float(v) for v in shape(c[i])]
+            if mid: c[i][0] = 0.0
+    me = bpy.data.meshes.new(name); me._keep(_real.call('shell', {'grid': C, 'thickness': thickness})); o = bpy.data.objects.new(name, me); me.materials.append(mat(material)); me._angle = float(smooth); bpy.context.collection.objects.link(o); return o
+def _inset(outline, d):
+    n = len(outline); a = sum(outline[i][0] * outline[(i + 1) % n][1] - outline[(i + 1) % n][0] * outline[i][1] for i in range(n)); k = d if a > 0 else -d; o = []
+    for i in range(n):
+        p, q, r = outline[i - 1], outline[i], outline[(i + 1) % n]; u, v = (q[0] - p[0], q[1] - p[1]), (r[0] - q[0], r[1] - q[1]); lu, lv = math.hypot(*u) or 1e-9, math.hypot(*v) or 1e-9; x, y = -u[1] / lu - v[1] / lv, u[0] / lu + v[0] / lv; l = max(.6, x * x + y * y); o.append((q[0] + x * 2 * k / l, q[1] + y * 2 * k / l))
+    return o
 _AX = {'X': Matrix.Rotation(math.pi / 2, 4, 'Y'), 'Y': Matrix.Rotation(-math.pi / 2, 4, 'X'), 'Z': Matrix()}
 def lathe(name, profile, material=None, at=(0, 0, 0), axis='Z', steps=48, smooth=35):
     """Turns [radius, height] pairs around an axis: wheels, rims, bottles, columns, lamps, knobs, bolts. Start and end at radius 0 to close it."""
@@ -142,7 +160,10 @@ def cut(object, shape, axis='Z', span=None, at=(0, 0, 0), material=None, how='DI
     if use and (material is not None or isinstance(shape, (list, tuple))):
         for f in c.data.polygons: f.material_index = k
         if use[0] not in list(object.data.materials): object.data.materials.append(use[0])
-    m = object.modifiers.new('Cut', 'BOOLEAN'); m.object = c; m.operation = how; bpy.context.view_layer.objects.active = object; bpy.ops.object.modifier_apply(modifier=m.name); bpy.data.objects.remove(c, do_unlink=True); return object
+    ms = list(object.data.materials); ix = [ms.index(m) if m in ms else 0 for m in c.data.materials] or [0]; bpy.context.view_layer.update()
+    b = c._evaluated_bm(); b.transform(object.matrix_world.inverted_safe() @ c.matrix_world)
+    for f in b.faces: f.material_index = ix[min(f.material_index, len(ix) - 1)]
+    object.data._cuts.append({'how': {'DIFFERENCE': 'Difference', 'UNION': 'Union', 'INTERSECT': 'Intersect'}[how], 'mesh': b._flat()}); bpy.data.objects.remove(c, do_unlink=True); return object
 def box(name, size, at=(0, 0, 0), material=None, bevel=0.005, turn=(0, 0, 0)):
     """A block, for the few things that really are one."""
     bm = bmesh.new(); bmesh.ops.create_cube(bm, size=1, matrix=Matrix.Diagonal((*size, 1))); o = _new(name, bm, material, bevel, 35); o.location = at; o.rotation_euler = [math.radians(a) for a in turn]; return o
@@ -196,19 +217,10 @@ def _fine(pts, step, closed):
 
 class Surface:
     def __init__(self, *objects):
-        bm = bmesh.new()
-        for o in objects: me = o.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh().copy(); me.transform(o.matrix_world); bm.from_mesh(me)
-        bm.normal_update(); bm.verts.ensure_lookup_table(); bm.faces.ensure_lookup_table(); self.bm, self.near = bm, {}; self.tree = BVHTree.FromBMesh(bm)
-        self.lo = Vector([min(v.co[i] for v in bm.verts) for i in range(3)]); self.hi = Vector([max(v.co[i] for v in bm.verts) for i in range(3)])
-    def cast(self, o, d):
-        p, n, i, _ = self.tree.ray_cast(o, d)
-        if p is None: return None
-        m = Vector((0, 0, 0))                     # smooth the way it faces between the corners
-        c = self.near.get(i)
-        if c is None: c = self.near[i] = [(v.co.copy(), v.normal) for v in self.bm.faces[i].verts] if len(self.bm.faces[i].verts) < 9 else []
-        for q, w in c:
-            if w.dot(n) > .75: m += w / ((q - p).length + 1e-5)
-        return p, (m.normalized() if m.length > 0 else n)
+        bpy.context.view_layer.update(); l = [{'mesh': o.data._raw() if o.type == 'MESH' and not o.modifiers else o._evaluated_bm()._flat(), 'to': [list(r) for r in o.matrix_world]} for o in objects]
+        self.id, a, b = _real.call('surface', {'of': l}); self.lo, self.hi = Vector(a), Vector(b)
+    def cast(self, o, d): return self.shoot([[list(o), list(d)]])[0]
+    def shoot(self, rays): return [(Vector(h[0]), Vector(h[1])) if h else None for h in _real.call('shoot', {'on': self.id, 'rays': rays})]
     def hits(self, pts, side='-Y', around=None):
         """[(point, normal)] on the surface for flat points. Where there is nothing, the closest hit is carried on."""
         far = (self.hi - self.lo).length + 1; mid = (self.lo + self.hi) / 2; rays = []
@@ -220,7 +232,7 @@ class Surface:
             b = d * (mid.dot(d) + far); rays = [[list(b + u * p[0] + w * p[1]), list(-d)] for p in pts]
         else:
             for p in pts: a = math.radians(p[0]); d = Vector((math.sin(a), -math.cos(a), 0)); rays.append([[around[0] + d.x * far, around[1] + d.y * far, p[1]], list(-d)])
-        r = [self.cast(o, d) for o, d in rays]
+        r = self.shoot(rays)
         ok = [i for i, h in enumerate(r) if h]
         if not ok: raise ValueError('none of these points lie over the shape when seen from %s' % (side if around is None else 'around %s' % (tuple(around),)))
         for i, h in enumerate(r):
@@ -228,6 +240,12 @@ class Surface:
                 j = min(ok, key=lambda j: (pts[j][0] - pts[i][0]) ** 2 + (pts[j][1] - pts[i][1]) ** 2); q, n = r[j]; e, s = Vector(rays[i][0]), Vector(rays[i][1]).normalized(); r[i] = (e + s * (q - e).dot(s), n)
         return r
     def at(self, u, v, side='-Y', lift=0.0, around=None): p, n = self.hits([(u, v)], side, around)[0]; return p + n * lift
+    def split(self, body, outline, side, name='Panel', gap=0.004, depth=0.018, material=None, sink=0.0, bevel=0.0):
+        """Cuts a door, hood, lid or window out of a body and puts it back as its own part that follows the same curves, with a real gap around it. Make self with on(body) before the first split and use it for all. sink sets it deeper, as glass is. Gives the part."""
+        side = side if side[0] in '+-' else '+' + side; k = 'XYZ'.index(side[-1]); us, vs = [p[0] for p in outline], [p[1] for p in outline]
+        near = [(u, v) for u in [min(us) + (max(us) - min(us)) * i / 6 for i in range(7)] for v in [min(vs) + (max(vs) - min(vs)) * i / 6 for i in range(7)] if _within(outline, u, v)] + [tuple(p) for p in outline]
+        q = [p[k] for p, _ in self.hits(near, side)]; e = 0.06; cut(body, outline, side, (min(q) - e, max(q) + 0.3) if side[0] == '+' else (min(q) - 0.3, max(q) + e))
+        w, h = max(us) - min(us), max(vs) - min(vs); return self.panel(_inset(outline, gap), side, -sink, depth + sink, material if material is not None else body.data.materials[0], name, bevel, cells=(max(1, min(48, int(w / .028) + 1)), max(1, min(48, int(h / .028) + 1))))
     def panel(self, outline, side='-Y', lift=0.004, sink=0.01, material=None, name='Panel', bevel=0.0, around=None, holes=(), cells=None):
         """A plate with any outline that follows the surface: badges, lamps, plates, pads, hatches, windows. lift: how far it stands out, sink: how far it goes in."""
         s = self; outline = [tuple(p) for p in outline]; k = 57.3 / 0.9 if around else 1; w = (max(p[0] for p in outline) - min(p[0] for p in outline)) / k; h = max(p[1] for p in outline) - min(p[1] for p in outline)
@@ -286,6 +304,12 @@ class Surface:
         c = bpy.data.curves.new(name, 'FONT'); c.body = text; c.size = size; c.extrude = lift; c.align_x = 'CENTER'; c.align_y = 'CENTER'; o = bpy.data.objects.new(name, c); bpy.context.collection.objects.link(o)
         c.materials.append(mat(material))
         M = Matrix((x, up, x.cross(up))).transposed().to_4x4(); M.translation = p + n * lift * .5; o.matrix_world = M; return o
+def _within(o, u, v):
+    c = False
+    for i in range(len(o)):
+        a, b = o[i], o[i - 1]
+        if (a[1] > v) != (b[1] > v) and u < (b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]) + a[0]: c = not c
+    return c
 def on(*objects):
     """The surface of finished objects, to lay details onto: on(body).panel(...), .seam, .trim, .bolts, .letters, .at. Points are flat as seen from side: [x, z] from -Y or +Y, [y, z] from -X or +X, [x, y] from +Z or -Z. With around=(x, y) they are [degrees, z] around an upright axis. Make it once per body and use it for every detail."""
     return Surface(*_all(objects))
