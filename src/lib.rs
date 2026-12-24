@@ -1,5 +1,5 @@
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod agent; mod anim; mod live; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod skin; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
+mod agent; mod anim; mod live; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod skin; mod drive; mod motor; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
 
@@ -92,6 +92,8 @@ struct App {
     search: Option<(String, usize)>,
     keys: bool,
     sound: Sound,
+    /// What the car being driven is doing, for its sound.
+    road: Option<std::sync::Arc<std::sync::Mutex<Option<motor::Now>>>>,
     link: Option<link::Link>,
     link_open: bool,
     shot: Option<Shot>,
@@ -159,7 +161,7 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        let a = App { stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, media: Default::default(), sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Away { lost: if MOBILE { Self::lost() } else { None }, ..Default::default() }, refused: (String::new(), -99.0) };
+        let a = App { road: None, stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, media: Default::default(), sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Away { lost: if MOBILE { Self::lost() } else { None }, ..Default::default() }, refused: (String::new(), -99.0) };
         a.send_songs();
         a
     }
@@ -931,6 +933,12 @@ impl App {
         for (id, ok, t, i) in self.media.poll(ctx, &mut self.ed) { self.reply(&id, ok, t, i); }
         if on && self.ed.live.tick(now) { self.ed.keep_up(); }
         if self.ed.live.on() { ctx.request_repaint(); } else if on && self.media.busy() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
+        match (&mut self.ed.ride, &self.road, self.set.mute || self.away.on) {
+            (Some(r), Some(d), false) => { let mut g = d.lock().unwrap(); let had = g.map_or(0.0, |n| n.knock); let mut n = r.sim.sound(); n.knock = n.knock.max(had); *g = Some(n); }
+            (Some(r), None, false) => { let d = std::sync::Arc::new(std::sync::Mutex::new(Some(r.sim.sound()))); self.sound.drive(d.clone()); self.road = Some(d); }
+            (_, Some(d), _) => { *d.lock().unwrap() = None; self.road = None; }
+            _ => {}
+        }
         for c in std::mem::take(&mut self.ed.cues) { if !self.set.mute && !self.away.on { self.sound.tone(c); } }
         let Some(s) = &mut self.shot else { return };
         if !s.asked && now >= s.at { s.asked = true; s.at = now; ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default())); }

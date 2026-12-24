@@ -33,7 +33,12 @@ struct Step {
     paint: Vec<crate::tex::Layer>, base: Option<String>, repeat: Option<f32>,
     bones: Vec<crate::rig::BoneIn>, act: Option<String>, distance: Option<f32>, direction: Option<Vec3>,
     motion: Option<String>, axis: Option<Vec3>, times: Option<u32>, offset: Option<f32>, start: Option<f32>, end: Option<f32>, face: Option<bool>, coast: Option<bool>,
+    wheels: Vec<String>, opens: Vec<OpenIn>,
 }
+/// A part of a car that swings open.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenIn { object: String, turn: Vec3, joint: Option<Vec3> }
 /// A keyframe as an AI gives it: how far from the object's normal place, along the scene's own axes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,7 +175,7 @@ fn perform(ed: &mut Editor, l: &[Value], word: &str) -> R<String> {
     let empty = ed.scene.objects.is_empty();
     // Steps work on the scene at rest. An animation just made plays right away.
     let (was, at) = (ed.anim, ed.at);
-    let plays = steps.iter().any(|s| matches!(s.op.as_str(), "animate" | "motion" | "follow" | "act"));
+    let plays = steps.iter().any(|s| matches!(s.op.as_str(), "animate" | "motion" | "follow" | "act" | "drive"));
     ed.leave_anim();
     let done = ed.atomic("AI Build", |ed| {
         let (mut names, mut ids): (Vec<String>, Vec<u64>) = (vec![], vec![]);
@@ -312,12 +317,13 @@ fn record(ed: &mut Editor, a: &Value) -> R<Out> {
     let to = match (vec3(a, "to_from")?, vec3(a, "to_at")?) { (None, None) => None, (x, y) => { let c = cam.ok_or("to_from and to_at need from and at")?; Some((x.unwrap_or(c.0), y.unwrap_or(c.1))) } };
     e.cam.set_aspect(size.0 as f32 / size.1 as f32);
     match cam { Some((x, y)) => craft::aim(&mut e, x, y), None => { if let Some(v) = a["view"].as_str().filter(|v| *v != "current") { let v = craft::VIEWS.iter().find(|x| x.0 == v).ok_or_else(|| format!("There is no view called {v}"))?; e.cam.view(v.1, v.2); craft::settle(&mut e); } if only.is_some() || a["view"].as_str().is_some_and(|v| v != "current") || orbit != 0.0 { craft::frame(&mut e, only); let y = e.cam.yaw; let l: Vec<f32> = if orbit == 0.0 { vec![y] } else { (0..13).map(|i| y + (orbit * i as f32 / 12.0).to_radians()).collect() }; craft::fit(&mut e, only, size.0 as f32 / size.1 as f32, &l); } } }
+    let chase = match a["chase"].as_str() { Some(n) => Some(find(ed, &Some(n.into()))?), None => None };
     let loud = a["sound"].as_bool().unwrap_or(true);
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || { let _ = tx.send(film(e, Shoot { from, secs, orbit, size, cam, to, loud })); });
+    std::thread::spawn(move || { let _ = tx.send(film(e, Shoot { from, secs, orbit, size, cam, to, loud, chase })); });
     Ok(Out::Later(rx))
 }
-pub struct Shoot { pub from: f32, pub secs: f32, pub orbit: f32, pub size: (usize, usize), pub cam: Option<(Vec3, Vec3)>, pub to: Option<(Vec3, Vec3)>, pub loud: bool }
+pub struct Shoot { pub from: f32, pub secs: f32, pub orbit: f32, pub size: (usize, usize), pub cam: Option<(Vec3, Vec3)>, pub to: Option<(Vec3, Vec3)>, pub loud: bool, /** Something the camera travels along with. */ pub chase: Option<u64> }
 pub fn film(mut e: Editor, s: Shoot) -> R<Done> {
     const RATE: u32 = 30;
     let n = (s.secs * RATE as f32).round().max(2.0) as usize;
@@ -331,12 +337,16 @@ pub fn film(mut e: Editor, s: Shoot) -> R<Done> {
         let k = i as f32 / (n - 1) as f32;
         if e.anim { let f = (s.from + t) * crate::anim::FPS; e.seek(if e.scene.clip.looped && clip > 0.0 { f % clip } else { f.min(clip) }); }
         e.fx_t = (s.from + t) as f64;
+        let gone = s.chase.and_then(|i| e.scene.get(i)).map_or(Vec3::ZERO, |o| (o.pos - crate::anim::Pose::rest(o).pos) * Vec3::new(1.0, 1.0, 0.0));
         if let (Some(a), Some(b)) = (s.cam, s.to) { let k = k * k * (3.0 - 2.0 * k); // Around what it looks at rather than straight across, which would pass too close.
             let at = a.1.lerp(b.1, k); let (u, v) = (a.0 - a.1, b.0 - b.1); let (r, s) = (u.truncate().length(), v.truncate().length());
             let from = if r > 1e-3 && s > 1e-3 { let (p, q) = (u.y.atan2(u.x), v.y.atan2(v.x)); let mut d = q - p; let t = std::f32::consts::TAU; d -= (d / t).round() * t; let (g, r) = (p + d * k, r + (s - r) * k); Vec3::new(g.cos() * r, g.sin() * r, u.z + (v.z - u.z) * k) } else { u.lerp(v, k) };
             craft::aim(&mut e, at + from, at); }
         if s.orbit != 0.0 { let d = e.cam.dist; let at = e.cam.target; e.cam = turn; let (y, p) = (turn.yaw + (s.orbit * i as f32 / n as f32).to_radians(), turn.pitch); e.cam.view(y, p); craft::settle(&mut e); e.cam.dist = d; e.cam.target = at; }
+        let still = e.cam;
+        e.cam.target += gone;
         let p = crate::soft::picture_at(&e.frame(), s.size.0, s.size.1, false);
+        e.cam = still;
         out.add(&p)?;
         if i % n.div_ceil(9).max(1) == 0 && few.len() < 9 { few.push(half(&p)); }
         if i % each == 0 { small.push(Arc::new(Tex { name: String::new(), bytes: jpeg_bytes(&half(&p), 480)?, id: new_id() })); }
@@ -348,7 +358,7 @@ pub fn film(mut e: Editor, s: Shoot) -> R<Done> {
     Ok(Done { text, image: Some(jpeg_of(&craft::sheet(&few, 3), 1500)?), what: Made::Film(b, Ref { name: "Film".into(), frames: small, every: each as f32 / RATE as f32 }) })
 }
 /// All the sounds of an animation, laid over each other where they play.
-fn mix(s: &Scene, from: f32, secs: f32, anim: bool) -> Option<Vec<f32>> {
+pub fn mix(s: &Scene, from: f32, secs: f32, anim: bool) -> Option<Vec<f32>> {
     let rate = crate::sfx::RATE as f32;
     let n = (secs * rate) as usize * 2;
     let clip = s.clip.length as f32 / crate::anim::FPS;
@@ -817,6 +827,23 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
             let land = crate::rig::act(&mut ed.scene, id, &crate::rig::Act { kind: s.act.as_deref().ok_or("say which act")?, from: a, to: b, times: s.times, amount: s.amount.filter(|a| a.is_finite()).unwrap_or(1.0), distance: s.distance.filter(|d| (0.0..=1000.0).contains(d)).unwrap_or(0.0), dir: s.direction.map(|d| sane(d, "direction")).transpose()?.unwrap_or(-Vec3::Y) })?;
             if !land.is_empty() { ed.told.push(format!("{} lands its feet at {} seconds. Give those as plays to a footstep sound.", s.object.as_deref().unwrap_or(""), land.iter().take(60).map(|t| t.to_string()).collect::<Vec<_>>().join(", "))); }
             Ok(Some(id))
+        }
+        "car" => {
+            let body = find(ed, &s.object)?;
+            let mut c = match s.settings { Some(m) => { if let Some(k) = m.keys().find(|k| !["speed", "power", "springs", "shocks", "travel", "steer", "grip", "drive"].contains(&k.as_str())) { return Err(format!("a car has no setting called {k}")); } crate::drive::Car::deserialize(Value::Object(m)).map_err(|e| format!("settings: {e}"))? } None => Default::default() };
+            c.body = body;
+            c.wheels = s.wheels.iter().map(|w| find(ed, &Some(w.clone()))).collect::<R<_>>()?;
+            for o in &s.opens { let id = find(ed, &Some(o.object.clone()))?; joint(ed.scene.get_mut(id).unwrap(), o.joint)?; c.opens.push(crate::drive::Open { id, turn: sane(o.turn, "turn")? }); }
+            crate::drive::gather(&mut ed.scene, c)?;
+            ed.told.push("It is a car now. The user can press Drive in Real, the drive op makes test drives, and roblox_car gives its Roblox code.".into());
+            Ok(Some(body))
+        }
+        "drive" => {
+            let secs = s.length.unwrap_or(8.0);
+            if !(1.0..=30.0).contains(&secs) { return Err("length must be from 1 to 30 seconds".into()); }
+            let t = crate::drive::film(&mut ed.scene, s.act.as_deref().unwrap_or("bumps"), secs, s.amount.filter(|a| a.is_finite()), s.on.as_deref() != Some("nothing"))?;
+            ed.told.push(t);
+            Ok(ed.scene.car.as_ref().map(|c| c.body))
         }
         "follow" => {
             use crate::anim::*;

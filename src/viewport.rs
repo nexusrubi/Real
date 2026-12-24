@@ -117,6 +117,13 @@ impl View {
             want.z += k(Key::PageUp) - k(Key::PageDown);
             if held { want += V3::new(k(Key::D) - k(Key::A), k(Key::W) - k(Key::S), k(Key::E) - k(Key::Q)); }
         }); }
+        if ed.ride.is_some() && ed.scene.car.is_none() { let r = ed.ride.take().unwrap(); r.end(&mut ed.cam); }
+        if let Some(r) = &mut ed.ride {
+            if keys { ui.input(|i| { let k = |k: Key| i.key_down(k) as i32 as f32; if !held { want += V3::new(k(Key::D) - k(Key::A), k(Key::W) - k(Key::S), -k(Key::Space)); } }); }
+            r.tick(crate::drive::Input { go: want.y.clamp(-1.0, 1.0), steer: want.x.clamp(-1.0, 1.0), brake: if want.z < 0.0 { 1.0 } else { 0.0 } }, dt, &mut ed.cam);
+            ui.ctx().request_repaint();
+            want = V3::ZERO;
+        }
         self.vel = self.vel.lerp(want.clamp_length_max(1.5), 1.0 - (-dt * 12.0).exp());
         if self.vel.length() > 0.004 { ed.cam.fly(self.vel, dt); ui.ctx().request_repaint(); } else { self.vel = V3::ZERO; }
 
@@ -339,6 +346,25 @@ impl View {
                 }
             });
         })); }
+        // Driving
+        if ed.ride.is_some() || ed.scene.car.is_some() && ed.mode == Mode::Object && !self.no_stick {
+            let at = if ed.ride.is_some() { (r.center_top() + vec2(0.0, 14.0), Align2::CENTER_TOP) } else { (r.left_bottom() + vec2(if r.height() < 260.0 { 156.0 } else { 188.0 }, -22.0), Align2::LEFT_BOTTOM) };
+            area("drive", at.0, at.1).show(&ctx, |ui| egui::Frame::new().fill(Color32::from_black_alpha(215)).stroke(Stroke::new(1.0, Color32::from_gray(60))).corner_radius(10.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| ui.horizontal(|ui| {
+                if let Some(x) = &mut ed.ride {
+                    ui.add_sized(vec2(78.0, 26.0), Label::new(RichText::new(format!("{:.0} km/h", x.sim.kmh().abs())).font(bold(16.0)).color(Color32::WHITE)));
+                    for i in 0..x.sim.want.len() {
+                        let Some(o) = ed.scene.car.as_ref().and_then(|c| c.opens.get(i)).and_then(|o| ed.scene.get(o.id)) else { continue };
+                        if ui.selectable_label(x.sim.want[i], &o.name).clicked() { x.sim.want[i] ^= true; }
+                    }
+                    if ui.button("Flip").on_hover_text("Puts it back on its wheels").clicked() { x.sim.right(); }
+                    if ui.button("Stop").clicked() { if let Some(x) = ed.ride.take() { x.end(&mut ed.cam); } }
+                } else if ui.button(RichText::new("Drive").font(bold(15.0))).on_hover_text("Test the car. Joystick or WASD to drive, down arrow or Space to brake").clicked() {
+                    ed.leave_anim(); ed.sel.clear();
+                    ed.ride = crate::drive::Ride::new(&ed.scene, ed.cam);
+                    if ed.ride.is_none() { ed.err("A wheel or the body of this car is gone"); }
+                }
+            })));
+        }
         // Axis ball
         area("axes", r.right_top() + vec2(-14.0, if r.width() < 700.0 { 12.0 } else { 60.0 }), Align2::RIGHT_TOP).show(&ctx, |ui| {
             let (q, s) = ui.allocate_exact_size(vec2(92.0, 92.0), Sense::click_and_drag());

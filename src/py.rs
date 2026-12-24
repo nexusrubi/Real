@@ -548,6 +548,28 @@ for x in (-.79, .79):
         }
         println!("{n} pictures in {:.1?}", t.elapsed());
     }
+    /// Pictures of a saved scene as it plays: SCENE=x.real OUT=dir EYE=from,at CHASE=object PART=0/4 SECS=8.
+    #[test]
+    #[ignore = "a tool, not a check"]
+    fn reel() {
+        let g = |k: &str| std::env::var(k).unwrap_or_default();
+        let mut e = Editor::new(Scene::load(std::path::Path::new(&g("SCENE"))).unwrap());
+        // One or more shots, each from its own second: 0:from,at;3:from,at
+        let v: Vec<(f32, Vec<f32>)> = g("EYE").split(';').map(|x| { let (t, x) = x.split_once(':').unwrap_or(("0", x)); (t.parse().unwrap(), x.split(',').map(|x| x.parse().unwrap()).collect()) }).collect();
+        let (i, k) = g("PART").split_once('/').map_or((0, 1), |(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
+        let n = (g("SECS").parse::<f32>().unwrap() * 30.0) as usize;
+        if g("PART") == "wav" { if let Some(m) = agent::mix(&e.scene, 0.0, n as f32 / 30.0, true) { std::fs::write(g("OUT"), m.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap(); } return; }
+        e.enter_anim();
+        for f in (0..n).filter(|f| f * k / n == i) {
+            e.seek(f as f32 * 2.0);
+            let gone = e.scene.objects.iter().find(|o| o.name == g("CHASE")).map_or(Vec3::ZERO, |o| (o.pos - crate::anim::Pose::rest(o).pos) * Vec3::new(1.0, 1.0, 0.0));
+            let v = &v.iter().rev().find(|x| x.0 <= f as f32 / 30.0).unwrap().1;
+            crate::craft::aim(&mut e, Vec3::from_slice(v) + gone, Vec3::from_slice(&v[3..6]) + gone);
+            let p = crate::soft::picture_at(&e.frame(), 2560, 1440, false);
+            let p = image::RgbImage::from_raw(2560, 1440, p.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect()).unwrap();
+            image::imageops::thumbnail(&p, 1280, 720).save(format!("{}/{f:04}.jpg", g("OUT"))).unwrap();
+        }
+    }
     /// Runs a script from a file and keeps pictures of what it made: SCRIPT=x.py OUT=dir.
     #[test]
     #[ignore = "a tool, not a check"]

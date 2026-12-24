@@ -93,6 +93,7 @@ pub struct Scene {
     /// Recordings the sounds use that Real doesn't come with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub clips: Vec<Arc<crate::clips::Clip>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub refs: Vec<Arc<Ref>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub car: Option<Arc<crate::drive::Car>>,
 }
 /// A picture or video to work from, pinned in the studio.
 #[derive(Serialize, Deserialize, Debug)]

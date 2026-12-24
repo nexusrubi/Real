@@ -93,3 +93,11 @@ Real's built-in sounds are recordings by these people. Each was trimmed and made
 | Phone ring | Wyzowl SFX Kit | CC0 | npmjs.com/package/@fastmotion/sfx |
 | Chalk | Wyzowl SFX Kit | CC0 | npmjs.com/package/@fastmotion/sfx |
 | Bubble pop | Wyzowl SFX Kit | CC0 | npmjs.com/package/@fastmotion/sfx |
+| Car accelerate | SnapJunkie | CC BY 3.0 | soundbible.com/1456-Car-Accelerating.html |
+| Car rev | Mike Koenig | CC BY 3.0 | soundbible.com/804-Engine-Rev-Inside-Car.html |
+| Car horn | Mike Koenig, edited by Auria and Arthur | CC BY 3.0 | soundbible.com/1048-Horn-Honk.html |
+| Tire skid | Tom Haigh and qubodup | CC BY 3.0 | opengameart.org/content/car-tire-squeal-skid-loop |
+| Suspension bump | Trigger Rally, by kougloff, qubodup and others | CC0 | sourceforge.net/projects/trigger-rally |
+| Gear shift | Trigger Rally, by kougloff, qubodup and others | CC0 | sourceforge.net/projects/trigger-rally |
+| Wind rush | Trigger Rally, by kougloff, qubodup and others | CC0 | sourceforge.net/projects/trigger-rally |
+| Gravel road | Trigger Rally, by kougloff, qubodup and others | CC0 | sourceforge.net/projects/trigger-rally |

@@ -164,7 +164,7 @@ pub fn fetch(h: &Hit) -> R<Clip> {
     Ok(Clip { name: h.title.chars().take(60).collect(), by: h.by.clone(), license: h.license.clone(), link: h.link.clone(), bytes: b })
 }
 /// One channel at half the detail, so long recordings don't swell the project.
-fn shrink(t: &[[f32; 2]]) -> Vec<u8> {
+pub fn shrink(t: &[[f32; 2]]) -> Vec<u8> {
     let m: Vec<i16> = t.chunks(2).map(|c| (c.iter().map(|x| (x[0] + x[1]) * 0.5).sum::<f32>() / c.len() as f32 * 32000.0) as i16).collect();
     let (n, r) = (m.len() as u32 * 2, RATE / 2);
     let mut b = Vec::with_capacity(n as usize + 44);

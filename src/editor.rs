@@ -123,6 +123,7 @@ pub struct Editor {
     /// The last script an AI sent, and whether what it made stands in the scene.
     pub script: (String, bool),
     /// What an AI is building right now.
+    /** The car being driven by hand. */ pub ride: Option<crate::drive::Ride>,
     pub live: crate::live::Live,
     /// Whether the view still moves along with what an AI builds. It stops once the user turns it.
     pub along: Option<Camera>,
@@ -154,7 +155,7 @@ impl Editor {
         Editor {
             sel: scene.objects.last().map(|o| o.id).into_iter().collect(), scene, mode: Mode::Object, smode: SelMode::Vert, esel: Sel::default(), undo: vec![], redo: vec![], last: None, modal: None, tool: Tool::Move,
             cam: Camera::default(), shading: Shading::Material, xray: false, wire: false, grid: true, checker: false, snap: false, snap_vert: false, snap_step: 0.25, pivot: Pivot::Median, local: false, prop_edit: false, prop_r: 1.0, cursor: Vec3::ZERO,
-            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, script: Default::default(), live: Default::default(), along: None, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cues: vec![], going: Default::default(), tones: vec![], bent: Default::default(), told: vec![], cache: HashMap::new(), ver: 1, ov: None,
+            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, script: Default::default(), ride: None, live: Default::default(), along: None, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cues: vec![], going: Default::default(), tones: vec![], bent: Default::default(), told: vec![], cache: HashMap::new(), ver: 1, ov: None,
         }
     }
     pub fn say(&mut self, s: impl Into<String>) { self.toast.push((s.into(), false, self.now)); }
@@ -895,7 +896,8 @@ impl Editor {
     pub fn frame(&mut self) -> Frame {
         let edit_id = (self.mode != Mode::Object).then(|| self.sel.last().copied()).flatten();
         let mut objs = vec![];
-        for o in self.scene.objects.iter().chain(&self.live.parts).filter(|o| o.visible) {
+        let moved: HashMap<u64, Mat4> = self.ride.as_ref().map_or_else(HashMap::new, |r| self.scene.objects.iter().filter_map(|o| Some((o.id, r.at(&self.scene, o)?))).collect());
+        for o in self.scene.objects.iter().chain(&self.live.parts).chain(self.ride.iter().flat_map(|r| &r.track)).filter(|o| o.visible) {
             if o.soft() || self.live.hides(o.id) { continue; }
             let lines = self.shading == Shading::Wire || self.wire || o.mesh.faces.is_empty();
             let deps: Vec<(Arc<Mesh>, Mat4)> = o.mods.iter().filter_map(|m| if let Mod::Boolean { target: Some(t), .. } = m.m { self.scene.get(t) } else { None }).flat_map(|t| std::iter::once((t.mesh.clone(), o.mat().inverse() * t.mat())).chain(t.mods.iter().filter_map(|m| if let Mod::Boolean { target: Some(t), .. } = m.m { self.scene.get(t) } else { None }).map(|t| (t.mesh.clone(), t.mat())))).collect();
@@ -926,9 +928,9 @@ impl Editor {
                     continue;
                 }
             }
-            objs.push(DrawObj { id: o.id, ver: c.ver, model: o.mat(), geo: Some(c.geo.clone()), mats: o.mats.clone(), selected: self.sel.contains(&o.id), active: self.sel.last() == Some(&o.id), wire: self.wire, bb: c.bb });
+            objs.push(DrawObj { id: o.id, ver: c.ver, model: moved.get(&o.id).copied().unwrap_or_else(|| o.mat()), geo: Some(c.geo.clone()), mats: o.mats.clone(), selected: self.sel.contains(&o.id), active: self.sel.last() == Some(&o.id), wire: self.wire, bb: c.bb });
         }
-        let ids: std::collections::HashSet<u64> = self.scene.objects.iter().chain(&self.live.parts).map(|o| o.id).collect();
+        let ids: std::collections::HashSet<u64> = self.scene.objects.iter().chain(&self.live.parts).chain(self.ride.iter().flat_map(|r| &r.track)).map(|o| o.id).collect();
         self.cache.retain(|k, _| ids.contains(k));
         self.bent.retain(|k, _| ids.contains(k));
         let overlay = if self.mode == Mode::Edit { self.overlay() } else { Arc::default() };
