@@ -18,8 +18,8 @@ pub struct Made { pub objects: Vec<Object>, pub gone: Vec<u64>, pub steps: Vec<V
 
 #[derive(Default)]
 struct Desk { scene: Scene, said: String, out: Option<Value>, skins: Vec<Skin> }
-/// Triangles of a shape with their smooth normals, kept for details that are laid onto it.
-type Skin = Vec<([Vec3; 3], [Vec3; 3])>;
+/// Triangles of a shape, the way their face looks and its number, kept for shooting many rays at it.
+type Skin = Vec<([Vec3; 3], Vec3, usize)>;
 thread_local! { static DESK: RefCell<Desk> = RefCell::default(); }
 
 // ---------------------------------------------------------------- Values
@@ -133,33 +133,24 @@ fn native(name: &str, mut a: Value) -> R<Value> {
             serde_json::to_value(flat(&m)).map_err(bad)?
         }
         "op" => edit(a)?,
-        "boolean" => { let (x, y) = (take(&mut a, "mesh")?, take(&mut a, "other")?); serde_json::to_value(flat(&csg::boolean(&x, &y, BoolOp::deserialize(&a["how"]).map_err(bad)?))).map_err(bad)? }
+        "boolean" => { let (x, y) = (take(&mut a, "mesh")?, take(&mut a, "other")?);
+            serde_json::to_value(flat(&csg::boolean(&x, &y, BoolOp::deserialize(&a["how"]).map_err(bad)?))).map_err(bad)? }
         "text" => serde_json::to_value(flat(&crate::prims::text(a["text"].as_str().unwrap_or("").get(..).unwrap_or(""), num(&a, "size", 1.0), num(&a, "depth", 0.0)))).map_err(bad)?,
         "fill" => { let l: Vec<Vec<Vec2>> = serde_json::from_value(a["loops"].take()).map_err(bad)?; let (pts, tri) = crate::prims::fill_loops(l); json!({ "v": pts, "f": tri.iter().map(|t| t.to_vec()).collect::<Vec<_>>() }) }
         "hull" => { let l: Vec<Vec3> = serde_json::from_value(a).map_err(bad)?; json!(hull(&l).ok_or("those points are all in one plane")?) }
         "ray" => { let m = take(&mut a, "mesh")?; match m.raycast(vec(&a, "from"), vec(&a, "dir").normalize_or_zero()) { Some((t, f)) if t <= num(&a, "far", 1e9) => json!([vec(&a, "from") + vec(&a, "dir").normalize_or_zero() * t, m.face_normal(&m.faces[f]), f, t]), _ => Value::Null } }
-        "skin" => {
+        "tree" => {
             let m = take(&mut a, "mesh")?;
-            let n = corner_normals(&m, 40.0);
-            let l: Skin = m.faces.iter().enumerate().flat_map(|(i, f)| m.triangulate_face(f).into_iter().map(|t| (t.map(|k| m.pos[f.v[k] as usize]), t.map(|k| n[i][k]))).collect::<Vec<_>>()).collect();
+            let l: Skin = m.faces.iter().enumerate().flat_map(|(i, f)| m.triangulate_face(f).into_iter().map(|t| (t.map(|k| m.pos[f.v[k] as usize]), m.face_normal(f), i)).collect::<Vec<_>>()).collect();
             DESK.with_borrow_mut(|d| { d.skins.push(l); json!(d.skins.len() - 1) })
         }
-        "rays" => {
-            let l: Vec<[Vec3; 2]> = serde_json::from_value(a["rays"].take()).map_err(bad)?;
+        "tree_ray" => {
+            let (o, r) = (vec(&a, "from"), vec(&a, "dir").normalize_or_zero());
             DESK.with_borrow(|d| {
-                let s = d.skins.get(a["skin"].as_u64().unwrap_or(0) as usize).ok_or("no such surface")?;
-                Ok::<_, String>(json!(l.iter().map(|[o, r]| {
-                    let r = r.normalize_or_zero();
-                    let mut best: Option<(f32, usize)> = None;
-                    for (i, (t, _)) in s.iter().enumerate() { if let Some(h) = ray_tri(*o, r, t[0], t[1], t[2]) { if best.is_none_or(|b| h < b.0) { best = Some((h, i)); } } }
-                    best.map(|(h, i)| {
-                        let (p, (t, n)) = (*o + r * h, &s[i]);
-                        let k = (t[1] - t[0]).cross(t[2] - t[0]);
-                        let w = |a: Vec3, b: Vec3| (a - p).cross(b - p).dot(k);
-                        let q = n[0] * w(t[1], t[2]) + n[1] * w(t[2], t[0]) + n[2] * w(t[0], t[1]);
-                        json!([p, q.normalize_or(k.normalize_or_zero())])
-                    })
-                }).collect::<Vec<_>>()))
+                let s = d.skins.get(a["tree"].as_u64().unwrap_or(0) as usize).ok_or("no such tree")?;
+                let mut best: Option<(f32, usize)> = None;
+                for (i, (t, ..)) in s.iter().enumerate() { if let Some(h) = ray_tri(o, r, t[0], t[1], t[2]) { if best.is_none_or(|b| h < b.0) { best = Some((h, i)); } } }
+                Ok::<_, String>(best.filter(|b| b.0 <= num(&a, "far", 1e9)).map_or(Value::Null, |(h, i)| json!([o + r * h, s[i].1, s[i].2, h])))
             })?
         }
         "near" => { let m = take(&mut a, "mesh")?; let l: Vec<Vec3> = serde_json::from_value(a["at"].take()).map_err(bad)?; json!(l.iter().map(|p| nearest(&m, *p).map(|(q, f)| json!([q, m.face_normal(&m.faces[f]), f, q.distance(*p)]))).collect::<Vec<_>>()) }

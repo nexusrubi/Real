@@ -168,6 +168,9 @@ class Material(_ID):
             by = {n.bl_idname: n for n in reversed(self.node_tree.nodes)}; p = by.get('ShaderNodeBsdfPrincipled'); e = by.get('ShaderNodeEmission'); g = by.get('ShaderNodeBsdfGlass')
             if p:
                 i = p.inputs; c = _tint(i['Base Color']); metal, rough, alpha = i['Metallic']._v, i['Roughness']._v, i['Alpha']._v; s, ec = i['Emission Strength']._v, _tint(i['Emission Color'])
+                # A color set on the material itself counts as long as its nodes were left alone.
+                q = list(self.diffuse_color)
+                if [round(x, 3) for x in list(c)[:3]] == [.8, .8, .8] and [round(x, 3) for x in q[:3]] != [.8, .8, .8]: c, metal, rough, alpha = q, self.metallic, self.roughness, min(alpha, q[3])
                 t = i['Transmission Weight']._v or 0
                 if t > 0.3: alpha = min(alpha, 1 - 0.75 * t)
                 if s and s > 0 and max(ec[:3]) > 0.01: c, glow = ec, s

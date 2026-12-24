@@ -204,6 +204,7 @@ fn through(p: &[Pt], n: DVec3, a: DVec3, b: DVec3, eps: f64) -> bool {
 }
 
 pub fn boolean(a: &Mesh, b: &Mesh, op: BoolOp) -> Mesh {
+    #[cfg(test)] if let Ok(p) = std::env::var("DUMPS") { if !std::path::Path::new(&p).exists() { std::fs::write(p, serde_json::to_vec(&(a, b, op)).unwrap()).unwrap(); } }
     if a.faces.is_empty() || b.faces.is_empty() { return match op { BoolOp::Difference => a.clone(), BoolOp::Union => { let mut m = a.clone(); m.append(b, 0); m } BoolOp::Intersect => Mesh::default() }; }
     let (x, y) = (a.bounds(), b.bounds());
     let size = (x.1 - x.0).max_element().max((y.1 - y.0).max_element()) as f64;
@@ -239,14 +240,50 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: BoolOp) -> Mesh {
     if few { m.faces.iter_mut().enumerate().for_each(|(i, f)| f.mat = i as u16); }
     m.weld(eps as f32 * 6.0, None);
     heal(&mut m);
-    if a.is_closed() && b.is_closed() { seal(&mut m, size as f32 * 2e-4); }
+    if whole(a) && whole(b) {
+        let thin = size as f32 * 2e-4;
+        for i in 0..12 { seal(&mut m, thin); if !unsliver(&mut m, thin, (i < 8) as i32) { break; } }
+    }
     if few {
         let l: Vec<u32> = m.faces.iter().map(|f| from[f.mat as usize]).collect();
         m.faces.iter_mut().for_each(|f| f.mat = mats[f.mat as usize]);
         ops::rejoin(&mut m, &l);
     }
+    untwin(&mut m);
     m.compact(&|_| false);
     m
+}
+/// Closed, or close enough that its open sides must be cracks.
+fn whole(m: &Mesh) -> bool { let e = m.edge_faces(); e.values().filter(|l| l.len() != 2).count() * 30 <= e.len() }
+/// Takes out hair-thin faces where more edges meet up without them.
+fn unsliver(m: &mut Mesh, thin: f32, give: i32) -> bool {
+    let mut ef: HashMap<Edge, i32> = m.edge_faces().into_iter().map(|(e, l)| (e, l.len() as i32)).collect();
+    let dead: Vec<bool> = m.faces.iter().map(|f| {
+        let e: Vec<Edge> = f.edges().map(|(a, b)| ek(a, b)).collect();
+        let bad = |n: i32| if n == 0 { 0 } else { (n - 2).abs() };
+        if e.iter().all(|e| ef[e] == 2) || e.iter().map(|e| bad(ef[e] - 1) - bad(ef[e])).sum::<i32>() >= give { return false; }
+        let p = |i: usize| m.pos[f.v[i % f.v.len()] as usize];
+        let area = (1..f.v.len() - 1).map(|i| (p(i) - p(0)).cross(p(i + 1) - p(0))).sum::<glam::Vec3>().length() / 2.0;
+        if area > thin * (0..f.v.len()).map(|i| p(i).distance(p(i + 1))).sum::<f32>() { return false; }
+        for e in e { *ef.get_mut(&e).unwrap() -= 1; }
+        true
+    }).collect();
+    let mut i = 0;
+    m.faces.retain(|_| { i += 1; !dead[i - 1] });
+    dead.contains(&true)
+}
+/// Two faces back to back on the same points hold nothing between them. Both go, and what was around them still meets.
+fn untwin(m: &mut Mesh) {
+    let key = |f: &Face| { let mut k = f.v.to_vec(); k.sort_unstable(); k };
+    let mut n: HashMap<Vec<u32>, Vec<usize>> = HashMap::new();
+    for (i, f) in m.faces.iter().enumerate() { if f.v.len() < 6 { n.entry(key(f)).or_default().push(i); } }
+    let mut dead = vec![false; m.faces.len()];
+    for l in n.into_values().filter(|l| l.len() == 2) {
+        let e: Vec<(u32, u32)> = m.faces[l[0]].edges().collect();
+        if m.faces[l[1]].edges().all(|(a, b)| e.contains(&(b, a))) { dead[l[0]] = true; dead[l[1]] = true; }
+    }
+    let mut i = 0;
+    m.faces.retain(|_| { i += 1; !dead[i - 1] });
 }
 
 /// Insert vertices that sit in the middle of a neighbour's open edge, so the result is watertight.
@@ -366,6 +403,18 @@ mod t {
         let m = boolean(&a, &s, BoolOp::Difference);
         m.check();
         assert!(m.volume() > 0.1 && m.volume() < 3.0);
+    }
+    /// Looks into a cut that went wrong, written by the script tests.
+    #[test]
+    #[ignore = "a tool, not a check"]
+    fn dump() {
+        let (a, b, op): (Mesh, Mesh, BoolOp) = serde_json::from_slice(&std::fs::read(std::env::var("DUMP").unwrap()).unwrap()).unwrap();
+        println!("in {} {} closed {} {}", a.faces.len(), b.faces.len(), a.is_closed(), b.is_closed());
+        let m = boolean(&a, &b, op);
+        let l: Vec<_> = m.edge_faces().into_iter().filter(|e| e.1.len() != 2).collect();
+        println!("open {}", l.len());
+        for (n, m) in [("a", &a), ("b", &b)] { println!("{n} bad {:?}", m.edge_faces().into_iter().filter(|e| e.1.len() != 2).take(4).collect::<Vec<_>>()); }
+        for (e, f) in l.iter().take(16) { println!("{:?} {} {} faces {:?}", e, m.pos[e[0] as usize], m.pos[e[1] as usize], f.iter().map(|f| m.faces[*f as usize].v.to_vec()).collect::<Vec<_>>()); }
     }
     #[test]
     fn smooth_shapes_stay_closed() {

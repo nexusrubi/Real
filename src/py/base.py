@@ -335,7 +335,8 @@ class BVHTree:
     @classmethod
     def FromObject(cls, o, depsgraph=None, **k): return cls.FromBMesh(o._evaluated_bm())
     def ray_cast(self, o, d, distance=1e9):
-        r = _real.call('ray', {'mesh': self._m, 'from': list(o), 'dir': list(d), 'far': distance})
+        if not hasattr(self, '_t'): self._t = _real.call('tree', {'mesh': self._m})
+        r = _real.call('tree_ray', {'tree': self._t, 'from': list(o), 'dir': list(d), 'far': distance})
         return (Vector(r[0]), Vector(r[1]), r[2], r[3]) if r else (None, None, None, None)
     def find_nearest(self, co, distance=1e9):
         r = _real.call('near', {'mesh': self._m, 'at': [list(co)]})[0]

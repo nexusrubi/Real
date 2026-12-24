@@ -10,16 +10,18 @@ fn step(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 
 fn show(c: Vec3) -> Vec3 { c.clamp(Vec3::ZERO, Vec3::ONE).powf(1.0 / 2.2) }
 
 /// Darkens creases, gaps and the ground right under things, where less light from the sky gets to.
-fn corners(col: &mut [Vec3], dep: &[f32], f: &Frame, w: usize, h: usize) {
-    let rows = dep.len() / w;
+fn corners(dep: &[f32], f: &Frame, w: usize, h: usize, part: Range<usize>) -> Vec<f32> {
+    let rows = h;
+    let mut out = vec![1.0f32; part.len() * w];
     let inv = f.cam.view_proj(w as f32 / h as f32).inverse();
     // How far away each pixel is.
     let (a, b) = (inv.row(2), inv.row(3));
     let far: Vec<f32> = dep.iter().map(|z| if *z >= 1.0 { f32::MAX } else if f.cam.ortho { a.z * z } else { 1.0 / (b.z * z + b.w) }).collect();
-    if f.cam.ortho { return; }
+    if f.cam.ortho { return out; }
     // Size of one pixel at a distance of one.
     let px = { let (p, q) = (Vec2::splat(0.0), Vec2::new(w as f32, h as f32)); let (l, r) = (f.cam.ray(Vec2::new(0.0, q.y / 2.0), q).1, f.cam.ray(q / 2.0 + p, q).1); (l / l.dot(r) - r).length() / (q.x / 2.0) };
-    for y in 0..rows { for x in 0..w {
+    let top = part.start;
+    for y in part { for x in 0..w {
         let d = far[y * w + x];
         if d > 60.0 { continue; }
         // The flat plane this pixel lies in, from its closest neighbours.
@@ -46,8 +48,9 @@ fn corners(col: &mut [Vec3], dep: &[f32], f: &Frame, w: usize, h: usize) {
             }
             dark += k * s / 8.0;
         }
-        col[y * w + x] *= 1.0 - dark.min(0.75);
+        out[(y - top) * w + x] = 1.0 - dark.min(0.75);
     } }
+    out
 }
 /// Visit every pixel of a triangle in these rows with its depth and the share each corner has there.
 fn fill(c: [Vec4; 3], w: usize, h: usize, rows: &Range<usize>, mut f: impl FnMut(usize, usize, f32, Vec3)) {
@@ -287,7 +290,6 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
         };
         for o in &f.objs { draw(o, true); }
         for o in &clear { draw(o, false); }
-        if fine && f.shading == Shading::Material { corners(&mut col, &dep, f, bw, bh); }
         for t in f.fx.chunks_exact(vfx::STRIDE * 3) {
             let v = |i: usize| &t[i * vfx::STRIDE..];
             let (c, glow) = (Vec4::from_slice(&t[5..]), t[10]);
@@ -300,8 +302,10 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
                 col[i] = (col[i] * (1.0 - a * (1.0 - glow)) + c.xyz().lerp(Vec3::ONE, core * 0.55 * glow) * a).min(Vec3::ONE);
             });
         }
-        col
+        col.into_iter().zip(dep).collect()
     });
+    let (mut px, dep): (Vec<Vec3>, Vec<f32>) = px.into_iter().unzip();
+    if fine && f.shading == Shading::Material { px.iter_mut().zip(split(bh, |rows| corners(&dep, f, bw, bh, rows))).for_each(|(c, k)| *c *= k); }
     let rgb = |c: Vec3| egui::Color32::from_rgb((c.x * 255.0) as u8, (c.y * 255.0) as u8, (c.z * 255.0) as u8);
     if !fine { return egui::ColorImage { size: [w, h], pixels: smooth(&px, w, h).into_iter().map(rgb).collect() }; }
     let pixels = (0..w * h).map(|i| { let (x, y) = (i % w * 2, i / w * 2); let c = (px[y * bw + x] + px[y * bw + x + 1] + px[(y + 1) * bw + x] + px[(y + 1) * bw + x + 1]) * 63.75; egui::Color32::from_rgb(c.x as u8, c.y as u8, c.z as u8) }).collect();
