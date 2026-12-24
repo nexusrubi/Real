@@ -147,7 +147,7 @@ impl Editor {
     pub fn new(scene: Scene) -> Self {
         Editor {
             sel: scene.objects.last().map(|o| o.id).into_iter().collect(), scene, mode: Mode::Object, smode: SelMode::Vert, esel: Sel::default(), undo: vec![], redo: vec![], last: None, modal: None, tool: Tool::Move,
-            cam: Camera::default(), shading: Shading::Solid, xray: false, wire: false, grid: true, checker: false, snap: false, snap_vert: false, snap_step: 0.25, pivot: Pivot::Median, local: false, prop_edit: false, prop_r: 1.0, cursor: Vec3::ZERO,
+            cam: Camera::default(), shading: Shading::Material, xray: false, wire: false, grid: true, checker: false, snap: false, snap_vert: false, snap_step: 0.25, pivot: Pivot::Median, local: false, prop_edit: false, prop_r: 1.0, cursor: Vec3::ZERO,
             brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cues: vec![], going: Default::default(), tones: vec![], bent: Default::default(), told: vec![], cache: HashMap::new(), ver: 1, ov: None,
         }
     }

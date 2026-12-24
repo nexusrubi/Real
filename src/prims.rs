@@ -249,6 +249,25 @@ pub fn build(p: Prim, o: &PrimOpts) -> Mesh {
     m
 }
 
+/// Fills flat outlines, with those inside others as holes. The corners stay in the order they came.
+pub fn fill_loops(cs: Vec<Vec<Vec2>>) -> (Vec<Vec2>, Vec<[u32; 3]>) {
+    let inside = |c: &[Vec2], p: Vec2| { let mut r = false; for i in 0..c.len() { let (a, b) = (c[i], c[(i + 1) % c.len()]); if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { r = !r; } } r };
+    let mut from = vec![0u32];
+    for c in &cs { from.push(from.last().unwrap() + c.len() as u32); }
+    let deep: Vec<usize> = (0..cs.len()).map(|i| (0..cs.len()).filter(|j| *j != i && cs[i].len() > 2 && inside(&cs[*j], cs[i][0])).count()).collect();
+    let mut out = vec![];
+    for o in (0..cs.len()).filter(|i| deep[*i] % 2 == 0 && cs[*i].len() > 2) {
+        let mut ids: Vec<u32> = (from[o]..from[o + 1]).collect();
+        let mut starts = vec![];
+        for h in (0..cs.len()).filter(|h| deep[*h] == deep[o] + 1 && cs[*h].len() > 2 && inside(&cs[o], cs[*h][0])) { starts.push(ids.len()); ids.extend(from[h]..from[h + 1]); }
+        let all: Vec<Vec2> = cs.iter().flatten().copied().collect();
+        let flat: Vec<f64> = ids.iter().flat_map(|i| { let p = all[*i as usize]; [p.x as f64, p.y as f64] }).collect();
+        let Ok(tri) = earcutr::earcut(&flat, &starts, 2) else { continue };
+        for t in tri.chunks_exact(3) { let [a, b, c] = [ids[t[0]], ids[t[1]], ids[t[2]]]; let p = |i: u32| all[i as usize]; out.push(if (p(b) - p(a)).perp_dot(p(c) - p(a)) < 0.0 { [a, c, b] } else { [a, b, c] }); }
+    }
+    (cs.into_iter().flatten().collect(), out)
+}
+
 /// Extruded text from the bundled bold font.
 pub fn text(s: &str, size: f32, depth: f32) -> Mesh { letters(include_bytes!("../assets/fonts/Oxanium-Bold.ttf"), s, size, depth) }
 pub fn letters(font: &[u8], s: &str, size: f32, depth: f32) -> Mesh {

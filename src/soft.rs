@@ -9,6 +9,46 @@ const SUN: usize = 1536;
 fn step(a: f32, b: f32, x: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 fn show(c: Vec3) -> Vec3 { c.clamp(Vec3::ZERO, Vec3::ONE).powf(1.0 / 2.2) }
 
+/// Darkens creases, gaps and the ground right under things, where less light from the sky gets to.
+fn corners(col: &mut [Vec3], dep: &[f32], f: &Frame, w: usize, h: usize) {
+    let rows = dep.len() / w;
+    let inv = f.cam.view_proj(w as f32 / h as f32).inverse();
+    // How far away each pixel is.
+    let (a, b) = (inv.row(2), inv.row(3));
+    let far: Vec<f32> = dep.iter().map(|z| if *z >= 1.0 { f32::MAX } else if f.cam.ortho { a.z * z } else { 1.0 / (b.z * z + b.w) }).collect();
+    if f.cam.ortho { return; }
+    // Size of one pixel at a distance of one.
+    let px = { let (p, q) = (Vec2::splat(0.0), Vec2::new(w as f32, h as f32)); let (l, r) = (f.cam.ray(Vec2::new(0.0, q.y / 2.0), q).1, f.cam.ray(q / 2.0 + p, q).1); (l / l.dot(r) - r).length() / (q.x / 2.0) };
+    for y in 0..rows { for x in 0..w {
+        let d = far[y * w + x];
+        if d > 60.0 { continue; }
+        // The flat plane this pixel lies in, from its closest neighbours.
+        let at = |i: isize, j: isize| { let (u, v) = (x as isize + i, y as isize + j); if u < 0 || v < 0 || u >= w as isize || v >= rows as isize { f32::MAX } else { far[v as usize * w + u as usize] } };
+        let slope = |i: isize, j: isize| { let (p, q) = (at(i, j) - d, d - at(-i, -j)); if p.abs() < q.abs() { p } else { q } };
+        let (gx, gy) = (slope(1, 0), slope(0, 1));
+        let size = d * px;
+        if gx.abs() > size * 8.0 || gy.abs() > size * 8.0 { continue; }
+        let turn = ((x * 7 + y * 13) % 16) as f32 * 0.3927;
+        let mut dark = 0.0;
+        for (reach, k) in [(0.045f32, 0.55f32), (0.22, 0.60)] {
+            let r = (reach / size).min(110.0);
+            if r < 1.5 { continue; }
+            let mut s = 0.0;
+            for i in 0..8 {
+                let (t, q) = (turn + i as f32 * 0.7854, r * (0.25 + 0.75 * ((i * 5 + x + y * 3) % 8) as f32 / 8.0));
+                let (u, v) = ((t.cos() * q).round(), (t.sin() * q).round());
+                let e = at(u as isize, v as isize);
+                if e == f32::MAX { continue; }
+                // How far the neighbour stands out of that plane, towards the viewer.
+                let out = d + gx * u + gy * v - e;
+                let q = size * (u * u + v * v).sqrt();
+                if out > q * 0.12 && out < reach * 2.5 { s += (out / q.max(1e-6)).min(1.0) * (1.0 - out / (reach * 2.5)); }
+            }
+            dark += k * s / 8.0;
+        }
+        col[y * w + x] *= 1.0 - dark.min(0.75);
+    } }
+}
 /// Visit every pixel of a triangle in these rows with its depth and the share each corner has there.
 fn fill(c: [Vec4; 3], w: usize, h: usize, rows: &Range<usize>, mut f: impl FnMut(usize, usize, f32, Vec3)) {
     if !c.iter().all(|c| c.is_finite()) { return; }
@@ -68,8 +108,25 @@ impl Light<'_> {
     }
     fn amb(&self, n: Vec3) -> Vec3 { self.d.down.lerp(self.d.up, n.z * 0.5 + 0.5) }
     fn sky(&self, d: Vec3) -> Vec3 { self.d.low.lerp(self.d.top, d.z.clamp(0.0, 1.0).powf(0.55)) }
+    /// What a surface mirrors: the sky with soft clouds and the glare around the sun above, the squares of the floor below.
+    fn env(&self, p: Vec3, d: Vec3, r: f32, s: f32) -> Vec3 {
+        let (l, up, g) = (&self.d, d.z.max(0.0), (1.0 - r) * (1.0 - r));
+        let q = d.truncate() / (up + 0.22);
+        let n = (q.x * 1.7 + (q.y * 1.3).sin() * 1.2).sin() * (q.y * 2.1 + (q.x * 0.9 + 1.0).sin() * 1.4).sin();
+        let c = self.sky(d).lerp(l.up * 1.1 + l.sun * 0.75, step(0.05, 0.75, n) * step(0.03, 0.3, up) * 0.6 * g);
+        let f = if self.f.sky.base {
+            let t = p.z.max(0.0) / (-d.z).max(1e-3);
+            let h = (p.truncate() + d.truncate() * t) / 2.0;
+            let k = ((((h * 0.5) - (h * 0.5).floor() - 0.5).abs() * 2.0 - 0.5) / (0.03 + r * 1.5 + t * 0.02)).clamp(-Vec2::ONE, Vec2::ONE);
+            let f = Vec3::splat(0.3175 + 0.0825 * k.x * k.y * (1.0 - r * 1.6).max(0.0)) * (l.up + l.sun * l.dir.z.max(0.0) * 0.8) * (1.0 - 0.55 * (-t * 1.4).exp());
+            l.low.lerp(f, (-t * 0.02).exp())
+        } else { l.down };
+        let c = f.lerp(c, step(-0.02 - r * 0.6, 0.02 + r * 0.6, d.z)).lerp(self.amb(d), r * r);
+        let (a, w) = (d.dot(l.dir).max(0.0), r.sqrt());
+        c + l.sun * (s * a.powf(900.0 - 896.0 * w) * (9.0 - 8.65 * w) + a.powi(10) * 0.5 * g * step(-0.1, 0.1, d.z))
+    }
     /// A point on a surface, as seen on the screen. `v` points at the viewer.
-    fn lit(&self, m: &Material, a: Vec3, p: Vec3, n: Vec3, v: Vec3) -> Vec3 {
+    fn lit(&self, m: &Material, a: Vec3, alpha: &mut f32, p: Vec3, n: Vec3, v: Vec3) -> Vec3 {
         let (d, a) = (&self.d, a.max(Vec3::ZERO).powf(2.2));
         let k = n.dot(d.dir).max(0.0);
         let s = if k > 0.0 { self.shade(p, n) } else { 0.0 };
@@ -78,10 +135,10 @@ impl Light<'_> {
             a * (self.amb(n) + d.sun * k * s + self.lamps(p, n) + d.up * 0.22 * n.dot(v).max(0.0) + m.emission) + d.sun * s * 0.05 * back.dot(d.dir).max(0.0).powf(24.0)
         } else {
             let (r, nv) = (m.roughness.clamp(0.04, 1.0), n.dot(v).max(1e-3));
-            let f0 = Vec3::splat(0.04).lerp(a, m.metallic);
+            let f0 = Vec3::splat(0.07 - 0.03 * step(0.1, 0.5, r)).lerp(a, m.metallic);
             let fr = f0 + (f0.max(Vec3::splat(1.0 - r)) - f0) * (1.0 - nv).powi(5);
-            let e = self.amb(back).lerp(d.down.lerp(self.sky(back), step(-0.05 - r * 0.6, 0.05 + r * 0.6, back.z)), 1.0 - r * r) + d.sun * s * back.dot(d.dir).max(0.0).powf(300.0 + (4.0 - 300.0) * r.sqrt()) * (5.0 + (0.35 - 5.0) * r.sqrt());
-            a * (1.0 - m.metallic) * (Vec3::ONE - fr) * (self.amb(n) + d.sun * k * s + self.lamps(p, n)) + e * fr * (1.0 - 0.25 * r) + fr * self.lamps(p, back) * 0.5 + a * m.emission * 2.0
+            if *alpha < 0.999 { *alpha += (1.0 - *alpha) * fr.max_element().clamp(0.0, 1.0); }
+            a * (1.0 - m.metallic) * (Vec3::ONE - fr) * (self.amb(n) + d.sun * k * s + self.lamps(p, n) + d.up * 0.12 * nv) + self.env(p, back, r, s) * fr * (1.0 - 0.25 * r) + fr * self.lamps(p, back) * 0.5 + a * m.emission * 2.0
         };
         show(c / (Vec3::ONE + (c - 0.7).max(Vec3::ZERO) * 0.5))
     }
@@ -219,7 +276,8 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
                         let (mut a, uv) = (Vec4::from(mt.color), mix(6).truncate());
                         if let Some(im) = im { let q = |u: f32, n: u32| ((u.rem_euclid(1.0) * n as f32) as u32).min(n - 1); a *= Vec4::from(im.get_pixel(q(uv.x, im.width()), q(1.0 - uv.y, im.height())).0.map(|c| c as f32 / 255.0)); }
                         if a.w < 0.05 { return; }
-                        let mut c = l.lit(&mt, a.xyz(), p, if back { -n } else { n }, v);
+                        let col3 = a.xyz();
+                        let mut c = l.lit(&mt, col3, &mut a.w, p, if back { -n } else { n }, v);
                         if back { c *= 0.8; }
                         col[i] = col[i].lerp(c, if solid && im.is_none() { 1.0 } else { a.w });
                         if solid { dep[i] = z; }
@@ -229,6 +287,7 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
         };
         for o in &f.objs { draw(o, true); }
         for o in &clear { draw(o, false); }
+        if fine && f.shading == Shading::Material { corners(&mut col, &dep, f, bw, bh); }
         for t in f.fx.chunks_exact(vfx::STRIDE * 3) {
             let v = |i: usize| &t[i * vfx::STRIDE..];
             let (c, glow) = (Vec4::from_slice(&t[5..]), t[10]);

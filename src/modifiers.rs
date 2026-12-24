@@ -4,7 +4,7 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum BoolOp { Difference, Union, Intersect }
@@ -60,7 +60,7 @@ impl Mod {
         use Mod::*;
         let mut o = m.clone();
         match self {
-            Subsurf { levels } => for _ in 0..(*levels).min(5) { o = catmull_clark(&o); },
+            Subsurf { levels } => { for _ in 0..(*levels).min(5) { o = catmull_clark(&o); } if *levels > 0 { limit(&mut o); } }
             Mirror { axis, merge, clip } => for a in 0..3 { if axis[a] { mirror(&mut o, a, *merge, *clip); } },
             Array { count, offset, relative } => {
                 let (a, b) = m.bounds();
@@ -114,7 +114,10 @@ impl Mod {
 pub fn catmull_clark(m: &Mesh) -> Mesh {
     let nv = m.pos.len();
     let ef = m.edge_faces();
-    let mut o = Mesh { pos: vec![Vec3::ZERO; nv], faces: Vec::with_capacity(m.faces.len() * 4), loose: vec![] };
+    let mut o = Mesh { pos: vec![Vec3::ZERO; nv], faces: Vec::with_capacity(m.faces.len() * 4), ..Default::default() };
+    // How long each edge stays sharp.
+    let hard: HashMap<Edge, f32> = m.crease.iter().filter(|c| c.1 > 0.0).map(|(e, w)| (*e, 10.0 * w.min(1.0).powi(2))).collect();
+    let mut sharp: HashMap<u32, (u32, f32, Vec3)> = HashMap::new();
     let cen: Vec<Vec3> = m.faces.iter().map(|f| m.center(f)).collect();
     let mut val = vec![0u32; nv];
     let mut fsum = vec![Vec3::ZERO; nv];
@@ -129,6 +132,7 @@ pub fn catmull_clark(m: &Mesh) -> Mesh {
         let (a, b) = (m.pos[e[0] as usize], m.pos[e[1] as usize]);
         let mid = (a + b) * 0.5;
         let p = if l.len() == 2 { (a + b + cen[l[0] as usize] + cen[l[1] as usize]) * 0.25 } else { bsum[e[0] as usize] += mid; bsum[e[1] as usize] += mid; bn[e[0] as usize] += 1; bn[e[1] as usize] += 1; mid };
+        let p = match hard.get(e) { Some(h) if l.len() == 2 => { for v in e { let x = sharp.entry(*v).or_default(); *x = (x.0 + 1, x.1 + h, x.2 + mid); } p.lerp(mid, h.min(1.0)) } _ => p };
         esum[e[0] as usize] += mid;
         esum[e[1] as usize] += mid;
         ep.insert(*e, o.add(p));
@@ -136,7 +140,12 @@ pub fn catmull_clark(m: &Mesh) -> Mesh {
     for i in 0..nv {
         let n = val[i] as f32;
         o.pos[i] = if val[i] == 0 { m.pos[i] } else if bn[i] > 0 { if bn[i] == 2 { m.pos[i] * 0.5 + bsum[i] * 0.25 } else { m.pos[i] } } else { (fsum[i] / n + 2.0 * esum[i] / n + m.pos[i] * (n - 3.0)) / n };
+        if let Some((k, h, s)) = sharp.get(&(i as u32)) {
+            let edges = k + bn[i];
+            if edges >= 2 { let to = if edges == 2 { m.pos[i] * 0.5 + (*s + bsum[i]) * 0.25 } else { m.pos[i] }; o.pos[i] = o.pos[i].lerp(to, (h / *k as f32).min(1.0)); }
+        }
     }
+    for (e, h) in &hard { if let (Some(p), true) = (ep.get(e), *h > 1.0) { let w = ((h - 1.0) / 10.0).sqrt(); o.crease.push((ek(e[0], *p), w)); o.crease.push((ek(e[1], *p), w)); } }
     for (i, f) in m.faces.iter().enumerate() {
         let n = f.v.len();
         let c = fbase + i as u32;
@@ -152,6 +161,28 @@ pub fn catmull_clark(m: &Mesh) -> Mesh {
     let mut used = m.loose.clone();
     for e in used.drain(..) { let p = o.add((m.pos[e[0] as usize] + m.pos[e[1] as usize]) * 0.5); o.loose.push([e[0], p]); o.loose.push([p, e[1]]); }
     o
+}
+
+/// Moves the points of a subdivided mesh to where they would end up after endless levels, like Blender does.
+fn limit(m: &mut Mesh) {
+    let n = m.pos.len();
+    let mut e = vec![(0u32, Vec3::ZERO); n];
+    let mut f = vec![Vec3::ZERO; n];
+    let mut rim = vec![(0u32, Vec3::ZERO); n];
+    for q in &m.faces { if let [a, b, c, d] = q.v[..] { for (x, y) in [(a, c), (b, d), (c, a), (d, b)] { f[x as usize] += m.pos[y as usize]; } } }
+    let hard: HashSet<Edge> = m.crease.iter().map(|c| c.0).collect();
+    for (k, l) in m.edge_faces() {
+        for (x, y) in [(k[0], k[1]), (k[1], k[0])] {
+            let (x, y) = (x as usize, m.pos[y as usize]);
+            e[x].0 += 1; e[x].1 += y;
+            if l.len() != 2 || hard.contains(&k) { rim[x].0 += 1; rim[x].1 += y; }
+        }
+    }
+    let old = m.pos.clone();
+    for i in 0..n {
+        let k = e[i].0 as f32;
+        m.pos[i] = match rim[i].0 { 0 if k >= 3.0 => (old[i] * k * k + e[i].1 * 4.0 + f[i]) / (k * (k + 5.0)), 2 => (old[i] * 4.0 + rim[i].1) / 6.0, _ => old[i] };
+    }
 }
 
 fn mirror(m: &mut Mesh, a: usize, merge: f32, clip: bool) {

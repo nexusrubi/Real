@@ -132,7 +132,17 @@ void main(){ vec4 w = model*vec4(p,1.); wp=w.xyz; wn=nm*n; vuv=uv; vmk=mk; gl_Po
 const LIT_F: &str = "in vec3 wp, wn; in vec2 vuv; in float vmk; out vec4 o;
 uniform vec3 eye, right, up, fwd; uniform vec4 color; uniform vec3 mre; uniform int mode; uniform bool has_tex, checker, ortho; uniform sampler2D tex; uniform float alpha;
 uniform vec3 top, low;
-vec3 env(vec3 d, float r, float s){ vec3 c=mix(ambd,mix(low,top,pow(clamp(d.z,0.,1.),.55)),smoothstep(-.05-r*.6,.05+r*.6,d.z)); c=mix(c,amb(d),r*r); return c+sunc*s*pow(max(dot(d,sund),0.),mix(300.,4.,sqrt(r)))*mix(5.,.35,sqrt(r)); }
+uniform bool floor_on;
+// What a surface mirrors: the sky with soft clouds and the glare around the sun above, the squares of the floor below.
+vec3 env(vec3 p, vec3 d, float r, float s){
+  float up=max(d.z,0.), g=(1.-r)*(1.-r); vec3 c=mix(low,top,pow(up,.55));
+  vec2 q=d.xy/(up+.22); float n=sin(q.x*1.7+sin(q.y*1.3)*1.2)*sin(q.y*2.1+sin(q.x*.9+1.)*1.4);
+  c=mix(c,ambu*1.1+sunc*.75,smoothstep(.05,.75,n)*smoothstep(.03,.3,up)*.6*g);
+  vec3 f=ambd;
+  if(floor_on){ float t=max(p.z,0.)/max(-d.z,1e-3); vec2 h=(p.xy+d.xy*t)/2.; vec2 e=abs(fract(h*.5)-.5)*2.; float w=.03+r*1.5+t*.02;
+    vec2 k=clamp((abs(e-.0)-.5)/w,-1.,1.); f=(vec3(.3175)+.0825*k.x*k.y*max(0.,1.-r*1.6))*(ambu+sunc*max(sund.z,0.)*.8)*(1.-.55*exp(-t*1.4)); f=mix(low,f,exp(-t*.02)); }
+  c=mix(f,c,smoothstep(-.02-r*.6,.02+r*.6,d.z)); c=mix(c,amb(d),r*r);
+  float a=max(dot(d,sund),0.); return c+sunc*(s*pow(a,mix(900.,4.,sqrt(r)))*mix(9.,.35,sqrt(r))+pow(a,10.)*.5*g*smoothstep(-.1,.1,d.z)); }
 void main(){
   vec3 V = ortho ? -fwd : normalize(eye-wp); vec3 N=normalize(wn); bool back=!gl_FrontFacing; if(back) N=-N;
   vec4 base=color; if(has_tex) base*=texture(tex,vuv);
@@ -146,9 +156,11 @@ void main(){
     c=pow(c/(1.+max(c-.7,0.)*.5),vec3(1./2.2));
   } else {
     vec3 a=pow(base.rgb,vec3(2.2)); float m=mre.x, r=clamp(mre.y,.04,1.); float nv=max(dot(N,V),1e-3);
-    vec3 f0=mix(vec3(.04),a,m); vec3 F=f0+(max(vec3(1.-r),f0)-f0)*pow(1.-nv,5.);
-    float k=max(dot(N,sund),0.), q=k>0.?shade(wp,N):0.; vec3 s=env(reflect(-V,N),r,q);
-    c=a*(1.-m)*(1.-F)*(amb(N)+sunc*k*q+lamps(wp,N))+s*F*mix(1.,.75,r)+F*lamps(wp,reflect(-V,N))*.5+a*mre.z*2.;
+    vec3 f0=mix(vec3(mix(.07,.04,smoothstep(.1,.5,r))),a,m); vec3 F=f0+(max(vec3(1.-r),f0)-f0)*pow(1.-nv,5.);
+    vec3 R=reflect(-V,N); float k=max(dot(N,sund),0.), q=k>0.?shade(wp,N):0.; vec3 s=env(wp,R,r,q);
+    c=a*(1.-m)*(1.-F)*(amb(N)+sunc*k*q+lamps(wp,N)+ambu*.12*nv)+s*F*mix(1.,.75,r)+F*lamps(wp,R)*.5+a*mre.z*2.;
+    // See-through things turn into mirrors where they are looked at from the side.
+    if(base.a<.999) base.a=mix(base.a,1.,clamp(max(F.r,max(F.g,F.b)),0.,1.));
     c=c/(1.+max(c-.7,0.)*.5); c=pow(c,vec3(1./2.2));
   }
   c=mix(c,vec3(.10,.10,.11),vmk*.75);
@@ -469,6 +481,7 @@ impl Renderer {
                 for (n, v) in [("eye", e), ("right", r), ("up", up), ("fwd", fw)] { gl.uniform_3_f32(u(p, n).as_ref(), v.x, v.y, v.z); }
                 gl.uniform_1_i32(u(p, "mode").as_ref(), (f.shading == Shading::Material) as i32);
                 gl.uniform_1_i32(u(p, "checker").as_ref(), f.checker as i32);
+                gl.uniform_1_i32(u(p, "floor_on").as_ref(), f.sky.base as i32);
                 gl.uniform_1_i32(u(p, "ortho").as_ref(), f.cam.ortho as i32);
                 gl.uniform_1_i32(u(p, "tex").as_ref(), 0);
                 self.lights(gl, p, f, &day, sh);

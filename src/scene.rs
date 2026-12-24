@@ -151,7 +151,7 @@ impl Scene {
             o.keys.dedup_by_key(|k| k.f);
             NEXT.fetch_max(o.id + 1, Ordering::Relaxed);
             let n = o.mesh.pos.len() as u32;
-            if o.mesh.faces.iter().any(|f| f.v.len() != f.uv.len() || f.v.iter().any(|v| *v >= n)) || o.mesh.loose.iter().flatten().any(|v| *v >= n) { return Err(format!("{} is damaged", o.name)); }
+            if o.mesh.faces.iter().any(|f| f.v.len() != f.uv.len() || f.v.iter().any(|v| *v >= n)) || o.mesh.loose.iter().chain(o.mesh.crease.iter().map(|c| &c.0)).flatten().any(|v| *v >= n) { return Err(format!("{} is damaged", o.name)); }
         }
         Ok(s)
     }

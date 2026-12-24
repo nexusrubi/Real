@@ -322,6 +322,53 @@ pub fn aim(e: &mut Editor, from: Vec3, at: Vec3) {
 }
 pub fn settle(e: &mut Editor) { for _ in 0..400 { if !e.cam.tick(0.05) { break; } } }
 pub fn frame(e: &mut Editor, only: Option<u64>) { if let Some((a, b)) = e.scene.bounds(&|o| o.visible && only.is_none_or(|i| i == o.id)) { e.cam.frame(a, b); } settle(e); }
+/// Numbers, as rows of 5 dots.
+const DIGITS: [(char, [u8; 7]); 12] = [('0', [14, 17, 19, 21, 25, 17, 14]), ('1', [4, 12, 4, 4, 4, 4, 14]), ('2', [14, 17, 1, 2, 4, 8, 31]), ('3', [31, 2, 4, 2, 1, 17, 14]), ('4', [2, 6, 10, 18, 31, 2, 2]), ('5', [31, 16, 30, 1, 1, 17, 14]), ('6', [6, 8, 16, 30, 17, 17, 14]), ('7', [31, 1, 2, 4, 8, 8, 8]), ('8', [14, 17, 17, 14, 17, 17, 14]), ('9', [14, 17, 17, 15, 1, 2, 12]), ('.', [0, 0, 0, 0, 0, 12, 12]), ('-', [0, 0, 0, 31, 0, 0, 0])];
+fn digits(o: &mut egui::ColorImage, x: i32, y: i32, s: &str, c: egui::Color32) {
+    let k = 2;
+    let [w, h] = o.size;
+    for (i, ch) in s.chars().enumerate() { if let Some(d) = DIGITS.iter().find(|d| d.0 == ch) { for (r, row) in d.1.iter().enumerate() { for b in 0..5 { if row >> (4 - b) & 1 == 1 { for q in 0..k * k { let (px, py) = (x + i as i32 * 6 * k + b * k + q % k, y + r as i32 * k + q / k); if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h { o.pixels[py as usize * w + px as usize] = c; } } } } } } }
+}
+/// Straight-on views from the side, front, top and back at one scale, over a grid with measurements.
+pub fn blueprint(ed: &Editor, only: Option<u64>) -> Result<(String, egui::ColorImage), String> {
+    let mut e = double(ed, None);
+    e.scene.objects.iter_mut().for_each(|o| if only.is_some_and(|i| i != o.id) { o.visible = false; });
+    e.scene.sky.base = false;
+    e.scene.objects.iter_mut().for_each(|o| if o.fx.is_some() { o.visible = false; });
+    let (lo, hi) = e.scene.bounds(&|o| o.visible && !o.soft()).ok_or("there is nothing to measure yet")?;
+    let d = hi - lo;
+    let (w, h) = (750usize, 500usize);
+    // One scale for all, so parts can be compared between views.
+    let px = ((w as f32 - 110.0) / d.x.max(d.y)).min((h as f32 - 90.0) / d.z.max(d.x.min(d.y)).max(0.01)).min(1e5);
+    let raw = 60.0 / px; let ten = 10f32.powf(raw.log10().floor());
+    let step = [1.0, 2.0, 5.0, 10.0].into_iter().map(|k| k * ten).find(|k| *k >= raw).unwrap();
+    let dp = if step >= 1.0 { 0 } else { (-step.log10()).ceil() as usize };
+    use std::f32::consts::{FRAC_PI_2 as Q, PI};
+    let mut l = vec![];
+    for (yaw, pitch) in [(0.0, 0.0), (-Q, 0.0), (0.0, 1.5607), (PI, 0.0)] {
+        e.cam.ortho = true; e.cam.view(yaw, pitch); settle(&mut e);
+        e.cam.ortho = true; e.cam.target = (lo + hi) * 0.5; e.cam.dist = h as f32 / px / 2.0 / (e.cam.fov * 0.5).tan();
+        let (r, u) = (e.cam.right(), if pitch > 1.0 { -Vec3::X } else { Vec3::Z });
+        let u = if pitch > 1.0 { let v = e.cam.up(); if v.x.abs() > 0.5 { Vec3::X * v.x.signum() } else { Vec3::Y * v.y.signum() } } else { u };
+        let mut f = e.frame(); f.grid = false; f.outline = false;
+        let mut p = crate::soft::picture(&f, w, h);
+        let axis = |v: Vec3| if v.x.abs() > 0.5 { (0, v.x.signum()) } else if v.y.abs() > 0.5 { (1, v.y.signum()) } else { (2, v.z.signum()) };
+        let ((ax, sx), (ay, sy)) = (axis(r), axis(u));
+        let mid = (lo + hi) * 0.5;
+        let line = egui::Color32::from_rgb(70, 170, 255);
+        let mix = |c: &mut egui::Color32, k: f32| *c = egui::Color32::from_rgb(((c.r() as f32) * (1.0 - k) + line.r() as f32 * k) as u8, ((c.g() as f32) * (1.0 - k) + line.g() as f32 * k) as u8, ((c.b() as f32) * (1.0 - k) + line.b() as f32 * k) as u8);
+        for i in -60i32..=60 {
+            let at = i as f32 * step;
+            let x = w as f32 / 2.0 + (at - mid[ax]) * sx * px;
+            if x > 40.0 && x < w as f32 - 4.0 { for y in 0..h - 20 { mix(&mut p.pixels[y * w + x as usize], if i == 0 { 0.7 } else { 0.28 }); } let s = format!("{at:.dp$}"); digits(&mut p, x as i32 - s.len() as i32 * 6, h as i32 - 17, &s, egui::Color32::WHITE); }
+            let y = h as f32 / 2.0 - (at - mid[ay]) * sy * px;
+            if y > 4.0 && y < h as f32 - 22.0 { for x in 44..w { mix(&mut p.pixels[y as usize * w + x], if i == 0 { 0.7 } else { 0.28 }); } digits(&mut p, 2, y as i32 - 7, &format!("{at:.dp$}"), egui::Color32::WHITE); }
+        }
+        l.push(p);
+    }
+    let m: Vec<String> = e.scene.objects.iter().filter(|o| o.visible && !o.soft()).filter_map(|o| { let (a, b) = e.scene.bounds(&|x| x.id == o.id)?; let c = (a + b) * 0.5; let s = b - a; Some((s.length(), format!("{}: size {:.2} x {:.2} x {:.2}, middle {:.2}, {:.2}, {:.2}", o.name, s.x, s.y, s.z, c.x, c.y, c.z))) }).collect::<Vec<_>>().into_iter().map(|x| x.1).take(60).collect();
+    Ok((format!("Blueprint without perspective, all at one scale. Top left: right side, with Y across and Z up. Top right: front, X across and Z up. Bottom left: from above. Bottom right: left side. A grid line every {step:.dp$}, bright lines are zero.\nWhole: {:.2} wide (X), {:.2} deep (Y), {:.2} high (Z). Sizes are X x Y x Z.\n{}", d.x, d.y, d.z, m.join("\n")), sheet(&l, 2)))
+}
 /// Moves closer or further until everything just fits, seen from each of `yaws`.
 pub fn fit(e: &mut Editor, only: Option<u64>, aspect: f32, yaws: &[f32]) {
     let mut p: Vec<Vec3> = vec![];

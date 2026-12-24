@@ -50,11 +50,11 @@ impl Media {
         for f in std::iter::from_fn(|| files::take(Pick::Reference)) { let n = f.file_name().unwrap_or_default().to_string_lossy().to_string(); ed.say(format!("Opening {n}")); self.reference(ctx, None, n, move || std::fs::read(&f).map_err(|e| e.to_string())); }
         for j in std::mem::take(&mut self.jobs) {
             let r = match j.rx.try_recv() { Ok(r) => r, Err(TryRecvError::Disconnected) => Err("Something went wrong while working on that".into()), Err(TryRecvError::Empty) => { let mut j = j; if j.at.elapsed().as_secs() >= 40 { if let Some(id) = j.id.take() { say.push((id, true, if j.film { "Still filming. Call record_video with check set to true in about 20 seconds to see it." } else { "Still working on it. Look again in a moment, with get_scene for a sound or see_reference for a picture." }.into(), None)); } } self.jobs.push(j); continue; } };
-            let r = r.and_then(|d| match d.what { Made::Sound(a, c) => agent::sound_now(ed, &a, &c).map(|t| { if j.id.is_none() { ed.say("Sound added"); } Done { text: t, image: None, what: Made::Text } }), w => Ok(Done { what: w, ..d }) });
+            let r = r.and_then(|d| match d.what { Made::Sound(a, c) => agent::sound_now(ed, &a, &c).map(|t| { if j.id.is_none() { ed.say("Sound added"); } Done { text: t, image: None, what: Made::Text } }), Made::Scene(m, a) => agent::python_now(ed, &m, &a), w => Ok(Done { what: w, ..d }) });
             match r {
                 Ok(d) => {
                     match d.what {
-                        Made::Text | Made::Sound(..) => {}
+                        Made::Text | Made::Sound(..) | Made::Scene(..) => {}
                         Made::Film(b, r) => { self.film = Some((b, Arc::new(r))); self.film_open = true; ed.say("The video is ready"); }
                         Made::Reference(mut r) => {
                             let base = r.name.clone();

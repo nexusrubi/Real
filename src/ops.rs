@@ -432,6 +432,7 @@ pub fn bevel(m: &mut Mesh, s: &mut Sel, w: f32, segs: u32, profile: f32) {
     }
     let kept = new_faces.len();
     new_faces.extend(strips);
+    let patches = new_faces.len();
     // Whatever is still open around an original vertex becomes its corner patch.
     let he: HashSet<(u32, u32)> = new_faces.iter().flat_map(|f| f.edges().collect::<Vec<_>>()).collect();
     let mut next: HashMap<u32, u32> = HashMap::new();
@@ -452,8 +453,10 @@ pub fn bevel(m: &mut Mesh, s: &mut Sel, w: f32, segs: u32, profile: f32) {
         }
         let v = origin[start as usize];
         let like = src.faces.iter().find(|f| f.v.contains(&v)).cloned().unwrap_or_default();
-        if l.len() > 4 && segs > 1 {
-            let cen = l.iter().map(|x| m.pos[*x as usize]).sum::<Vec3>() / l.len() as f32;
+        let cen = l.iter().map(|x| m.pos[*x as usize]).sum::<Vec3>() / l.len() as f32;
+        let n = (0..l.len()).map(|i| (m.pos[l[i] as usize] - cen).cross(m.pos[l[(i + 1) % l.len()] as usize] - cen)).sum::<Vec3>().normalize_or_zero();
+        let flat = l.iter().all(|x| (m.pos[*x as usize] - cen).dot(n).abs() < w * 1e-3);
+        if l.len() > 4 && segs > 1 && !flat {
             let id = m.add(cen + (orig[v as usize] - cen) * 0.27);
             origin.push(v);
             for i in 0..l.len() {
@@ -467,8 +470,28 @@ pub fn bevel(m: &mut Mesh, s: &mut Sel, w: f32, segs: u32, profile: f32) {
             new_faces.push(f);
         }
     }
-    // Drop duplicate corners that a zero-length slide can create.
     m.faces = new_faces;
+    // A corner patch lying flat in a face that was only trimmed there is part of that face.
+    let ones: HashSet<u32> = touched.iter().copied().filter(|v| bev.iter().filter(|e| e.contains(v)).count() == 1).collect();
+    let mut from: Vec<u32> = (0..m.faces.len() as u32).collect();
+    if !ones.is_empty() {
+        let ef = m.edge_faces();
+        for i in patches..m.faces.len() {
+            if !ones.contains(&origin[m.faces[i].v[0] as usize]) { continue; }
+            let n = m.face_normal(&m.faces[i]);
+            let near = |k: usize| m.faces[k].edges().filter_map(|(a, b)| ef.get(&ek(a, b))).flatten().map(|f| *f as usize).filter(|f| *f != k && n.dot(m.face_normal(&m.faces[*f])) > 0.99999).collect::<Vec<_>>();
+            // Fans reach the face through the triangles beside them.
+            let (mut seen, mut todo) = (vec![i], vec![i]);
+            while let Some(k) = todo.pop() { for f in near(k) { if f < kept { from[i] = f as u32; todo.clear(); break; } else if f >= patches && !seen.contains(&f) { seen.push(f); todo.push(f); } } }
+        }
+        let made: Vec<bool> = (0..m.faces.len()).map(|i| i >= kept && from[i] == i as u32).collect();
+        rejoin(m, &from);
+        let mut firsts = vec![false; from.len()]; from.iter().for_each(|f| firsts[*f as usize] = true);
+        let sel: Vec<usize> = (0..from.len()).filter(|i| firsts[*i]).map(|i| made[i]).enumerate().filter(|x| x.1).map(|x| x.0).collect();
+        // Every group with a trimmed face joins into it, so the rest keep their order.
+        if m.faces.len() == firsts.iter().filter(|x| **x).count() { clean(m); *s = Sel::from_faces(m, sel); return; }
+        let k = m.faces.len(); clean(m); *s = Sel::from_faces(m, (kept.min(k)..m.faces.len()).collect::<Vec<_>>()); return;
+    }
     let sel: Vec<usize> = (kept..m.faces.len()).collect();
     clean(m);
     *s = Sel::from_faces(m, sel);
@@ -1231,6 +1254,61 @@ pub fn dissolve(m: &mut Mesh, s: &mut Sel, mode: SelMode) {
     *s = Sel::from_verts(m, (0..sv.len()).filter(|i| sv[*i]).filter_map(|i| map[i]));
 }
 
+/// Puts faces that belong together, going by `from`, back into as few as possible. One with a hole keeps the cuts it needs.
+pub fn rejoin(m: &mut Mesh, from: &[u32]) {
+    let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, k) in from.iter().enumerate() { groups.entry(*k).or_default().push(i); }
+    let mut dead = vec![false; m.faces.len()];
+    let mut loosened = HashSet::new();
+    for g in groups.into_values().filter(|g| g.len() > 1) {
+        let mut l: Vec<Option<Vec<(u32, Vec2)>>> = g.iter().map(|i| Some(m.faces[*i].v.iter().copied().zip(m.faces[*i].uv.iter().copied()).collect())).collect();
+        let edges = |p: &[(u32, Vec2)]| -> Vec<(u32, u32)> { (0..p.len()).map(|i| (p[i].0, p[(i + 1) % p.len()].0)).collect() };
+        let mut owner: HashMap<(u32, u32), usize> = HashMap::new();
+        for (i, p) in l.iter().enumerate() { for e in edges(p.as_ref().unwrap()) { owner.insert(e, i); } }
+        for i in 0..l.len() {
+            let Some(mut p) = l[i].take() else { continue };
+            let mut no: HashSet<usize> = HashSet::new();
+            while let Some((j, q)) = edges(&p).into_iter().find_map(|(a, b)| { let j = *owner.get(&(b, a))?; if j == i || no.contains(&j) { return None; } let q = l[j].as_ref().and_then(|o| one_of(&p, o)); if q.is_none() { no.insert(j); } q.map(|q| (j, q)) }) {
+                p = q;
+                l[j] = None;
+                dead[g[j]] = true;
+                for e in edges(&p) { owner.insert(e, i); }
+                // What didn't fit before may fit now.
+                no.clear();
+            }
+            l[i] = Some(p);
+        }
+        for (i, p) in g.iter().zip(l) { let Some(p) = p else { continue }; let f = &mut m.faces[*i]; if f.v.len() != p.len() || !f.v.iter().zip(&p).all(|x| *x.0 == x.1.0) { f.v = p.iter().map(|x| x.0).collect(); f.uv = p.iter().map(|x| x.1).collect(); loosened.extend(p.iter().map(|x| x.0)); } }
+    }
+    let mut i = 0;
+    m.faces.retain(|_| { i += 1; !dead[i - 1] });
+    // Points left halfway along straight edges say nothing about the shape.
+    let nb = m.neighbors();
+    let idle: HashSet<u32> = loosened.into_iter().filter(|v| { let n = &nb[*v as usize]; n.len() == 2 && { let p = m.pos[*v as usize]; let (a, b) = ((m.pos[n[0] as usize] - p).normalize_or_zero(), (m.pos[n[1] as usize] - p).normalize_or_zero()); a.dot(b) < -0.999999 } }).collect();
+    if idle.is_empty() { return; }
+    let keep: HashSet<u32> = m.faces.iter().filter(|f| f.v.iter().filter(|v| !idle.contains(v)).count() < 3).flat_map(|f| f.v.to_vec()).collect();
+    for f in &mut m.faces { if f.v.iter().any(|v| idle.contains(v) && !keep.contains(v)) { let l: Vec<(u32, Vec2)> = f.v.iter().copied().zip(f.uv.iter().copied()).filter(|x| !idle.contains(&x.0) || keep.contains(&x.0)).collect(); f.v = l.iter().map(|x| x.0).collect(); f.uv = l.iter().map(|x| x.1).collect(); } }
+}
+/// Two polygons as one, if that has a single outline without touching itself.
+fn one_of(a: &[(u32, Vec2)], b: &[(u32, Vec2)]) -> Option<Vec<(u32, Vec2)>> {
+    let e = |l: &[(u32, Vec2)]| -> Vec<(u32, u32)> { (0..l.len()).map(|i| (l[i].0, l[(i + 1) % l.len()].0)).collect() };
+    let (ea, eb) = (e(a), e(b));
+    let (sa, sb): (HashSet<_>, HashSet<_>) = (ea.iter().copied().collect(), eb.iter().copied().collect());
+    let mut next: HashMap<u32, (u32, Vec2)> = HashMap::with_capacity(a.len() + b.len());
+    for (l, p, o) in [(&ea, a, &sb), (&eb, b, &sa)] { for (x, q) in l.iter().zip(p) { if !o.contains(&(x.1, x.0)) && next.insert(x.0, (x.1, q.1)).is_some() { return None; } } }
+    let n = next.len();
+    if n < 3 || n == a.len() + b.len() { return None; }
+    let st = *a.iter().map(|x| &x.0).find(|x| next.contains_key(x))?;
+    let (mut c, mut out) = (st, Vec::with_capacity(n));
+    loop {
+        let (to, uv) = next.remove(&c)?;
+        out.push((c, uv));
+        c = to;
+        if c == st { break; }
+    }
+    (out.len() == n).then_some(out)
+}
+
 /// Join flat neighbouring faces everywhere (limited dissolve).
 pub fn dissolve_limited(m: &mut Mesh, s: &mut Sel, angle: f32) {
     let ef = m.edge_faces();
@@ -1443,7 +1521,7 @@ pub fn duplicate(m: &mut Mesh, s: &mut Sel) {
 
 /// Cut the selected faces out into their own mesh.
 pub fn separate(m: &mut Mesh, s: &mut Sel) -> Mesh {
-    let mut out = Mesh { pos: m.pos.clone(), faces: vec![], loose: vec![] };
+    let mut out = Mesh { pos: m.pos.clone(), crease: m.crease.clone(), ..Default::default() };
     out.faces = s.faces().into_iter().map(|f| m.faces[f].clone()).collect();
     out.compact(&|_| false);
     let mut i = 0;
@@ -1721,7 +1799,7 @@ mod t {
         assert!(grid_fill(&mut m, &mut s));
         m.check();
         assert_eq!(m.faces.len(), 16);
-        let mut m = Mesh { pos: vec![Vec3::new(1., 0., -1.), Vec3::new(1., 0., 1.)], faces: vec![], loose: vec![[0, 1]] };
+        let mut m = Mesh { pos: vec![Vec3::new(1., 0., -1.), Vec3::new(1., 0., 1.)], loose: vec![[0, 1]], ..Default::default() };
         let mut s = Sel::all(&m);
         spin(&mut m, &mut s, Vec3::ZERO, Vec3::Z, std::f32::consts::TAU, 16, 0.0);
         assert_eq!((m.pos.len(), m.faces.len()), (32, 16));

@@ -45,6 +45,9 @@ pub struct Mesh {
     pub faces: Vec<Face>,
     #[serde(default)]
     pub loose: Vec<Edge>,
+    /// Edges that subdivision keeps sharp, from 0 to 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crease: Vec<(Edge, f32)>,
 }
 
 impl Mesh {
@@ -221,6 +224,7 @@ impl Mesh {
         for e in &mut self.loose {
             *e = ek(map[e[0] as usize].unwrap(), map[e[1] as usize].unwrap());
         }
+        self.crease = self.crease.iter().filter_map(|(e, w)| Some((ek((*map.get(e[0] as usize)?)?, (*map.get(e[1] as usize)?)?), *w))).collect();
         map
     }
     /// Remap vertices, removing collapsed corners and degenerate faces.
@@ -250,6 +254,8 @@ impl Mesh {
             *e = ek(map[e[0] as usize], map[e[1] as usize]);
         }
         self.loose.retain(|e| e[0] != e[1]);
+        self.crease.iter_mut().for_each(|(e, _)| *e = ek(map[e[0] as usize], map[e[1] as usize]));
+        self.crease.retain(|(e, _)| e[0] != e[1]);
     }
     /// Merge vertices closer than `d`. `only` restricts which vertices may merge.
     pub fn weld(&mut self, d: f32, only: Option<&[bool]>) -> usize {
@@ -304,6 +310,7 @@ impl Mesh {
             f
         }));
         self.loose.extend(o.loose.iter().map(|e| [e[0] + b, e[1] + b]));
+        self.crease.extend(o.crease.iter().map(|(e, w)| ([e[0] + b, e[1] + b], *w)));
     }
     pub fn transform(&mut self, m: glam::Mat4) {
         self.pos.iter_mut().for_each(|p| *p = m.transform_point3(*p));
@@ -312,7 +319,7 @@ impl Mesh {
         }
     }
     pub fn triangulated(&self) -> Mesh {
-        let mut m = Mesh { pos: self.pos.clone(), faces: Vec::with_capacity(self.tri_count()), loose: self.loose.clone() };
+        let mut m = Mesh { pos: self.pos.clone(), faces: Vec::with_capacity(self.tri_count()), loose: self.loose.clone(), crease: self.crease.clone() };
         for f in &self.faces {
             if f.v.len() == 3 {
                 m.faces.push(f.clone());

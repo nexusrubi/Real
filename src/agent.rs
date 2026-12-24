@@ -9,7 +9,7 @@ use std::sync::Arc;
 pub enum Out { Text(String), Shot, /** A picture in base64. */ Pic(String, String), /** The answer comes later. */ Later(std::sync::mpsc::Receiver<R<Done>>) }
 /// Slow work, finished on another thread.
 pub struct Done { pub text: String, pub image: Option<String>, pub what: Made }
-pub enum Made { Film(Vec<u8>, Ref), Reference(Ref), /** A sound to finish with the recordings it needs. */ Sound(Value, Vec<crate::clips::Clip>), Text }
+pub enum Made { Film(Vec<u8>, Ref), Reference(Ref), /** A sound to finish with the recordings it needs. */ Sound(Value, Vec<crate::clips::Clip>), /** What a script made, and how it was called. */ Scene(Box<crate::py::Made>, Value), Text }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -66,6 +66,16 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
             let t = perform(ed, &l, "Script step")? + said.as_str();
             glance(ed, args, t)
         }
+        "python" => {
+            let code = args["code"].as_str().ok_or("python needs code")?;
+            let rx = crate::py::run(code.into(), ed.scene.resting());
+            let (tx, out) = std::sync::mpsc::channel();
+            let a = json!({ "look": args["look"] });
+            std::thread::spawn(move || { let r = rx.recv().unwrap_or_else(|_| Err("Python stopped working. Try again.".into())); let _ = tx.send(r.map(|m| Done { text: String::new(), image: None, what: Made::Scene(Box::new(m), a) })); });
+            Ok(Out::Later(out))
+        }
+        "proportions" => Ok(Out::Text(crate::proportions::get(args["thing"].as_str().ok_or("proportions needs a thing")?)?.to_string())),
+        "blueprint" => { let only = match args["object"].as_str() { Some(n) => Some(find(ed, &Some(n.into()))?), None => None }; let (t, i) = craft::blueprint(ed, only)?; Ok(Out::Pic(t, jpeg_of(&i, 1500)?)) }
         "check_model" => Ok(Out::Text(craft::check(ed, 8.0).to_string())),
         "redo" => { ed.redo(); Ok(Out::Text(ed.toast.last().map(|t| t.0.clone()).unwrap_or_default())) }
         "look_around" => {
@@ -100,6 +110,26 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
     }
 }
 
+/// Takes over what a script made, as one step to undo, and shows it.
+pub fn python_now(ed: &mut Editor, m: &crate::py::Made, args: &Value) -> R<Done> {
+    let (was, at) = (ed.anim, ed.at);
+    let empty = ed.scene.objects.is_empty();
+    ed.leave_anim();
+    let done = ed.atomic("AI Python", |ed| { let l = crate::py::adopt(&mut ed.scene, m); ed.sel = m.active.into_iter().filter(|a| l.contains(a)).collect(); Ok(l) })?;
+    let list = |l: &[&str]| { let more = l.len().saturating_sub(40); let mut s = l[..l.len().min(40)].join(", "); if more > 0 { s += &format!(" and {more} more"); } s };
+    let names: Vec<&str> = done.iter().filter_map(|i| ed.scene.get(*i)).map(|o| o.name.as_str()).collect();
+    let mut t = if names.is_empty() && m.gone.is_empty() { "The script ran and changed nothing in the scene.".to_string() } else { format!("Changed: {}.", if names.is_empty() { "nothing".into() } else { list(&names) }) };
+    if !m.gone.is_empty() { t += &format!(" Removed: {}.", list(&m.from.iter().filter(|o| m.gone.contains(&o.id)).map(|o| o.name.as_str()).collect::<Vec<_>>())); }
+    let moves = done.iter().any(|i| ed.scene.get(*i).is_some_and(|o| !o.keys.is_empty()));
+    if let Some((a, b)) = ed.scene.bounds(&|o| o.visible && !o.soft() && (done.is_empty() || done.contains(&o.id))) { let d = b - a; t += &format!("\nSize of it: {:.2} wide (X), {:.2} deep (Y), {:.2} high (Z), from z {:.2} to {:.2}.", d.x, d.y, d.z, a.z, b.z); }
+    if !m.said.trim().is_empty() { t += &format!("\nPrinted:\n{}", m.said.trim()); }
+    if !m.steps.is_empty() { match perform(ed, &m.steps, "real step") { Ok(s) => t += &format!("\n{s}"), Err(e) => t += &format!("\nThe rest of the script stands, but a step for Real didn't work. {e}") } }
+    if moves { ed.enter_anim(); ed.seek(0.0); ed.play = true; } else if was && !ed.anim && ed.mode == Mode::Object { ed.enter_anim(); ed.seek(at); }
+    if empty { ed.frame_all(); }
+    ed.say("AI changed the scene");
+    let (text, image) = match glance(ed, args, t)? { Out::Pic(t, i) => (t, Some(i)), Out::Text(t) => (t, None), _ => unreachable!() };
+    Ok(Done { text, image, what: Made::Text })
+}
 /// What was just made, seen from two sides and checked, so an AI needn't ask for either.
 fn glance(ed: &mut Editor, args: &Value, t: String) -> R<Out> {
     if args["look"] == false || ed.scene.objects.is_empty() { return Ok(Out::Text(t)); }

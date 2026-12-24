@@ -25,6 +25,14 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 getrandom = "0.3"
 openh264 = "0.9.10"
 rhai = { version = "1", default-features = false, features = ["std", "sync", "no_module", "no_custom_syntax", "no_time"] }
+# Python for AI scripts, without files, network or its large standard library.
+rustpython-vm = { version = "0.6", default-features = false, features = ["compiler", "gc"] }
+# Newer ones changed in ways rustpython 0.6 doesn't build with.
+rustpython-ruff_python_ast = "=0.16.5"
+rustpython-ruff_python_parser = "=0.16.5"
+rustpython-ruff_python_trivia = "=0.16.5"
+rustpython-ruff_source_file = "=0.16.5"
+rustpython-ruff_text_size = "=0.16.5"
 ttf-parser = "0.25"
 earcutr = "0.4"
 base64 = "0.22"
