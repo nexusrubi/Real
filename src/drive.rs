@@ -422,4 +422,19 @@ mod t {
         if let Ok(p) = std::env::var("CAR") { let s = Scene::load(std::path::Path::new(&p)).unwrap(); std::fs::write(std::env::var("OUT").unwrap(), luau(&s).unwrap()).unwrap(); let l: String = s.objects.iter().filter_map(|o| { let (a, b) = box_of(&s, o)?; let (m, d) = ((a + b) * 0.5, b - a); Some(format!("{{{:?},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}}},", o.name, m.x, m.y, m.z, d.x, d.y, d.z)) }).collect(); std::fs::write(std::env::var("NAMES").unwrap(), format!("{{{l}}}")).unwrap(); }
         s.car = None; assert!(luau(&s).is_err());
     }
+    #[test]
+    fn big_skins_go_out_in_pieces_roblox_takes() {
+        let mut s = cart(); let id = s.car.as_ref().unwrap().body;
+        let mut m = Mesh::default(); let n = 150u32;
+        for y in 0..=n { for x in 0..=n { m.pos.push(Vec3::new(x as f32 * 0.01, y as f32 * 0.01, (x as f32 * 0.1).sin() * 0.05)); } }
+        for y in 0..n { for x in 0..n { let a = y * (n + 1) + x; let mut f = Face::new(&[a, a + 1, a + n + 2, a + n + 1]); f.smooth = true; m.faces.push(f); } }
+        let had = m.tri_count(); s.get_mut(id).unwrap().mesh = Arc::new(m);
+        let p = std::env::temp_dir().join(format!("real-pieces-{}.glb", std::process::id()));
+        crate::io::export(&s, &p, crate::io::Fmt::Glb, &Default::default()).unwrap();
+        let l = crate::io::import(&p).unwrap(); let _ = std::fs::remove_file(&p);
+        let b: Vec<&Object> = l.iter().filter(|o| o.name.starts_with("Body")).collect();
+        assert_eq!(b.len(), 3); assert!(b.iter().all(|o| o.mesh.tri_count() <= 20_000)); assert_eq!(b.iter().map(|o| o.mesh.tri_count()).sum::<usize>(), had);
+        let mid = |o: &Object| box_of(&s, o).unwrap(); let (lo, hi) = b.iter().map(|o| mid(o)).fold((Vec3::MAX, Vec3::MIN), |a, x| (a.0.min(x.0), a.1.max(x.1)));
+        let was = box_of(&s, s.get(id).unwrap()).unwrap(); assert!(lo.distance(was.0) < 1e-3 && hi.distance(was.1) < 1e-3, "{lo} {hi} {was:?}");
+    }
 }

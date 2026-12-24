@@ -30,7 +30,8 @@ local model = script.Parent
 assert(model and model:IsA("Model"), "Put this script inside the car's model")
 
 local function plain(s: string): string
-	return (string.gsub(string.lower(s), "[^%w]", ""))
+	local t = string.gsub(string.lower(s), "[^%w]", "")
+	return (string.gsub(t, "piece%d+$", "")) -- big parts come in pieces
 end
 local owner = {}
 for i, w in Wheels do

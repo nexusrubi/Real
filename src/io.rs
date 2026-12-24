@@ -81,6 +81,8 @@ fn glb(sc: &Scene, it: &[Item], lamps: &[&Object], k: f32) -> Res<Vec<u8>> {
     let (mut views, mut acc, mut meshes, mut nodes, mut mats, mut imgs, mut texs) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     let mut texmap: HashMap<u64, usize> = HashMap::new();
     let mut view = |bin: &mut Vec<u8>, d: &[u8], target: Option<u32>| { while bin.len() % 4 != 0 { bin.push(0); } let mut v = json!({"buffer":0,"byteOffset":bin.len(),"byteLength":d.len()}); if let Some(t) = target { v["target"] = json!(t); } bin.extend(d); views.push(v); views.len() - 1 };
+    const MOST: usize = 18_000;
+    let mut extra: Vec<(usize, String, serde_json::Value)> = vec![];
     for i in it {
         let base = mats.len();
         for m in &i.o.mats {
@@ -119,8 +121,17 @@ fn glb(sc: &Scene, it: &[Item], lamps: &[&Object], k: f32) -> Res<Vec<u8>> {
                 } }
             }
             if idx.is_empty() { continue; }
+            // Roblox takes no mesh of more than 20,000 triangles, so a big skin on a car goes in pieces that meet exactly.
+            let whole = sc.car.is_none() || idx.len() <= MOST * 3;
+            for (piece, idx) in if whole { vec![idx] } else { idx.chunks(MOST * 3).map(<[u32]>::to_vec).collect() }.into_iter().enumerate() {
+            let (p, n, u, idx, lo, hi) = if whole { (std::mem::take(&mut p), std::mem::take(&mut n), std::mem::take(&mut u), idx, lo, hi) } else {
+                let mut new: HashMap<u32, u32> = HashMap::new();
+                let (mut a, mut b, mut c, mut lo, mut hi) = (vec![], vec![], vec![], Vec3::MAX, Vec3::MIN);
+                let idx = idx.iter().map(|i| { let next = new.len() as u32; *new.entry(*i).or_insert_with(|| { let i = *i as usize; let q = Vec3::from_slice(&p[i * 3..]); (lo, hi) = (lo.min(q), hi.max(q)); a.extend(q.to_array()); b.extend_from_slice(&n[i * 3..i * 3 + 3]); c.extend_from_slice(&u[i * 2..i * 2 + 2]); next }) }).collect::<Vec<u32>>();
+                (a, b, c, idx, lo, hi)
+            };
             let by = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
-            let cnt = map.len();
+            let cnt = p.len() / 3;
             let (vp, vn, vu) = (view(&mut bin, &by(&p), Some(34962)), view(&mut bin, &by(&n), Some(34962)), view(&mut bin, &by(&u), Some(34962)));
             let vi = view(&mut bin, &idx.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>(), Some(34963));
             let b = acc.len();
@@ -130,7 +141,8 @@ fn glb(sc: &Scene, it: &[Item], lamps: &[&Object], k: f32) -> Res<Vec<u8>> {
             acc.push(json!({"bufferView":vi,"componentType":5125,"count":idx.len(),"type":"SCALAR"}));
             let mut pr = json!({"attributes":{"POSITION":b,"NORMAL":b+1,"TEXCOORD_0":b+2},"indices":b+3});
             if !i.o.mats.is_empty() { pr["material"] = json!(base + mi); }
-            prims.push(pr);
+            if piece == 0 { prims.push(pr); } else { extra.push((nodes.len(), format!("{} piece {}", i.o.name, piece + 1), pr)); }
+            }
         }
         meshes.push(json!({"name":i.o.name,"primitives":prims}));
         let q = i.o.quat();
@@ -146,6 +158,13 @@ fn glb(sc: &Scene, it: &[Item], lamps: &[&Object], k: f32) -> Res<Vec<u8>> {
         if l.kind == crate::light::Bulb::Spot { b["spot"] = json!({"innerConeAngle":l.angle.to_radians()*0.35,"outerConeAngle":l.angle.to_radians()*0.5}); }
         nodes.push(json!({"name":o.name,"translation":up(o.pos*k).to_array(),"rotation":aim(o.quat()).to_array(),"extensions":{"KHR_lights_punctual":{"light":bulbs.len()}}}));
         bulbs.push(b);
+    }
+    let roots = nodes.len();
+    for (of, name, pr) in extra {
+        meshes.push(json!({"name":name,"primitives":[pr]}));
+        nodes.push(json!({"name":name,"mesh":meshes.len()-1}));
+        let at = nodes.len() - 1;
+        match nodes[of].get_mut("children").and_then(|c| c.as_array_mut()) { Some(c) => c.push(json!(at)), None => nodes[of]["children"] = json!([at]) }
     }
     // Attached parts and easings have no equal in the format, so every moving object is recorded 30 times a second.
     let mut anim = None;
@@ -182,7 +201,7 @@ fn glb(sc: &Scene, it: &[Item], lamps: &[&Object], k: f32) -> Res<Vec<u8>> {
         }
     }
     while bin.len() % 4 != 0 { bin.push(0); }
-    let mut j = json!({"asset":{"version":"2.0","generator":"Real"},"scene":0,"scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>()}],"nodes":nodes,"meshes":meshes,"accessors":acc,"bufferViews":views,"buffers":[{"byteLength":bin.len()}]});
+    let mut j = json!({"asset":{"version":"2.0","generator":"Real"},"scene":0,"scenes":[{"nodes":(0..roots).collect::<Vec<_>>()}],"nodes":nodes,"meshes":meshes,"accessors":acc,"bufferViews":views,"buffers":[{"byteLength":bin.len()}]});
     if let Some(a) = anim { j["animations"] = a; }
     if !bulbs.is_empty() { j["extensionsUsed"] = json!(["KHR_lights_punctual"]); j["extensions"] = json!({"KHR_lights_punctual":{"lights":bulbs}}); }
     if !mats.is_empty() { j["materials"] = json!(mats); }
