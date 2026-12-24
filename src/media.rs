@@ -51,6 +51,7 @@ impl Media {
         for j in std::mem::take(&mut self.jobs) {
             let r = match j.rx.try_recv() { Ok(r) => r, Err(TryRecvError::Disconnected) => Err("Something went wrong while working on that".into()), Err(TryRecvError::Empty) => { let mut j = j; if j.at.elapsed().as_secs() >= 40 { if let Some(id) = j.id.take() { say.push((id, true, if j.film { "Still filming. Call record_video with check set to true in about 20 seconds to see it." } else { "Still working on it. Look again in a moment, with get_scene for a sound or see_reference for a picture." }.into(), None)); } } self.jobs.push(j); continue; } };
             let r = r.and_then(|d| match d.what { Made::Sound(a, c) => agent::sound_now(ed, &a, &c).map(|t| { if j.id.is_none() { ed.say("Sound added"); } Done { text: t, image: None, what: Made::Text } }), Made::Scene(m, a) => agent::python_now(ed, &m, &a), w => Ok(Done { what: w, ..d }) });
+            if r.is_err() { ed.live.stop(); }
             match r {
                 Ok(d) => {
                     match d.what {

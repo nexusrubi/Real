@@ -1,5 +1,5 @@
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod agent; mod anim; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
+mod agent; mod anim; mod live; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
 
@@ -756,6 +756,17 @@ impl App {
             y -= q.height() + 8.0;
             ctx.request_repaint();
         }
+        if ed.live.on() && !ed.live.title.is_empty() {
+            let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("live")));
+            let g = p.layout_no_wrap(format!("Building  {}", ed.live.title), font(13.0), TEXT);
+            let n = p.layout_no_wrap(format!("{} parts", ed.live.count), font(12.0), DIM);
+            let q = Rect::from_center_size(pos2(r.center().x, r.top() + 30.0), vec2(g.size().x + n.size().x + 58.0, 32.0));
+            p.add(cut(q, 9.0, BG, Stroke::new(1.0, Color32::from_rgb(64, 64, 70))));
+            p.circle_filled(q.left_center() + vec2(16.0, 0.0), 3.0 + (now as f32 * 6.0).sin().abs(), HOT);
+            let (a, b) = (q.left_center() + vec2(28.0, -g.size().y * 0.5), q.right_center() - vec2(n.size().x + 14.0, n.size().y * 0.5));
+            p.galley(a, g, TEXT);
+            p.galley(b, n, DIM);
+        }
         // Busy
         if let Some((n, _)) = self.jobs.first() {
             let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("busy")));
@@ -869,6 +880,8 @@ impl App {
         }
     }
 
+    /// Is the user looking at the scene?
+    fn watching(&self) -> bool { self.stage == Stage::Editor && !self.away.on && !self.ed.anim }
     /// Requests from ChatGPT, Claude, Gemini or any other AI, relayed by the user's Cloudflare Worker.
     fn agent(&mut self, ctx: &Context, now: f64) {
         if self.set.link_on && self.link.is_none() && !self.set.link_host.is_empty() { self.link = Some(link::Link::start(&self.set.link_host, &self.set.link_key, ctx.clone())); }
@@ -896,11 +909,13 @@ impl App {
                 self.media.reference(ctx, Some(q.id), name, move || if b.is_empty() { use base64::Engine; let d = d.unwrap_or_default(); base64::engine::general_purpose::STANDARD.decode(d.rsplit(',').next().unwrap_or("").trim()).map_err(|_| "data must be the file in base64".into()) } else { Ok(b) });
                 continue;
             }
+            let had = self.ed.have();
             let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::run(&mut self.ed, &q.tool, &q.args) };
             match r {
                 Ok(out @ (agent::Out::Text(_) | agent::Out::Pic(..))) => {
                     let (s, i) = match out { agent::Out::Pic(s, i) => (s, Some(i)), agent::Out::Text(s) => (s, None), _ => unreachable!() };
                     if !["get_scene", "check_model", "library", "look_around", "see_reference", "proportions", "blueprint", "find_sounds"].contains(&q.tool.as_str()) { self.away.done += 1; self.away.save = Some(std::time::SystemTime::now()); }
+                    if self.watching() && (q.tool == "build" || q.tool == "script") { self.ed.reveal(&had); }
                     if q.tool == "build" || q.tool == "script" || q.tool == "python" { self.ed.say("AI changed the scene"); }
                     self.reply(&q.id, true, s, i);
                 }
@@ -910,7 +925,12 @@ impl App {
                 Err(e) => self.reply(&q.id, false, e, None),
             }
         }
+        let on = self.watching();
+        live::ON.store(on, std::sync::atomic::Ordering::Relaxed);
+        if !on && self.ed.live.on() { self.ed.live.stop(); }
         for (id, ok, t, i) in self.media.poll(ctx, &mut self.ed) { self.reply(&id, ok, t, i); }
+        if on && self.ed.live.tick(now) { self.ed.keep_up(); }
+        if self.ed.live.on() { ctx.request_repaint(); } else if on && self.media.busy() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
         for c in std::mem::take(&mut self.ed.cues) { if !self.set.mute && !self.away.on { self.sound.tone(c); } }
         let Some(s) = &mut self.shot else { return };
         if !s.asked && now >= s.at { s.asked = true; s.at = now; ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default())); }

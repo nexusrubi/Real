@@ -149,6 +149,7 @@ def modifier_apply(modifier='', report=False, merge_customdata=True, single_user
     m = o.modifiers.get(modifier)
     if m is None: raise RuntimeError("%s has no modifier called '%s'. It has: %s" % (o.name, modifier, ', '.join(x.name for x in o.modifiers) or 'none'))
     b = bpy._step(o, m, o._bm()); _bake(o, b); o.modifiers.remove(m)
+    if _real.call('live', None): bpy._show(o)
 @_op('object')
 def convert(target='MESH', keep_original=False, **k):
     for o in context.selected_objects or [context._active]:

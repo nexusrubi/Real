@@ -369,6 +369,86 @@ pub fn blueprint(ed: &Editor, only: Option<u64>) -> Result<(String, egui::ColorI
     let m: Vec<String> = e.scene.objects.iter().filter(|o| o.visible && !o.soft()).filter_map(|o| { let (a, b) = e.scene.bounds(&|x| x.id == o.id)?; let c = (a + b) * 0.5; let s = b - a; Some((s.length(), format!("{}: size {:.2} x {:.2} x {:.2}, middle {:.2}, {:.2}, {:.2}", o.name, s.x, s.y, s.z, c.x, c.y, c.z))) }).collect::<Vec<_>>().into_iter().map(|x| x.1).take(60).collect();
     Ok((format!("Blueprint without perspective, all at one scale. Top left: right side, with Y across and Z up. Top right: front, X across and Z up. Bottom left: from above. Bottom right: left side. A grid line every {step:.dp$}, bright lines are zero.\nWhole: {:.2} wide (X), {:.2} deep (Y), {:.2} high (Z). Sizes are X x Y x Z.\n{}", d.x, d.y, d.z, m.join("\n")), sheet(&l, 2)))
 }
+/// The highest point along the length, near the middle of the width, and what stands on wheels.
+fn outline(ed: &Editor) -> Option<(Vec3, Vec3, Vec<f32>, Vec<(f32, f32, f32)>)> {
+    let l: Vec<_> = ed.scene.objects.iter().filter(|o| o.visible && !o.soft()).filter_map(|o| Some((o, ed.scene.bounds(&|x| x.id == o.id)?))).collect();
+    let (lo, hi) = l.iter().map(|x| x.1).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+    let d = hi - lo;
+    // Round things on the floor that are thinner than high are wheels.
+    let mut wheels: Vec<(f32, f32, f32)> = vec![];
+    for (_, (a, b)) in &l {
+        let s = *b - *a;
+        if s.z > d.z * 0.15 && s.z < d.z * 0.75 && (s.y / s.z - 1.0).abs() < 0.08 && s.x < s.z * 0.8 && a.z < lo.z + d.z * 0.04 {
+            let c = (*a + *b) * 0.5;
+            match wheels.iter_mut().find(|w| (w.0 - c.y).abs() < s.z * 0.3 && (w.1 - c.x).abs() < s.z * 0.5) { Some(w) => if s.z < w.2 { *w = (c.y, c.x, s.z) }, None => wheels.push((c.y, c.x, s.z)) }
+        }
+    }
+    let n = 400;
+    let mut top = vec![lo.z; n];
+    let bin = d.y.max(1e-6) / n as f32;
+    let mid = (lo.x + hi.x) * 0.5;
+    for (o, (a, b)) in &l {
+        if (*b - *a).max_element() < d.y * 0.04 || a.x > mid + d.x * 0.2 || b.x < mid - d.x * 0.2 { continue; }
+        let (m, e) = (o.mat(), ed.scene.eval(o));
+        for f in &e.faces { for t in e.triangulate_face(f) {
+            let p = t.map(|i| m.transform_point3(e.pos[f.v[i] as usize]));
+            if p.iter().all(|p| p.x - mid > d.x * 0.2) || p.iter().all(|p| mid - p.x > d.x * 0.2) { continue; }
+            for k in 0..3 {
+                let (q, r) = (p[k], p[(k + 1) % 3]);
+                let (q, r) = if q.y < r.y { (q, r) } else { (r, q) };
+                for i in ((q.y - lo.y) / bin) as usize..=(((r.y - lo.y) / bin) as usize).min(n - 1) {
+                    let y = (lo.y + (i as f32 + 0.5) * bin).clamp(q.y, r.y);
+                    top[i] = top[i].max(q.z + (r.z - q.z) * if r.y - q.y > 1e-6 { (y - q.y) / (r.y - q.y) } else { 1.0 });
+                }
+            }
+        } }
+    }
+    Some((lo, hi, top, wheels))
+}
+/// Measures the scene the way the table does and says what differs from the real thing.
+pub fn compare(ed: &Editor, thing: &str) -> Result<String, String> {
+    let want = crate::proportions::get(thing)?;
+    let name = want["thing"].as_str().unwrap_or(thing).to_string();
+    let (lo, hi, top, mut w) = outline(ed).ok_or("there is nothing to measure yet")?;
+    let (d, n) = (hi - lo, top.len());
+    let mut l: Vec<(&str, f32)> = vec![("length", d.y), ("height", d.z)];
+    let real = |k: &str| want["size"][k].as_f64().map(|v| v as f32);
+    if real("wheelbase").is_none() { l.push(("width", d.x)); }
+    w.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let (Some(a), Some(b), Some(_)) = (w.first(), w.last(), real("wheelbase")) {
+        if b.0 - a.0 > a.2 {
+            l.extend([("wheelbase", b.0 - a.0), ("tire_diameter", b.2), ("front_overhang", a.0 - lo.y), ("rear_overhang", hi.y - b.0)]);
+            if let Some(o) = w.iter().find(|x| (x.0 - a.0).abs() < 0.1 && (x.1 - a.1).abs() > a.2) { l.push(("track_width", (o.1 - a.1).abs())); }
+        }
+        // The windshield: from the roof forward and down until it gets flat.
+        let roof = top[n / 4..n * 3 / 4].iter().copied().fold(f32::MIN, f32::max);
+        let bin = d.y / n as f32;
+        if let Some(t) = top.iter().position(|z| *z > lo.z + (roof - lo.z) * 0.945) {
+            let s = (n / 80).max(1);
+            let mut i = t;
+            while i > s && (top[i] - top[i - s]) / (s as f32 * bin) > 0.22 { i -= 1; }
+            if t - i > s * 2 { l.extend([("windshield_base_from_front", (i as f32 - s as f32 * 0.5).max(0.0) * bin), ("windshield_top_from_front", t as f32 * bin), ("hood_rear_edge_z", top[i.saturating_sub(s)] - lo.z)]); }
+        }
+    }
+    let long = real("length").unwrap_or(1.0).max(real("height").unwrap_or(0.0));
+    // A model of another size is fine as long as its parts fit each other.
+    let k = if real("wheelbase").is_some() { d.y / real("length").unwrap_or(d.y) } else { d.z / real("height").unwrap_or(d.z) };
+    let k = if (k - 1.0).abs() < 0.12 { 1.0 } else { k };
+    let mut bad: Vec<(f32, String)> = l.iter().filter_map(|(n, v)| {
+        let r = real(n)? * k;
+        let off = v - r;
+        if off.abs() < (r * 0.05).max(long * k * 0.012) { return None; }
+        let how = match (*n, off > 0.0) {
+            ("windshield_base_from_front", true) => " The hood is too long: move the windshield, cabin and front doors forward.", ("windshield_base_from_front", false) => " The hood is too short: move the windshield and cabin back.",
+            ("front_overhang", true) => " Too much sticks out ahead of the front wheels.", ("rear_overhang", true) => " Too much sticks out behind the rear wheels.", ("wheelbase", true) => " The wheels are too far apart.", ("wheelbase", false) => " The wheels are too close together.",
+            ("tire_diameter", true) => " The wheels are too big.", ("tire_diameter", false) => " The wheels are too small.", ("windshield_top_from_front", true) => " The roof begins too far back.", ("windshield_top_from_front", false) => " The roof begins too far forward.", _ => "",
+        };
+        Some((off.abs() / r, format!("{n} is {v:.2}, real is {r:.2}, so {:.2} too {}.{how}", off.abs(), if off > 0.0 { "much" } else { "little" })))
+    }).collect();
+    bad.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let all = l.iter().map(|(n, v)| format!("{n} {v:.2}")).collect::<Vec<_>>().join(", ");
+    Ok(if bad.is_empty() { format!("Compared with a real {name}: the proportions fit. Measured: {all}.") } else { format!("Compared with a real {name}, fix these first:\n- {}\nMeasured: {all}.", bad.into_iter().map(|b| b.1).collect::<Vec<_>>().join("\n- ")) })
+}
 /// Moves closer or further until everything just fits, seen from each of `yaws`.
 pub fn fit(e: &mut Editor, only: Option<u64>, aspect: f32, yaws: &[f32]) {
     let mut p: Vec<Vec3> = vec![];

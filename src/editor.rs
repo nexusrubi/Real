@@ -120,6 +120,12 @@ pub struct Editor {
     pub dirty: bool,
     pub toast: Vec<(String, bool, f64)>,
     pub now: f64,
+    /// The last script an AI sent, and whether what it made stands in the scene.
+    pub script: (String, bool),
+    /// What an AI is building right now.
+    pub live: crate::live::Live,
+    /// Whether the view still moves along with what an AI builds. It stops once the user turns it.
+    pub along: Option<Camera>,
     /// In the VFX studio.
     pub vfx: bool,
     /// The effects clock, in seconds.
@@ -148,7 +154,7 @@ impl Editor {
         Editor {
             sel: scene.objects.last().map(|o| o.id).into_iter().collect(), scene, mode: Mode::Object, smode: SelMode::Vert, esel: Sel::default(), undo: vec![], redo: vec![], last: None, modal: None, tool: Tool::Move,
             cam: Camera::default(), shading: Shading::Material, xray: false, wire: false, grid: true, checker: false, snap: false, snap_vert: false, snap_step: 0.25, pivot: Pivot::Median, local: false, prop_edit: false, prop_r: 1.0, cursor: Vec3::ZERO,
-            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cues: vec![], going: Default::default(), tones: vec![], bent: Default::default(), told: vec![], cache: HashMap::new(), ver: 1, ov: None,
+            brush: Brush::Draw, brush_r: 0.4, brush_s: 0.5, sym: true, mask: vec![], mask_ver: 0, stroke: None, path: None, dirty: false, toast: vec![], now: 0.0, script: Default::default(), live: Default::default(), along: None, vfx: false, fx_t: 0.0, fx_play: true, anim: false, play: false, at: 0.0, cues: vec![], going: Default::default(), tones: vec![], bent: Default::default(), told: vec![], cache: HashMap::new(), ver: 1, ov: None,
         }
     }
     pub fn say(&mut self, s: impl Into<String>) { self.toast.push((s.into(), false, self.now)); }
@@ -179,6 +185,8 @@ impl Editor {
         r
     }
     pub fn push(&mut self, name: &str) { let s = self.snapshot(); self.commit(name, s); }
+    /// The scene as it was before the last script, if nothing happened since.
+    pub fn before_script(&self) -> Option<Scene> { self.undo.last().filter(|u| u.0 == "AI Python" && self.redo.is_empty()).map(|u| u.1.scene.resting()) }
     pub fn undo(&mut self) {
         if self.modal.is_some() { return self.cancel(); }
         match self.undo.pop() { Some((n, s)) => { let c = self.snapshot(); self.redo.push((n.clone(), c)); self.restore(s); self.last = None; self.dirty = true; self.say(format!("Undid {n}")); } None => self.say("Nothing to undo") }
@@ -868,11 +876,27 @@ impl Editor {
         self.tones.push((s.clone(), t.clone()));
         t
     }
+    /// The objects and shapes there are, to find out later what is new.
+    pub fn have(&self) -> std::collections::HashMap<u64, usize> { self.scene.objects.iter().map(|o| (o.id, Arc::as_ptr(&o.mesh) as usize)).collect() }
+    /// Lets the parts that weren't there before appear one by one.
+    pub fn reveal(&mut self, had: &std::collections::HashMap<u64, usize>) {
+        let l: Vec<_> = self.scene.objects.iter().filter(|o| o.visible && !o.soft() && !had.contains_key(&o.id)).map(|o| (o.id, o.name.clone())).collect();
+        self.live.done(&l);
+    }
+    /// Keeps what is being built in view until the user takes over.
+    pub fn keep_up(&mut self) {
+        if self.along.is_none() && self.scene.objects.is_empty() { self.along = Some(self.cam); }
+        let Some(was) = self.along else { return };
+        if (was.yaw - self.cam.yaw).abs() + (was.pitch - self.cam.pitch).abs() > 1e-3 { self.along = None; return; }
+        let b = |o: &Object| { let (a, b) = o.mesh.bounds(); let m = o.mat(); (0..8).map(|i| m.transform_point3(Vec3::new(if i & 1 > 0 { a.x } else { b.x }, if i & 2 > 0 { a.y } else { b.y }, if i & 4 > 0 { a.z } else { b.z }))).fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p))) };
+        let l = self.live.parts.iter().filter(|o| !o.mesh.pos.is_empty()).map(b).reduce(|x, y| (x.0.min(y.0), x.1.max(y.1)));
+        if let Some((a, b)) = l { self.cam.frame(a, b); self.along = Some(self.cam); }
+    }
     pub fn frame(&mut self) -> Frame {
         let edit_id = (self.mode != Mode::Object).then(|| self.sel.last().copied()).flatten();
         let mut objs = vec![];
-        for o in self.scene.objects.iter().filter(|o| o.visible) {
-            if o.soft() { continue; }
+        for o in self.scene.objects.iter().chain(&self.live.parts).filter(|o| o.visible) {
+            if o.soft() || self.live.hides(o.id) { continue; }
             let lines = self.shading == Shading::Wire || self.wire || o.mesh.faces.is_empty();
             let deps: Vec<(Arc<Mesh>, Mat4)> = o.mods.iter().filter_map(|m| if let Mod::Boolean { target: Some(t), .. } = m.m { self.scene.get(t) } else { None }).flat_map(|t| std::iter::once((t.mesh.clone(), o.mat().inverse() * t.mat())).chain(t.mods.iter().filter_map(|m| if let Mod::Boolean { target: Some(t), .. } = m.m { self.scene.get(t) } else { None }).map(|t| (t.mesh.clone(), t.mat())))).collect();
             let sculpting = self.mode == Mode::Sculpt && edit_id == Some(o.id);
@@ -887,6 +911,13 @@ impl Editor {
                 self.cache.insert(o.id, Cached { mesh: o.mesh.clone(), mods: o.mods.clone(), angle: o.smooth_angle, deps, lines, mask, bb: eval.bounds(), eval, geo: Arc::new(g), ver: self.ver });
             }
             let c = &self.cache[&o.id];
+            let k = self.live.grown(o.id);
+            if k < 1.0 {
+                let up = o.mat().transpose().transform_vector3(Vec3::Z);
+                self.ver += 1;
+                objs.push(DrawObj { id: o.id, ver: self.ver, model: o.mat(), geo: Some(Arc::new(geo(&crate::live::part(&c.eval, up, k), o.smooth_angle, None, false))), mats: o.mats.clone(), selected: false, active: false, wire: true, bb: c.bb });
+                continue;
+            }
             if let (Some(k), false) = (&o.skin, lines) {
                 if let Some(m) = crate::rig::moves(&self.scene, o, k) {
                     let b = match self.bent.get_mut(&o.id) { Some(b) if Arc::ptr_eq(&b.geo, &c.geo) && b.skin == *k => b, _ => { let b = Bent { geo: c.geo.clone(), skin: k.clone(), at: crate::rig::corners(&c.eval), ties: k.weigh(&c.eval), pose: vec![], out: c.geo.clone(), bb: c.bb, ver: 0 }; self.bent.insert(o.id, b); self.bent.get_mut(&o.id).unwrap() } };
@@ -897,7 +928,7 @@ impl Editor {
             }
             objs.push(DrawObj { id: o.id, ver: c.ver, model: o.mat(), geo: Some(c.geo.clone()), mats: o.mats.clone(), selected: self.sel.contains(&o.id), active: self.sel.last() == Some(&o.id), wire: self.wire, bb: c.bb });
         }
-        let ids: std::collections::HashSet<u64> = self.scene.objects.iter().map(|o| o.id).collect();
+        let ids: std::collections::HashSet<u64> = self.scene.objects.iter().chain(&self.live.parts).map(|o| o.id).collect();
         self.cache.retain(|k, _| ids.contains(k));
         self.bent.retain(|k, _| ids.contains(k));
         let overlay = if self.mode == Mode::Edit { self.overlay() } else { Arc::default() };

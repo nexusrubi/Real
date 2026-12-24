@@ -863,12 +863,24 @@ class _Eval:
     def to_mesh_clear(self): self.__dict__['_m'] = None
 
 # ---------------------------------------------------------------- Collections, scene and context
+_made = []
+def _show(o):
+    # Lets the user see a part as soon as it is there. Never gets in the way of the script.
+    if not o._colls or o.type not in ('MESH', 'CURVE', 'FONT'): return
+    try:
+        l, q, s = o.matrix_world.decompose(); a = getattr(o.data, '_angle', None)
+        _real.call('show', {'key': id(o), 'name': o.name, 'at': l, 'rot': q.to_euler('XYZ'), 'scale': s, 'mesh': (o.data._b() if o.type == 'MESH' else o._bm())._flat(), 'mats': [x._look() if x else {'name': 'Material', 'color': [.8, .8, .8, 1], 'metallic': 0, 'roughness': .5, 'emission': 0} for x in o.data.materials], 'angle': a if a is not None else o._smooth})
+    except Exception: pass
+def _watch(o):
+    if not _real.call('live', None): return
+    l = _made[:]; _made[:] = [o]
+    for x in l: _show(x)
 class _Members:
     def __init__(self, c): self._c, self._l = c, []
     def link(self, o):
         if any(x is o for x in self._l): raise RuntimeError("Object '%s' already in collection '%s'" % (o.name, self._c.name))
         self._l.append(o)
-        if isinstance(o, Object): o._colls.append(self._c)
+        if isinstance(o, Object): o._colls.append(self._c); _watch(o)
     def unlink(self, o):
         self._l = [x for x in self._l if x is not o]
         if isinstance(o, Object): o._colls = [c for c in o._colls if c is not self._c]

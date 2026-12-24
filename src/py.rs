@@ -14,10 +14,10 @@ const LONGEST: u64 = 60;
 const FILES: [(&str, &str); 7] = [("base", include_str!("py/base.py")), ("mathutils", include_str!("py/mathutils.py")), ("bmesh", include_str!("py/bmesh.py")), ("bpy", include_str!("py/bpy.py")), ("bpy_ops", include_str!("py/bpy_ops.py")), ("real", include_str!("py/real.py")), ("end", include_str!("py/end.py"))];
 
 /// What a script left behind.
-pub struct Made { pub objects: Vec<Object>, pub gone: Vec<u64>, pub steps: Vec<Value>, pub said: String, pub active: Option<u64>, pub length: Option<u32>, pub sky: Option<crate::light::Sky>, /** The scene it started from. */ pub from: Vec<Object> }
+pub struct Made { pub objects: Vec<Object>, pub gone: Vec<u64>, pub steps: Vec<Value>, pub said: String, pub active: Option<u64>, pub length: Option<u32>, pub sky: Option<crate::light::Sky>, /** The scene it started from. */ pub from: Vec<Object>, /** What the script looked up the measurements of. */ pub thing: Option<String> }
 
 #[derive(Default)]
-struct Desk { scene: Scene, said: String, out: Option<Value>, skins: Vec<Skin> }
+struct Desk { thing: Option<String>, scene: Scene, said: String, out: Option<Value>, skins: Vec<Skin> }
 /// Triangles of a shape, the way their face looks and its number, kept for shooting many rays at it.
 type Skin = Vec<([Vec3; 3], Vec3, usize)>;
 thread_local! { static DESK: RefCell<Desk> = RefCell::default(); }
@@ -155,7 +155,20 @@ fn native(name: &str, mut a: Value) -> R<Value> {
         }
         "near" => { let m = take(&mut a, "mesh")?; let l: Vec<Vec3> = serde_json::from_value(a["at"].take()).map_err(bad)?; json!(l.iter().map(|p| nearest(&m, *p).map(|(q, f)| json!([q, m.face_normal(&m.faces[f]), f, q.distance(*p)]))).collect::<Vec<_>>()) }
         "blobs" => { let l: Vec<crate::forge::Blob> = serde_json::from_value(a["shapes"].take()).map_err(bad)?; let (m, _) = crate::forge::sculpt(&l, num(&a, "blend", 0.3), num(&a, "detail", 60.0) as u32, 0.0, 1.0, 1, &crate::forge::Coat { base: "#CCCCCC".into(), soft: None, fur: 0.0, scales: 0.0, count: None, comb: Vec3::Y })?; serde_json::to_value(flat(&m)).map_err(bad)? }
-        "proportions" => crate::proportions::get(a.as_str().unwrap_or(""))?,
+        "proportions" => { let v = crate::proportions::get(a.as_str().unwrap_or(""))?; DESK.with_borrow_mut(|d| if d.thing.is_none() { d.thing = v["thing"].as_str().map(String::from); }); v }
+        "live" => json!(crate::live::ON.load(std::sync::atomic::Ordering::Relaxed)),
+        "show" => {
+            let m = take(&mut a, "mesh")?;
+            let mut o = Object::new(a["name"].as_str().unwrap_or("Part"), m);
+            (o.pos, o.rot, o.scale) = (vec(&a, "at"), vec(&a, "rot"), vec(&a, "scale"));
+            let l: Vec<Look> = serde_json::from_value(a["mats"].take()).map_err(bad)?;
+            if !l.is_empty() { o.mats = l.into_iter().map(|m| Material { name: m.name, color: m.color, metallic: m.metallic, roughness: m.roughness, emission: m.emission, ..Default::default() }).collect(); }
+            let top = o.mats.len().saturating_sub(1) as u16;
+            Arc::make_mut(&mut o.mesh).faces.iter_mut().for_each(|f| f.mat = f.mat.min(top));
+            if let Some(k) = a["angle"].as_f64() { o.smooth_angle = k as f32; }
+            crate::live::send(a["key"].as_u64().unwrap_or(0), o);
+            Value::Null
+        }
         _ => return Err(format!("Real can't do {name}")),
     })
 }
@@ -381,7 +394,7 @@ fn collect(mut out: Value, d: Desk, from: Vec<Object>, sky: crate::light::Sky) -
     let mut now = sky;
     if let Some(t) = out["sun"].as_f64() { now.sun = t as f32; now.limit(); }
     let active = out["active"].as_u64().and_then(|k| ids.get(&k).copied());
-    Ok(Made { objects, gone, steps: out["steps"].as_array().cloned().unwrap_or_default(), said: d.said, active, length: out["length"].as_u64().map(|l| (l as u32).clamp(1, crate::anim::MAX)), sky: (now != sky).then_some(now), from })
+    Ok(Made { objects, gone, steps: out["steps"].as_array().cloned().unwrap_or_default(), thing: d.thing, said: d.said, active, length: out["length"].as_u64().map(|l| (l as u32).clamp(1, crate::anim::MAX)), sky: (now != sky).then_some(now), from })
 }
 /// Takes a finished script over into the scene, leaving alone whatever the user changed meanwhile.
 pub fn adopt(s: &mut Scene, m: &Made) -> Vec<u64> {
@@ -408,6 +421,65 @@ mod t {
     fn go(e: &mut Editor, code: &str) -> R<String> {
         let m = run(code.into(), e.scene.resting()).recv().unwrap()?;
         agent::python_now(e, &m, &json!({ "look": false })).map(|d| d.text)
+    }
+    #[test]
+    fn last_script_can_be_changed() {
+        let mut e = Editor::new(Scene::default());
+        let mut call = |a: Value| -> R<String> {
+            let agent::Out::Later(rx) = agent::run(&mut e, "python", &a)? else { panic!() };
+            let d = rx.recv().unwrap()?;
+            let agent::Made::Scene(m, a) = d.what else { panic!() };
+            agent::python_now(&mut e, &m, &a).map(|d| format!("{} {:?}", d.text, e.scene.objects.iter().map(|o| (o.name.clone(), o.pos.x)).collect::<Vec<_>>()))
+        };
+        assert!(call(json!({ "edit": [{ "find": "a", "replace": "b" }] })).unwrap_err().contains("no script"));
+        call(json!({ "look": false, "code": "import bpy\nbpy.ops.mesh.primitive_cube_add(location=(2, 0, 0))" })).unwrap();
+        // A change that fails leaves everything, and can be put right.
+        assert!(call(json!({ "look": false, "edit": [{ "find": "(2, 0, 0)", "replace": "(5, 0, 0, oops)" }] })).unwrap_err().contains("line 2"));
+        let t = call(json!({ "look": false, "edit": [{ "find": ", oops", "replace": "" }] })).unwrap();
+        assert!(t.contains("[(\"Cube\", 5.0)]"), "{t}");
+    }
+    #[test]
+    fn proportions_are_checked() {
+        let car = |hood: f32| format!(r#"
+import bpy, bmesh, real
+s = real.proportions('car')['size']; H = {hood}
+def solid(n, pts, w):
+    bm = bmesh.new(); a = [bm.verts.new((-w / 2, y, z)) for y, z in pts]; b = [bm.verts.new((w / 2, y, z)) for y, z in pts]; k = len(pts); bm.faces.new(a); bm.faces.new(b[::-1])
+    for i in range(k): bm.faces.new((a[i], b[i], b[(i + 1) % k], a[(i + 1) % k]))
+    me = bpy.data.meshes.new(n); bm.to_mesh(me); o = bpy.data.objects.new(n, me); bpy.context.collection.objects.link(o)
+solid('Body', [(0, .2), (0, .75), (H, .96), (H + .86, 1.45), (3.3, 1.45), (4.05, 1.08), (4.75, 1.0), (4.75, .2)], 1.8)
+for x in (-.79, .79):
+    for y in (.88, 3.68): bpy.ops.mesh.primitive_cylinder_add(radius=.33, depth=.22, location=(x, y, .33), rotation=(0, 1.5708, 0))
+"#);
+        let mut e = Editor::new(Scene::default());
+        let t = go(&mut e, &car(1.45)).unwrap();
+        assert!(t.contains("the proportions fit"), "{t}");
+        let mut e = Editor::new(Scene::default());
+        let t = go(&mut e, &car(1.95)).unwrap();
+        assert!(t.contains("The hood is too long"), "{t}");
+    }
+    /// Films a script being built, the way the app shows it: SCRIPT=x.py OUT=dir EYE=x,y,z,x,y,z.
+    #[test]
+    #[ignore = "a tool, not a check"]
+    fn film() {
+        let mut e = Editor::new(Scene::default());
+        let v: Vec<f32> = std::env::var("EYE").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+        crate::craft::aim(&mut e, Vec3::from_slice(&v), Vec3::from_slice(&v[3..]));
+        crate::live::ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        let t = std::time::Instant::now();
+        let m = run(std::fs::read_to_string(std::env::var("SCRIPT").unwrap()).unwrap(), e.scene.resting()).recv().unwrap().unwrap();
+        println!("ran in {:.1?}", t.elapsed());
+        let (out, mut n, mut done) = (std::env::var("OUT").unwrap(), 0, false);
+        while n < 900 {
+            let now = 1.0 + n as f64 / 24.0;
+            e.live.tick(now);
+            if !done && e.live.idle() { done = true; let had = e.have(); let cam = e.cam; agent::python_now(&mut e, &m, &json!({ "look": false })).unwrap(); let _ = had; e.cam = cam; }
+            else if done && !e.live.on() { break; }
+            let i = crate::soft::picture_at(&e.frame(), 960, 576, false);
+            image::RgbImage::from_raw(960, 576, i.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect()).unwrap().save(format!("{out}/{n:04}.jpg")).unwrap();
+            n += 1;
+        }
+        println!("{n} pictures in {:.1?}", t.elapsed());
     }
     /// Runs a script from a file and keeps pictures of what it made: SCRIPT=x.py OUT=dir.
     #[test]
