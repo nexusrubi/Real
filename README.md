@@ -40,7 +40,8 @@ On a phone, projects save inside the app. Use Save As to put a copy somewhere el
 - **Edit mode:** extrude, inset, bevel, loop cut, straight-line knife, bridge, fill, merge, dissolve, spin, proportional editing, snapping, UV unwrapping
 - **Sculpt mode:** nine brushes, mirroring, masking, remeshing
 - **VFX studio:** twelve effects to start from, such as fire, explosions, magic and rain, each made of particle layers you can tune live, with play, pause and scrubbing
-- **Sound effects:** 24 realistic sounds such as thunder, engines and footsteps, played in time with the animation and saved as WAV
+- **Python:** AIs model with Blender-style scripts, and you watch every part appear while they build
+- **Sound effects:** real recordings such as thunder, engines and footsteps, played in time with the animation and saved as WAV
 - **Video:** record the scene with its animation, effects and sounds as an MP4
 - **References:** pin pictures and videos in the studio to work from
 - **Animator:** a timeline with keyframes for every part, nine easings, parts that follow other parts, and joints to turn around. Move a part and it keys itself

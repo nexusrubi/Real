@@ -157,6 +157,7 @@ fn native(name: &str, mut a: Value) -> R<Value> {
         "blobs" => { let l: Vec<crate::forge::Blob> = serde_json::from_value(a["shapes"].take()).map_err(bad)?; let (m, _) = crate::forge::sculpt(&l, num(&a, "blend", 0.3), num(&a, "detail", 60.0) as u32, 0.0, 1.0, 1, &crate::forge::Coat { base: "#CCCCCC".into(), soft: None, fur: 0.0, scales: 0.0, count: None, comb: Vec3::Y })?; serde_json::to_value(flat(&m)).map_err(bad)? }
         "proportions" => { let v = crate::proportions::get(a.as_str().unwrap_or(""))?; DESK.with_borrow_mut(|d| if d.thing.is_none() { d.thing = v["thing"].as_str().map(String::from); }); v }
         "live" => json!(crate::live::ON.load(std::sync::atomic::Ordering::Relaxed)),
+        "move" => { crate::live::place(a["key"].as_u64().unwrap_or(0), vec(&a, "at"), vec(&a, "rot"), vec(&a, "scale")); Value::Null }
         "show" => {
             let m = take(&mut a, "mesh")?;
             let mut o = Object::new(a["name"].as_str().unwrap_or("Part"), m);
@@ -437,6 +438,38 @@ mod t {
         assert!(call(json!({ "look": false, "edit": [{ "find": "(2, 0, 0)", "replace": "(5, 0, 0, oops)" }] })).unwrap_err().contains("line 2"));
         let t = call(json!({ "look": false, "edit": [{ "find": ", oops", "replace": "" }] })).unwrap();
         assert!(t.contains("[(\"Cube\", 5.0)]"), "{t}");
+    }
+    #[test]
+    fn shaping_tools_work() {
+        let mut e = Editor::new(Scene::default());
+        go(&mut e, r##"
+import real, bpy, math
+steel = real.mat('#8a9096', 1, .3); red = real.mat('#b3121d', .3, .2); dark = real.mat('#0a0a0b', 0, .6); wood = real.mat('#7a4a26', 0, .55)
+W = [(-1, .30), (-.5, .42), (.4, .45), (1, .28)]; H = [(-1, .35), (0, .62), (1, .40)]
+S = []
+for i in range(41):
+    y = -1 + i / 20; w, h = real.follow(W, y), real.follow(H, y); S.append([(0, y, .2), (w * .9, y, .2), (w, y, .25), (w, y, h * .8 + .1), (w * .85, y, h + .15), (0, y, h + .18)])
+b = real.loft('Hull', S, red, mirror=True)
+real.cut(b, real.circle(.2, (0, .5)), 'X', (-1, 1), material=dark)
+s = real.on(b)
+s.panel(real.rect(.3, .1, .02, (0, .4)), '-Y', material=dark, name='Panel'); s.seam([(-.6, .3), (-.6, .6), (.6, .6)], '+X', material=dark); s.trim([(-.8, .33), (.8, .33)], '+X', .01, steel); s.bolts([(x / 10, .32) for x in range(-3, 4)], '-Y', .02, steel); s.letters('REAL', (0, .5), '-Y', .1, steel)
+t = real.sweep('Pipe L', real.curve([(.5, -1, .1), (.7, 0, .3), (.5, 1, .1)]), lambda t: .03 - .01 * t, steel); real.mirror(t)
+real.sweep('Frame', [(-.7, -1.2, .1), (.7, -1.2, .1), (.7, 1.2, .1), (-.7, 1.2, .1)], [(-.03, -.03), (.03, -.03), (.03, .03), (-.03, .03)], steel, closed=True)
+real.lathe('Knob', [(0, 0), (.1, 0), (.12, .05), (.06, .1), (0, .1)], steel, (0, 0, .85)); w = real.lathe('Tire', [(.12, -.05), (.2, -.05), (.2, .05), (.12, .05), (.12, -.05)], dark, (.6, .8, .2), 'X'); 
+sp = real.around(real.box('Spoke', (.02, .02, .24), (.6, .8, .2), steel, .002), 3, (.6, .8, .2), 'X', 120)
+real.join('Spokes', sp)
+real.plate('Lid', real.rect(.5, .4, .05), .02, 'Z', (1.3, 0, .4), wood, holes=[real.circle(.08)])
+real.sheet('Rib', lambda u, v: (1 + .6 * u, .6 + .6 * v, .2 + .03 * real.rib(u * 5 % 1, .2, .8) * real.rib(v, .1, .9, .1)), 60, 24, .003, steel)
+real.blob('Pillow', (.4, .3, .15), (1.3, -.6, .3), '#ddccaa')
+print(len(bpy.data.objects), [x.co[:] for x in b.data.vertices][:1])
+"##).unwrap();
+        let g = |n: &str| e.scene.objects.iter().find(|o| o.name == n).unwrap_or_else(|| panic!("no {n}"));
+        let size = |n: &str| { let (a, b) = e.scene.bounds(&|o| o.name == n).unwrap(); b - a };
+        assert_eq!(e.scene.objects.len(), 15);
+        assert!(g("Hull").mesh.is_closed() && g("Lid").mesh.is_closed() && g("Tire").mesh.is_closed());
+        assert!((size("Tire") - Vec3::new(0.1, 0.4, 0.4)).abs().max_element() < 0.01, "{}", size("Tire"));
+        assert!((e.scene.bounds(&|o| o.name == "Pipe R").unwrap().1.x + 0.47).abs() < 0.02);
+        assert!(size("Spokes").z > 0.2 && size("Frame").x > 1.4 && size("Letters").x > 0.2);
     }
     #[test]
     fn proportions_are_checked() {

@@ -1,4 +1,6 @@
 // What a connected AI (ChatGPT, Claude, Gemini or any other MCP client) can do in Real. The app checks every value again before using it.
+import { GUIDES } from "./guides";
+
 const vec = (d: string) => ({ type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: d });
 const str = (d: string) => ({ type: "string", description: d });
 const num = (d: string) => ({ type: "number", description: d });
@@ -38,7 +40,6 @@ const layer = {
 const whole = (d: string) => ({ type: "integer", description: d });
 const yes = (d: string) => ({ type: "boolean", description: d });
 const TEXTURES = ["Brick", "Stone wall", "Cobblestone", "Concrete", "Asphalt", "Planks", "Wood", "Bark", "Grass", "Dirt", "Sand", "Snow", "Rock", "Marble", "Tiles", "Roof tiles", "Brushed metal", "Rusty metal", "Metal plates", "Fabric", "Leather", "Scales", "Fur", "Water", "Lava", "Camo"];
-const SOUNDS = ["Explosion", "Gunshot", "Thunder", "Fire", "Rain", "Wind", "Splash", "Stream", "Footsteps", "Door", "Wood knock", "Metal clang", "Sword", "Glass break", "Rock fall", "Whoosh", "Car engine", "Helicopter", "Train", "Roller coaster", "Roar", "Drum", "Bell", "Machine"];
 const EFFECTS = ["Fire", "Smoke", "Explosion", "Sparks", "Magic", "Portal", "Aura", "Fountain", "Rain", "Snow", "Fireflies", "Confetti"];
 const VIEWS = ["corner", "front", "right", "back corner", "back", "left", "top", "low"];
 /** One lump of the mesh engine. */
@@ -71,7 +72,7 @@ const step = {
   properties: {
     op: {
       type: "string",
-      enum: ["mesh", "outline", "lathe", "pipe", "add", "text", "edit", "faces", "modifier", "boolean", "duplicate", "delete", "sculpt", "loft", "sweep", "along", "scatter", "texture", "effect", "attach", "animate", "motion", "follow", "light", "lighting"],
+      enum: ["mesh", "outline", "lathe", "pipe", "add", "text", "edit", "faces", "modifier", "boolean", "duplicate", "delete", "sculpt", "loft", "sweep", "along", "scatter", "texture", "effect", "rig", "act", "attach", "animate", "motion", "follow", "light", "lighting"],
       description:
         "mesh: your own vertices and faces, the main way to build. outline: draw a flat outline with points and give it thickness, for walls, blades, panels and logos. " +
         "lathe: spin a profile around the up axis, for vases, wheels, barrels and columns. pipe: a round tube along a path of vertices, for cables, limbs, handles and branches. " +
@@ -82,7 +83,7 @@ const step = {
         "sculpt: the mesh engine. Melts and carves shapes into one smooth skin, for creatures, characters, rocks, trees and anything organic. loft: a smooth body through cross sections, for hulls, cars, wings and limbs. " +
         "sweep: draws the outline in points along a path of vertices, for rails, roads, trims, frames and tracks. along: copies of an object evenly along a path, for sleepers, posts, steps and fences. " +
         "scatter: copies of an object all over the surface of on, for grass, trees, rocks and rivets. texture: a painted surface from a preset, your own paint layers or both. " +
-        "motion: a ready motion on an object. follow: carry an object along a path, nose first. Its front, -Y, points ahead. " +
+        "rig: puts bones into a sculpted body so it bends like a real animal or person. act: makes a rigged or attached body walk, run, breathe, attack or roar with feet that stay on the ground. The reply says when each foot lands. motion: a ready motion on an object. follow: carry an object along a path, nose first. Its front, -Y, points ahead. " +
         "attach: make a part follow another, like a hand on an arm, and set the joint it turns around. animate: give an object keyframes, replacing any it had. " +
         "light: a lamp or spotlight. Give object to change an existing one. lighting: the sun, time of day, shadows and baseplate.",
     },
@@ -144,6 +145,8 @@ const step = {
     looped: { type: "boolean", description: "For animate: whether the whole animation repeats." },
     to: str("For attach: the object to follow, or an empty string to let go."),
     joint: vec("For attach, animate, motion and follow: the point in the scene the part turns around, such as the shoulder for an arm. Measured in the normal pose."),
+    bones: { type: "array", maxItems: 80, description: "For rig: the skeleton, each bone from the joint it turns at to its other end. Name them for what they are, such as Thigh back L, Shin back L, Foot back L, Neck, Head, Jaw, Tail 1. Or give to instead, for clothes and armor that move with a body that has bones.", items: { type: "object", required: ["name", "from", "to"], additionalProperties: false, properties: { name: str("Its name."), from: vec("The joint it turns at."), to: vec("Its other end."), parent: str("The bone it hangs from."), thickness: num("How thick the body is around it.") } } },
+    act: { type: "string", enum: ["Walk", "Run", "Trot", "Idle", "Jump", "Fly", "Swim", "Attack", "Wave", "Roar"], description: "For act." }, distance: num("For act: how far it goes, so the feet match the ground."), direction: vec("For act: which way, [0, -1, 0] by default."),
     light: { type: "string", enum: ["Point", "Spot"], description: "For light. Spots shine straight down until rotated." },
     brightness: num("For light: 0 to 100, usually 1 to 5."),
     range: num("For light: how far it reaches."),
@@ -157,7 +160,7 @@ const step = {
     detail: whole("For sculpt: cells along its longest side, 80 by default. 40 is chunky, 150 fine."),
     bumps: num("For sculpt: height of natural lumps all over, 0 by default."), bump_size: num("For sculpt: how wide those lumps are."),
     seed: whole("For sculpt and scatter: another number gives another result."),
-    fur: num("For sculpt: length of real fur all over, such as 0.08 on a 1.5-unit animal. None by default."), comb: vec("For sculpt: the way the fur lies, backward and down by default."), soft: num("For sculpt: distance over which colors run into each other."),
+    fur: num("For sculpt: length of real fur all over, such as 0.08 on a 1.5-unit animal. None by default."), scales: num("For sculpt: size of overlapping reptile scales all over. None by default."), comb: vec("For sculpt: the way the fur lies, backward and down by default."), soft: num("For sculpt: distance over which colors run into each other."),
     sections: { type: "array", items: section, minItems: 2, maxItems: 200, description: "For loft, from one end to the other." },
     closed: yes("For sweep, along, follow and loft: the path runs back into its start, such as a track."),
     curved: yes("For sweep, along, follow and loft: smooth through the points, on by default. Turn it off for straight runs with corners."),
@@ -180,14 +183,9 @@ const soundLayer = {
   type: "object", required: ["name"], additionalProperties: false,
   properties: {
     name: str("Using the name of a layer it already has changes only the settings you give."), remove: yes("Take this layer out."), on: { type: "boolean" },
-    kind: { type: "string", enum: ["Impact", "Air", "Blast", "Crackle", "Water", "Engine", "Growl", "Scrape"], description: "What makes the sound. Impact: something struck, ringing like its material. Air: wind, whooshes, breath. Blast: a pressure wave with a boiling tail. Crackle: many tiny snaps, as in fire, gravel and debris. Water: drops and bubbles. Engine: a motor firing. Growl: an animal's throat. Scrape: two surfaces rubbing." },
-    material: { type: "string", enum: ["Wood", "Metal", "Glass", "Stone", "Plastic", "Drum", "Dirt"], description: "For Impact and Scrape." },
-    at: num("Seconds in when it starts."), length: num("Seconds it lasts."), volume: num("0 to 1."),
-    pitch: pair("Hertz at the start and end. For Impact the lowest tone of the body: about 80 for something big, 400 small, 2000 tiny. For Air the middle of the noise. For Engine firings a second, 15 to 200."),
-    attack: num("0 to 1, share of the length spent fading in. 0 is a hard hit."), fade: num("How quickly it dies away, 0.3 slow to 3 quick."),
-    bright: num("0 dull and far to 1 sharp and near."), rough: num("0 clean to 1 dirty and unsteady."),
+    recording: str("Title of a real recording from find_sounds."), start: num("Seconds into the recording to begin."), speed: num("How fast it plays. Slower is also deeper and bigger: 0.5 turns a dog into a beast."), muffle: num("0 to 1, as if behind a wall or far away."), reverse: yes("Play it backwards."),
+    at: num("Seconds in when it starts."), length: num("Seconds it lasts."), volume: num("0 to 1. Keep footsteps and small things below 0.4."), pan: pair("Left -1 to right 1, at the start and end, for things that pass by."),
     repeat: whole("How many times it happens."), gap: num("Seconds between repeats."), uneven: num("0 to 1. Real things are never perfectly regular, so keep it above 0.1."),
-    density: num("Snaps or drops a second, for Crackle and Water."), pan: pair("Left -1 to right 1, at the start and end, for things that pass by."),
   },
 };
 const none = { type: "object", properties: {}, additionalProperties: false };
@@ -199,6 +197,46 @@ export const TOOLS = [
     title: "Read the scene",
     description: "List every object in the open Real project with its name, position, rotation, size, color, modifiers and face count.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "python",
+    title: "Model with Python",
+    description:
+      "The best way to build anything detailed: Blender's Python, run inside Real. bpy, bmesh, mathutils and math work as in Blender: meshes, curves, text, materials with Principled BSDF, all usual modifiers and operators, booleans, keyframes. A whole car, house or machine of hundreds of parts fits in one script, and the user watches it grow part by part.\n" +
+      "import real adds shaping tools that save most of the typing. They return ordinary Blender objects:\n" +
+      "real.mat('#7a1020', metallic, roughness, glow, alpha). Give it, or a hex color, as material below.\n" +
+      "real.loft(name, sections, material, mirror=True): a skin over cross sections, each a list of [x, y, z]. With mirror they are only the +X half from bottom middle to top middle. For bodies, hulls, wings, bottles, limbs.\n" +
+      "real.sheet(name, f, across, along, thickness, material): f(u, v) gives [x, y, z] for 0 to 1. For bent sheet metal, hoods, cloth, terrain. real.rib(t, start, end) is a soft step to press ribs and domes into it.\n" +
+      "real.sweep(name, path, profile, material, closed): profile is a radius, a function of 0 to 1 for tapering, or [right, up] points. For pipes, hoses, horns, rails, trims, gutters.\n" +
+      "real.lathe(name, [[radius, height], ...], material, at, axis): rims, tires, lamps, columns, knobs.\n" +
+      "real.plate(name, outline, thickness, axis, at, material, bevel, holes). Outlines are [x, y] for Z, [x, z] for Y, [y, z] for X. real.rect(w, h, radius, at), real.circle(r, at) and real.curve(points, steps, closed) draw them.\n" +
+      "real.cut(object, outline or object, axis, (from, to), at, material): a clean hole.\n" +
+      "s = real.on(body, ...) lays details onto a finished, curved surface: s.panel(outline, side, lift, sink, material, name) for lamps, windows, badges and hatches, s.seam(points, side, width, material) for door gaps, s.trim(points, side, radius, material) for raised strips, s.bolts(points, side, size, material), s.letters(text, at, side, size, material), s.at(u, v, side). side is '-Y' for the front with [x, z] points, '+X' or '-X' with [y, z], '+Z' with [x, y].\n" +
+      "real.box(name, size, at, material, bevel, turn), real.blob(name, size, at, material, power) for cushions, real.mirror(objects) for the other side, real.around(object, count, center, axis), real.join(name, objects), real.follow([(y, width), ...], y) for smooth widths and heights along a body, real.proportions('pickup')['size'] for real measurements.\n" +
+      "The reply has a picture, sizes, mistakes, what print wrote, and, once real.proportions was used, what differs from the real thing. To fix or add something, don't send the script again: give edit with the bits to replace in the last one, and it runs again in place of what it made. It has no files, network or packages, and stops after a minute.",
+    inputSchema: { type: "object", properties: { code: str("The whole script."), edit: { type: "array", minItems: 1, maxItems: 60, items: { type: "object", required: ["find", "replace"], additionalProperties: false, properties: { find: str("Text that is in the last script exactly once."), replace: str("What takes its place. To add parts, find a line and give it back with new lines after it.") } }, description: "Instead of code: changes to the last script." }, look: yes("Set false to skip the picture and check.") }, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  },
+  {
+    name: "how_to",
+    title: "Learn how to model it",
+    description: "How a skilled modeler builds this kind of thing: the order of work, what parts the real one has, tricks and code patterns. Read the one that fits before building. It holds no ready-made models.",
+    inputSchema: { type: "object", required: ["topic"], properties: { topic: { type: "string", enum: Object.keys(GUIDES) } }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "proportions",
+    title: "Real measurements",
+    description: "Real measurements of cars, pickups, people, animals, furniture and buildings. With compare it measures what you built and says in plain words what is too long, too high or in the wrong place, such as a hood that is too long. Fix those first, since wrong proportions spoil everything on top.",
+    inputSchema: { type: "object", required: ["thing"], properties: { thing: str("Such as pickup, sedan, sports car, suv, person, horse, chair or house."), compare: yes("Measure the scene against it.") }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: "blueprint",
+    title: "See a blueprint",
+    description: "Side, front, back side and top drawings to scale on a grid, without perspective, and the size and middle of every part. Shows what is off that a normal picture hides.",
+    inputSchema: { type: "object", properties: { object: nameOf("Only this object.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -243,12 +281,19 @@ export const TOOLS = [
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
+    name: "find_sounds",
+    title: "Find real sounds",
+    description: "Searches real recordings by what they are, such as boots on gravel, metal gate or lion. Some are built in, many more come from free sound libraries. Use the titles in the sound tool.",
+    inputSchema: { type: "object", required: ["words"], properties: { words: str("One to three plain words.") }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  },
+  {
     name: "sound",
     title: "Make a sound effect",
     description:
-      "Make or change a realistic sound effect, worked out from how real things sound: struck materials, moving air, engines, water, fire, throats and rooms. Start from a preset, layers of your own or both. The user hears it, and the reply measures its loudness and tone over time so you can judge it. " +
-      "Give plays to put it into the animation. It is also heard in recorded videos.",
-    inputSchema: { type: "object", required: ["name"], properties: { name: str("The sound's name. An existing name changes that sound."), preset: { type: "string", enum: SOUNDS }, layers: { type: "array", items: soundLayer, maxItems: 16 }, length: num("Seconds, up to 30."), volume: num("0 to 1."), room: num("0 to 1, how much echo is heard."), space: num("0 is a small room, 1 a huge hall or valley."), looped: yes("Runs on without a seam, for engines, rain and wind."), seed: whole("Another number gives another take."), plays: { type: "array", items: { type: "number" }, maxItems: 200, description: "Seconds in the animation when it plays, such as each footfall. An empty list takes it out." }, remove: yes("Delete the sound.") }, additionalProperties: false },
+      "Make or change a sound effect from real recordings, one or several layered. Call find_sounds first. The user hears it, and the reply measures its loudness and tone over time so you can judge it. " +
+      "Give plays to put it into the animation, on the very moments the picture needs, such as each footfall that act reported. It is also heard in recorded videos.",
+    inputSchema: { type: "object", required: ["name"], properties: { name: str("The sound's name. An existing name changes that sound."), recording: str("The main recording, by title or by a few words for it."), layers: { type: "array", items: soundLayer, maxItems: 16 }, start: num("Seconds into the recording to begin."), speed: num("How fast the recording plays. Slower is deeper."), length: num("Seconds, up to 30."), volume: num("0 to 1."), room: num("0 to 1, how much echo is heard."), space: num("0 is a small room, 1 a huge hall or valley."), looped: yes("Runs on without a seam, for engines, rain and wind."), plays: { type: "array", items: { type: "number" }, maxItems: 200, description: "Seconds in the animation when it plays. An empty list takes it out." }, remove: yes("Delete the sound.") }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
@@ -300,14 +345,15 @@ export const INSTRUCTIONS =
   "Real is a 3D modeling app running on the user's computer. Z is up, the front faces -Y, and right is +X. The floor is at z = 0, and positions are object centers, so a 2-unit cube resting on the floor sits at z = 1. " +
   "Call get_scene before changing an existing scene.\n\n" +
   "Build like a skilled 3D modeler. Do not assemble things out of stacked primitives such as cubes, spheres and cylinders. That looks crude, and users have asked for real modeling. Instead:\n" +
-  "1. Plan the silhouette, real proportions and separate parts first.\n" +
-  "2. Make each part a real mesh: sculpt for anything alive or natural, loft for bodies that change shape along their length, outline for anything with a drawn shape, lathe for anything round, sweep and pipe for what follows a path, and mesh for custom forms. Use script when there is maths or repetition.\n" +
+  "0. For anything detailed, read how_to for it, get its proportions, and write it in python in one or two long scripts. Build it the way the real one is built, from the inside out: what carries it, what moves it, what people sit on or use, then the skin, then everything fixed to the skin. Aim for 150 to 400 parts on a vehicle or machine: panels with gaps, stepped frames, lamps with lenses inside, vents with blades, bolts, handles, hoses, labels. Never stop at the outer shape.\n" +
+  "1. Plan the silhouette, real proportions and separate parts first. Compare with proportions as soon as the body stands and fix that before adding detail.\n" +
+  "2. With build steps, make each part a real mesh: sculpt for anything alive or natural, loft for bodies that change shape along their length, outline for anything with a drawn shape, lathe for anything round, sweep and pipe for what follows a path, and mesh for custom forms. \n" +
   "3. Shape it with faces: extrude, then scale the new end (far_only) to taper, and repeat to grow necks, legs, roofs and blades. Inset then extrude inward for windows, panels and sockets.\n" +
   "4. Cut openings with boolean, and round hard edges with a small Bevel modifier. Use Subsurf for organic forms, Mirror for symmetry, Array for repeats and Solidify for thin shells.\n" +
   "5. Add the small details that sell it: trims, seams, frames, bolts and thickness on edges, and use texture for brick, wood, stone, metal, fabric and ground instead of flat color.\n" +
-  "6. Every build and script answers with a picture and a list of mistakes. Fix what looks wrong: gaps, wrong scale, flat or blocky areas, missing detail. Do at least two rounds.\n" +
-  "Work fast by planning first and then sending a lot at once: the whole model in one or two large builds, 50 steps or more, then one or two large rounds of detail. Don't build part by part with a look after each. Fewer calls, more in each, and never less detail.\n" +
-  "For animals, people and creatures, make the whole body as one sculpt of 25 to 80 shapes: ribcage, belly, hips, neck, skull, muzzle, jaw, cheeks, brow, ears with a Cut inside, and for each leg the thigh or shoulder, lower leg, foot and toes, bent where the real animal bends. Study real anatomy and proportions, turn the head and stagger the legs so it isn't stiff, color it with shape colors and Paint, and give it fur if it has any. Make eyes as separate glossy balls set into sockets with a pupil and a small highlight, and add claws, nose, whiskers and teeth.\n" +
+  "6. Every python, build and script answers with a picture and a list of mistakes. Fix what looks wrong: gaps, wrong scale, flat or blocky areas, missing detail. Do at least two rounds.\n" +
+  "Work fast by planning first and then sending a lot at once: the whole model in one large script, then one or two large rounds of detail sent as edits to it. Don't build part by part with a look after each. Fewer calls, more in each, and never less detail.\n" +
+  "For animals, people and creatures, make the whole body as one sculpt of 25 to 80 shapes: ribcage, belly, hips, neck, skull, muzzle, jaw, cheeks, brow, ears with a Cut inside, and for each leg the thigh or shoulder, lower leg, foot and toes, bent where the real animal bends. Study real anatomy and proportions, turn the head and stagger the legs so it isn't stiff, color it with shape colors and Paint, and give it fur if it has any. Make eyes as separate glossy balls set into sockets with a pupil and a small highlight, and add claws, nose, whiskers and teeth. Then rig it and use act, so it walks on real legs.\n" +
   "If the user or the scene has a reference, call see_reference first and compare your pictures with it.\n" +
   "Use add only for something that really is a plain primitive, or as a cutter for boolean.\n\n" +
   "For fire, smoke, magic, weather, explosions and other VFX, use the effect op. Never model them out of meshes. Work like a VFX artist:\n" +
@@ -324,5 +370,5 @@ export const INSTRUCTIONS =
   "4. Pick easing on purpose: Sine for living things, Quad In for falling, Back or Elastic Out for snappy arrivals, Bounce Out for landing, Linear for wheels and machines.\n" +
   "5. Keep feet on the floor and weight believable. Take screenshots at several times from the side and front, then fix the poses.\n" +
   "6. Use motion for simple loops and arrivals, and follow for anything that travels: trains, cars, birds, cameras' subjects. Then record_video and watch it, since stills hide bad timing.\n\n" +
-  "For sound, think of what really makes the noise and layer it: a hit is the strike, the body ringing and bits falling; a car is the engine, the tyres and the wind. Keep some unevenness and a little room. Never make beeps or 8-bit tones. Time sounds to the picture with plays, on the frame something lands.\n\n" +
+  "For sound, call find_sounds for real recordings and layer what really makes the noise: a hit is the strike, the body ringing and bits falling; a car is the engine, the tyres and the wind. Keep some unevenness, a little room, and small things quiet. Never make beeps or 8-bit tones. Play sounds on the very moment something lands; act tells you when feet do.\n\n" +
   "For mood, use lighting for the time of day and light for lamps, torches, screens and spotlights. Up to 8 lights are drawn at once.";

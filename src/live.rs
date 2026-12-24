@@ -4,10 +4,13 @@ use std::{collections::{HashMap, HashSet, VecDeque}, sync::{atomic::AtomicBool, 
 
 /// Is anyone watching? Scripts only send parts then.
 pub static ON: AtomicBool = AtomicBool::new(false);
+static MOVED: Mutex<Vec<(u64, [glam::Vec3; 3])>> = Mutex::new(vec![]);
 static SENT: Mutex<Vec<(u64, Object)>> = Mutex::new(vec![]);
 /// Called by a running script. `key` stays the same for the same part.
 pub fn send(key: u64, o: Object) { SENT.lock().unwrap_or_else(|e| e.into_inner()).push((key, o)); }
-pub fn forget() { SENT.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+/// Puts a part somewhere else.
+pub fn place(key: u64, pos: glam::Vec3, rot: glam::Vec3, scale: glam::Vec3) { MOVED.lock().unwrap_or_else(|e| e.into_inner()).push((key, [pos, rot, scale])); }
+pub fn forget() { SENT.lock().unwrap_or_else(|e| e.into_inner()).clear(); MOVED.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
 /// How long a part takes to grow, in seconds.
 const GROW: f64 = 0.45;
 
@@ -38,6 +41,10 @@ impl Live {
     pub fn tick(&mut self, now: f64) -> bool {
         self.now = now;
         self.queue.extend(std::mem::take(&mut *SENT.lock().unwrap_or_else(|e| e.into_inner())));
+        for (k, t) in std::mem::take(&mut *MOVED.lock().unwrap_or_else(|e| e.into_inner())) {
+            let id = self.ids.get(&k).copied();
+            for o in self.queue.iter_mut().filter(|q| q.0 == k).map(|q| &mut q.1).chain(self.parts.iter_mut().filter(|p| Some(p.id) == id)) { [o.pos, o.rot, o.scale] = t; }
+        }
         self.born.retain(|_, t| now - *t < GROW);
         let mut new = false;
         self.next = self.next.max(now - 0.25);

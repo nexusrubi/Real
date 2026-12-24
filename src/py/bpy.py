@@ -863,7 +863,7 @@ class _Eval:
     def to_mesh_clear(self): self.__dict__['_m'] = None
 
 # ---------------------------------------------------------------- Collections, scene and context
-_made = []
+_made, _shown = [], []
 def _show(o):
     # Lets the user see a part as soon as it is there. Never gets in the way of the script.
     if not o._colls or o.type not in ('MESH', 'CURVE', 'FONT'): return
@@ -874,7 +874,13 @@ def _show(o):
 def _watch(o):
     if not _real.call('live', None): return
     l = _made[:]; _made[:] = [o]
-    for x in l: _show(x)
+    for x in l: _show(x); _shown.append([x, x.matrix_world.copy()])
+    # Parts are often put in place only after a few more were made.
+    del _shown[:-24]
+    for s in _shown:
+        m = s[0].matrix_world
+        if m != s[1]:
+            s[1] = m.copy(); l, q, k = m.decompose(); _real.call('move', {'key': id(s[0]), 'at': l, 'rot': q.to_euler('XYZ'), 'scale': k})
 class _Members:
     def __init__(self, c): self._c, self._l = c, []
     def link(self, o):
