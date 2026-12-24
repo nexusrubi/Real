@@ -848,7 +848,7 @@ impl App {
             win("Export").open(&mut open).show(ctx, |ui| {
                 ui.set_width((ctx.screen_rect().width() - 40.0).min(430.0));
                 ui.add_space(4.0);
-                if let Some(x) = segments(ui, "fmt", f, &io::Fmt::ALL.map(|f| (f, f.ext().to_uppercase(), "")), 34.0) { f = x; }
+                if let Some(x) = segments(ui, "fmt", f, &io::Fmt::ALL.into_iter().chain(self.ed.scene.car.is_some().then_some(io::Fmt::Luau)).map(|f| (f, f.ext().to_uppercase(), "")).collect::<Vec<_>>(), 34.0) { f = x; }
                 ui.add_space(4.0);
                 ui.add(Label::new(RichText::new(f.about()).color(DIM)).wrap());
                 ui.add_space(6.0);

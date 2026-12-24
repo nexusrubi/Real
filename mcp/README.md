@@ -49,6 +49,7 @@ Then ask for something, such as "build a small house in Real and check how it lo
 | Tool | What it does |
 |---|---|
 | `get_scene` | Lists the objects with their position, size, color and modifiers |
+| `roblox_car` | The Luau code that makes a finished car drive in Roblox, with springs, steering and doors that open |
 | `python` | Blender-style Python for detailed models of hundreds of parts, with shaping tools for skins, sheet metal, pipes, cuts, and panels, seams, bolts and letters on curved surfaces. You watch it grow part by part, and the AI can change its last script instead of sending it again |
 | `how_to` | How a skilled modeler builds vehicles, buildings, creatures, props, furniture, nature and aircraft. Techniques, no ready-made models |
 | `proportions` | Real measurements, and what is too long, too high or in the wrong place on the model |

@@ -44,6 +44,7 @@ On a phone, projects save inside the app. Use Save As to put a copy somewhere el
 - **Sound effects:** real recordings such as thunder, engines and footsteps, played in time with the animation and saved as WAV
 - **Video:** record the scene with its animation, effects and sounds as an MP4
 - **References:** pin pictures and videos in the studio to work from
+- **Driving:** make a model a car, press **Drive** and steer it with the joystick or WASD over a test track, with a real spring at every wheel and recorded engine sound. Export the car as GLB and LUAU to drive it in Roblox
 - **Animator:** a timeline with keyframes for every part, nine easings, parts that follow other parts, and joints to turn around. Move a part and it keys itself
 - **Lighting:** time of day, sun, shadows, lamps and spotlights, over a checkered baseplate
 - **Modifiers:** 18, including subdivision surface, mirror, array, boolean, solidify, decimate and remesh

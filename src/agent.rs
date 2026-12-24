@@ -94,6 +94,7 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
         "proportions" if args["compare"] == true => Ok(Out::Text(craft::compare(ed, args["thing"].as_str().ok_or("proportions needs a thing")?)?)),
         "proportions" => Ok(Out::Text(crate::proportions::get(args["thing"].as_str().ok_or("proportions needs a thing")?)?.to_string())),
         "blueprint" => { let only = match args["object"].as_str() { Some(n) => Some(find(ed, &Some(n.into()))?), None => None }; let (t, i) = craft::blueprint(ed, only)?; Ok(Out::Pic(t, jpeg_of(&i, 1500)?)) }
+        "roblox_car" => Ok(Out::Text(crate::drive::luau(&ed.scene)?)),
         "check_model" => Ok(Out::Text(craft::check(ed, 8.0).to_string())),
         "redo" => { ed.redo(); Ok(Out::Text(ed.toast.last().map(|t| t.0.clone()).unwrap_or_default())) }
         "look_around" => {

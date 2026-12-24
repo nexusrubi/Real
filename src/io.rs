@@ -13,10 +13,10 @@ fn to_z() -> Mat4 { Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) }
 pub const IMPORT_EXT: [&str; 9] = ["glb", "gltf", "fbx", "obj", "stl", "rbxm", "rbxmx", "real", "zip"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Fmt { Glb, Fbx, Obj, Stl, Rbxm, Rbxmx }
+pub enum Fmt { Glb, Fbx, Obj, Stl, Rbxm, Rbxmx, /** Code for a car. */ Luau }
 impl Fmt {
     pub const ALL: [Fmt; 6] = [Fmt::Glb, Fmt::Rbxm, Fmt::Rbxmx, Fmt::Fbx, Fmt::Obj, Fmt::Stl];
-    pub fn ext(self) -> &'static str { match self { Fmt::Glb => "glb", Fmt::Fbx => "fbx", Fmt::Obj => "obj", Fmt::Stl => "stl", Fmt::Rbxm => "rbxm", Fmt::Rbxmx => "rbxmx" } }
+    pub fn ext(self) -> &'static str { match self { Fmt::Glb => "glb", Fmt::Fbx => "fbx", Fmt::Obj => "obj", Fmt::Stl => "stl", Fmt::Rbxm => "rbxm", Fmt::Rbxmx => "rbxmx", Fmt::Luau => "luau" } }
     pub fn about(self) -> &'static str {
         match self {
             Fmt::Glb => "Best for Roblox Studio's 3D importer, web and engines. Keeps materials and textures.",
@@ -25,6 +25,7 @@ impl Fmt {
             Fmt::Stl => "For 3D printing. Shape only.",
             Fmt::Rbxm => "Roblox model you can drag into Studio. Basic shapes become real parts and effects become ParticleEmitters.",
             Fmt::Rbxmx => "Same as RBXM, in readable XML.",
+            Fmt::Luau => "Code that makes this car drive in Roblox, with springs, steering and doors that open. Bring the GLB into Studio, then put this in a Script inside it.",
         }
     }
 }
@@ -40,6 +41,7 @@ fn items<'a>(s: &'a Scene, op: &ExportOpts) -> Vec<Item<'a>> {
 /// Returns a short human summary.
 pub fn export(s: &Scene, path: &Path, f: Fmt, op: &ExportOpts) -> Res<String> {
     let s = &s.resting();
+    if f == Fmt::Luau { std::fs::write(path, crate::drive::luau(s)?).map_err(es)?; return Ok("the car's Roblox code".into()); }
     let it = items(s, op);
     let lamps: Vec<&Object> = s.objects.iter().filter(|o| o.lamp.is_some() && match &op.only { Some(l) => l.contains(&o.id), None => o.visible }).collect();
     let fx: Vec<&Object> = s.objects.iter().filter(|o| o.fx.is_some() && match &op.only { Some(l) => l.contains(&o.id), None => o.visible }).collect();
@@ -54,6 +56,7 @@ pub fn export(s: &Scene, path: &Path, f: Fmt, op: &ExportOpts) -> Res<String> {
         Fmt::Stl => std::fs::write(path, stl(&it, op.scale)).map_err(es)?,
         Fmt::Obj => obj(&it, op.scale, path)?,
         Fmt::Fbx => std::fs::write(path, fbx(&it, op.scale)).map_err(es)?,
+        Fmt::Luau => {}
         Fmt::Rbxm | Fmt::Rbxmx => {
             let (dom, c) = rbx(&it, &fx, &lamps, op);
             let mut b = vec![];

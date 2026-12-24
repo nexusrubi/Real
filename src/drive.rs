@@ -319,6 +319,27 @@ fn tile(b: &Bump, i: usize) -> Object {
     o
 }
 
+/// Code that makes the car drive in Roblox, once its GLB is brought in. Nobody has to touch the parts: it finds them by name.
+pub fn luau(s: &Scene) -> Result<String, String> {
+    let c = s.car.as_ref().ok_or("There is no car in this scene yet")?;
+    let m = Sim::new(s, c).ok_or("A wheel or the body of this car is gone")?;
+    let role = parts(s, c);
+    let q = |t: &str| format!("\"{}\"", t.chars().filter(|c| !c.is_control()).flat_map(|c| if c == '"' || c == '\\' { vec!['\\', c] } else { vec![c] }).collect::<String>());
+    let names = |p: Part| s.objects.iter().filter(|o| o.fx.is_none() && o.lamp.is_none() && role.get(&o.id) == Some(&p)).map(|o| q(&o.name)).collect::<Vec<_>>().join(", ");
+    let of = |id: u64| s.get(id).map_or("", |o| &o.name);
+    // To the right, up and back.
+    let v = |v: Vec3| format!("Vector3.new({:.4}, {:.4}, {:.4})", -v.x, v.z, v.y);
+    let hubs = m.mid - Vec3::Z * m.wheels[0].r * 0.45;
+    let (mut w, mut o) = (String::new(), String::new());
+    for (i, x) in m.wheels.iter().enumerate() { w += &format!("\t{{ name = {}, front = {}, pulls = {}, spin = {{ {} }}, hub = {{ {} }} }},\n", q(of(c.wheels[i])), x.front, x.pulls, names(Part::Wheel(i)), names(Part::Hub(i))); }
+    for (i, x) in c.opens.iter().enumerate() { let (a, t) = turned(x.turn).to_axis_angle(); o += &format!("\t{{ name = {}, at = {}, axis = {}, angle = {t:.4}, parts = {{ {} }} }},\n", q(of(x.id)), v(s.get(x.id).map_or(Vec3::ZERO, joint_at) - hubs), v(a), names(Part::Open(i))); }
+    let ends = |f: bool| { let l: Vec<Vec3> = m.wheels.iter().filter(|w| w.front == f).map(|w| w.at).collect(); l.iter().sum::<Vec3>() / l.len().max(1) as f32 };
+    let mut t = include_str!("drive.luau").to_string();
+    let name: String = of(c.body).chars().filter(|c| !c.is_control()).collect();
+    for (k, x) in [("NAME", name), ("SPEED", format!("{:.2}", c.speed)), ("POWER", format!("{:.2}", c.power)), ("SPRINGS", format!("{:.2}", c.springs)), ("SHOCKS", format!("{:.2}", c.shocks)), ("TRAVEL", format!("{:.2}", c.travel)), ("STEER", format!("{:.0}", c.steer)), ("GRIP", format!("{:.2}", c.grip)), ("WHEELS", w), ("OPENS", o), ("SIZE", format!("Vector3.new({:.4}, {:.4}, {:.4})", m.box_.x, m.box_.z, m.box_.y)), ("BASE", format!("{:.4}", (ends(true) - ends(false)).length()))] { t = t.replacen(&format!("%{k}%"), &x, 1); }
+    Ok(t)
+}
+
 /// A drive by hand, going on in the 3D view. Nothing in the scene changes.
 pub struct Ride { pub sim: Sim, pub part: HashMap<u64, Part>, pub track: Vec<Object>, back: crate::camera::Camera, look: f32 }
 impl Ride {
@@ -390,5 +411,15 @@ mod t {
     fn stiff_springs_move_less() {
         let go = |f: f32| { let mut s = cart(); let mut c = (**s.car.as_ref().unwrap()).clone(); c.springs = f; s.car = Some(Arc::new(c)); let mut m = Sim::new(&s, s.car.as_ref().unwrap()).unwrap(); m.ground = course("bumps", 1.5, 0.37); let mut z: f32 = 0.0; for _ in 0..500 { m.tick(Input { go: ((6.0 - m.speed()) / 1.5).clamp(-1.0, 1.0), ..Default::default() }, 1.0 / 60.0); z = z.max(m.wheels.iter().map(|w| w.up).fold(0.0, f32::max)); } z };
         assert!(go(1.0) > go(4.0), "{} {}", go(1.0), go(4.0));
+    }
+    #[test]
+    fn roblox_code_names_every_wheel() {
+        let mut s = cart(); let w = s.car.as_ref().unwrap().wheels.clone();
+        for (i, w) in w.iter().enumerate() { s.get_mut(*w).unwrap().name = format!("Wheel \"{i}\""); }
+        let t = luau(&s).unwrap();
+        assert!(!t.contains('%') || !t.contains("%WHEELS%") && !t.contains("%BASE%") && !t.contains("%SIZE%"));
+        for i in 0..4 { assert!(t.contains(&format!("name = \"Wheel \\\"{i}\\\"\", front = {}", i < 2)), "{t}"); }
+        if let Ok(p) = std::env::var("CAR") { let s = Scene::load(std::path::Path::new(&p)).unwrap(); std::fs::write(std::env::var("OUT").unwrap(), luau(&s).unwrap()).unwrap(); let l: String = s.objects.iter().filter_map(|o| { let (a, b) = box_of(&s, o)?; let (m, d) = ((a + b) * 0.5, b - a); Some(format!("{{{:?},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}}},", o.name, m.x, m.y, m.z, d.x, d.y, d.z)) }).collect(); std::fs::write(std::env::var("NAMES").unwrap(), format!("{{{l}}}")).unwrap(); }
+        s.car = None; assert!(luau(&s).is_err());
     }
 }
