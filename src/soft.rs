@@ -29,7 +29,9 @@ fn corners(dep: &[f32], f: &Frame, w: usize, h: usize, part: Range<usize>) -> Ve
         let slope = |i: isize, j: isize| { let (p, q) = (at(i, j) - d, d - at(-i, -j)); if p.abs() < q.abs() { p } else { q } };
         let (gx, gy) = (slope(1, 0), slope(0, 1));
         let size = d * px;
-        if gx.abs() > size * 8.0 || gy.abs() > size * 8.0 { continue; }
+        // Surfaces seen almost from the side fade out of it.
+        let keep = 1.0 - step(3.0, 10.0, gx.abs().max(gy.abs()) / size);
+        if keep <= 0.0 { continue; }
         let turn = ((x * 7 + y * 13) % 16) as f32 * 0.3927;
         let mut dark = 0.0;
         for (reach, k) in [(0.045f32, 0.55f32), (0.22, 0.60)] {
@@ -48,7 +50,7 @@ fn corners(dep: &[f32], f: &Frame, w: usize, h: usize, part: Range<usize>) -> Ve
             }
             dark += k * s / 8.0;
         }
-        out[(y - top) * w + x] = 1.0 - dark.min(0.75);
+        out[(y - top) * w + x] = 1.0 - dark.min(0.75) * keep;
     } }
     out
 }
@@ -138,8 +140,8 @@ impl Light<'_> {
             a * (self.amb(n) + d.sun * k * s + self.lamps(p, n) + d.up * 0.22 * n.dot(v).max(0.0) + m.emission) + d.sun * s * 0.05 * back.dot(d.dir).max(0.0).powf(24.0)
         } else {
             let (r, nv) = (m.roughness.clamp(0.04, 1.0), n.dot(v).max(1e-3));
-            let f0 = Vec3::splat(0.07 - 0.03 * step(0.1, 0.5, r)).lerp(a, m.metallic);
-            let fr = f0 + (f0.max(Vec3::splat(1.0 - r)) - f0) * (1.0 - nv).powi(5);
+            let f0 = Vec3::splat(0.05 - 0.01 * step(0.1, 0.5, r)).lerp(a, m.metallic);
+            let fr = f0 + (f0.max(Vec3::splat((1.0 - r) * (0.6 + 0.4 * m.metallic))) - f0) * (1.0 - nv).powi(5);
             if *alpha < 0.999 { *alpha += (1.0 - *alpha) * fr.max_element().clamp(0.0, 1.0); }
             a * (1.0 - m.metallic) * (Vec3::ONE - fr) * (self.amb(n) + d.sun * k * s + self.lamps(p, n) + d.up * 0.12 * nv) + self.env(p, back, r, s) * fr * (1.0 - 0.25 * r) + fr * self.lamps(p, back) * 0.5 + a * m.emission * 2.0
         };
@@ -305,7 +307,16 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
         col.into_iter().zip(dep).collect()
     });
     let (mut px, dep): (Vec<Vec3>, Vec<f32>) = px.into_iter().unzip();
-    if fine && f.shading == Shading::Material { px.iter_mut().zip(split(bh, |rows| corners(&dep, f, bw, bh, rows))).for_each(|(c, k)| *c *= k); }
+    if fine && f.shading == Shading::Material { 
+        let k = split(bh, |rows| corners(&dep, f, bw, bh, rows));
+        // The dots repeat every 4 pixels, so the average of 4 x 4 of the same surface has none.
+        let k = split(bh, |rows| rows.flat_map(|y| (0..bw).map(move |x| (x, y))).map(|(x, y)| {
+            let (z, mut s, mut n) = (dep[y * bw + x], 0.0, 0.0);
+            for v in y.saturating_sub(2)..(y + 2).min(bh) { for u in x.saturating_sub(2)..(x + 2).min(bw) { let i = v * bw + u; if (dep[i] - z).abs() < (1.0 - z) * 0.03 + 1e-7 { s += k[i]; n += 1.0; } } }
+            if n > 0.0 { s / n } else { k[y * bw + x] }
+        }).collect());
+        px.iter_mut().zip(k).for_each(|(c, k)| *c *= k);
+    }
     let rgb = |c: Vec3| egui::Color32::from_rgb((c.x * 255.0) as u8, (c.y * 255.0) as u8, (c.z * 255.0) as u8);
     if !fine { return egui::ColorImage { size: [w, h], pixels: smooth(&px, w, h).into_iter().map(rgb).collect() }; }
     let pixels = (0..w * h).map(|i| { let (x, y) = (i % w * 2, i / w * 2); let c = (px[y * bw + x] + px[y * bw + x + 1] + px[(y + 1) * bw + x] + px[(y + 1) * bw + x + 1]) * 63.75; egui::Color32::from_rgb(c.x as u8, c.y as u8, c.z as u8) }).collect();

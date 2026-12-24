@@ -156,7 +156,7 @@ void main(){
     c=pow(c/(1.+max(c-.7,0.)*.5),vec3(1./2.2));
   } else {
     vec3 a=pow(base.rgb,vec3(2.2)); float m=mre.x, r=clamp(mre.y,.04,1.); float nv=max(dot(N,V),1e-3);
-    vec3 f0=mix(vec3(mix(.07,.04,smoothstep(.1,.5,r))),a,m); vec3 F=f0+(max(vec3(1.-r),f0)-f0)*pow(1.-nv,5.);
+    vec3 f0=mix(vec3(mix(.05,.04,smoothstep(.1,.5,r))),a,m); vec3 F=f0+(max(vec3((1.-r)*(.6+.4*m)),f0)-f0)*pow(1.-nv,5.);
     vec3 R=reflect(-V,N); float k=max(dot(N,sund),0.), q=k>0.?shade(wp,N):0.; vec3 s=env(wp,R,r,q);
     c=a*(1.-m)*(1.-F)*(amb(N)+sunc*k*q+lamps(wp,N)+ambu*.12*nv)+s*F*mix(1.,.75,r)+F*lamps(wp,R)*.5+a*mre.z*2.;
     // See-through things turn into mirrors where they are looked at from the side.

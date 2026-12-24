@@ -409,7 +409,6 @@ mod t {
         let m = run(code.into(), e.scene.resting()).recv().unwrap()?;
         agent::python_now(e, &m, &json!({ "look": false })).map(|d| d.text)
     }
-    fn size(e: &Editor, n: &str) -> Vec3 { let o = e.scene.objects.iter().find(|o| o.name == n).unwrap_or_else(|| panic!("no {n}")); let (a, b) = e.scene.bounds(&|x| x.id == o.id).unwrap(); b - a }
     /// Runs a script from a file and keeps pictures of what it made: SCRIPT=x.py OUT=dir.
     #[test]
     #[ignore = "a tool, not a check"]
