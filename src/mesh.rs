@@ -380,7 +380,6 @@ impl Mesh {
         assert!(self.pos.iter().all(|p| p.is_finite()));
     }
     /// Closed and consistently wound?
-    #[cfg(test)]
     pub fn is_closed(&self) -> bool {
         let mut he = HashMap::new();
         for f in &self.faces {
