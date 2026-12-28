@@ -14,7 +14,11 @@ pub enum Made { Film(Vec<u8>, Ref), Reference(Ref), /** A sound to finish with t
 const ROOM: usize = 32 << 20;
 /// Runs `f` with plenty of room, and turns a mistake inside Real into an answer instead of the end of the app.
 pub fn safely<T>(f: impl FnOnce() -> R<T>) -> R<T> {
-    stacker::grow(ROOM, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))).unwrap_or_else(|_| Err("Something in there broke inside Real. Nothing was changed. Try it another way, in smaller parts.".into()))
+    let go = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    // Windows has no safe way to change stacks halfway: it cleans up what belongs to the thread along with the borrowed one. The app starts with plenty there, see build.rs.
+    #[cfg(windows)] let r = go();
+    #[cfg(not(windows))] let r = stacker::grow(ROOM, go);
+    r.unwrap_or_else(|_| Err("Something in there broke inside Real. Nothing was changed. Try it another way, in smaller parts.".into()))
 }
 /// `run`, with the scene put back if it breaks halfway.
 pub fn guarded(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> { kept(ed, |ed| run(ed, tool, args)) }
@@ -27,7 +31,7 @@ pub fn kept<T>(ed: &mut Editor, f: impl FnOnce(&mut Editor) -> R<T>) -> R<T> {
 /// Waits for a picture that is still being made.
 #[cfg(test)] pub fn seen(o: Out) -> Out { match o { Out::Look(rx) | Out::Later(rx) => { let d = rx.recv().unwrap().unwrap(); match d.image { Some(i) => Out::Pic(d.text, i), None => Out::Text(d.text) } } o => o } }
 /// Works on a thread of its own, so the screen goes on meanwhile.
-fn later(f: impl FnOnce() -> R<Done> + Send + 'static) -> std::sync::mpsc::Receiver<R<Done>> { let (tx, rx) = std::sync::mpsc::channel(); std::thread::spawn(move || { let _ = tx.send(safely(f)); }); rx }
+fn later(f: impl FnOnce() -> R<Done> + Send + 'static) -> std::sync::mpsc::Receiver<R<Done>> { let (tx, rx) = std::sync::mpsc::channel(); std::thread::Builder::new().stack_size(ROOM).spawn(move || { let _ = tx.send(safely(f)); }).expect("a thread"); rx }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -1038,7 +1042,7 @@ mod t {
             for (i, b) in text.split("```").enumerate().filter(|x| x.0 % 2 == 1) {
                 let (kind, code) = b.split_once('\n').unwrap();
                 let mut e = Editor::new(crate::scene::Scene::default());
-                let r = match kind { "python" => { let m = crate::py::run(code.into(), e.scene.resting()).recv().unwrap(); m.and_then(|m| match python_now(&mut e, &m, &json!({ "look": false }))?.what { Made::Look(rx) => rx.recv().unwrap().map(|d| d.text), _ => Ok(String::new()) }) } "json" => go(&mut e, serde_json::from_str(code).unwrap_or_else(|x| panic!("{name}: {x}"))), "text" => continue, k => panic!("{name}: what is {k}?") };
+                let r = match kind.trim() { "python" => { let m = crate::py::run(code.into(), e.scene.resting()).recv().unwrap(); m.and_then(|m| match python_now(&mut e, &m, &json!({ "look": false }))?.what { Made::Look(rx) => rx.recv().unwrap().map(|d| d.text), _ => Ok(String::new()) }) } "json" => go(&mut e, serde_json::from_str(code).unwrap_or_else(|x| panic!("{name}: {x}"))), "text" => continue, k => panic!("{name}: what is {k}?") };
                 n += 1; if let Err(x) = r { bad.push(format!("{name} {i}: {x}")); continue; }
                 println!("{name}: {} objects. {}", e.scene.objects.len(), crate::craft::check(&e, 5.0).to_string().replace('\n', " ").chars().take(260).collect::<String>());
                 if let Ok(o) = std::env::var("OUT") { if let Out::Pic(_, p) = seen(run(&mut e, "look_around", &json!({ "views": ["corner"], "time": if name == "vfx" { 0.12 } else { 0.5 } })).unwrap()) { std::fs::write(format!("{o}/{name}.jpg"), base64::engine::general_purpose::STANDARD.decode(p).unwrap()).unwrap(); } }
@@ -1048,7 +1052,7 @@ mod t {
     }
     /// What a phone's drawing thread has. BARE=1 leaves out the extra room, to see that it is needed.
     #[test] fn deep_work_fits_on_a_phone() {
-        std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+        std::thread::Builder::new().stack_size(if cfg!(windows) { ROOM } else { 1 << 20 }).spawn(|| {
             let mut e = Editor::new(crate::scene::Scene::default()); let go = |e: &mut Editor, t: &str, a: Value| { if std::env::var("BARE").is_ok() { run(e, t, &a) } else { guarded(e, t, &a) } };
             let code = "fn down(n) { if n > 0 { let a = #{ b: [n, [n + 1, [n + 2]]] }; if a.b[0] > 0 { for i in 0..1 { let x = down(n - 1); return x + 1; } } } 0 } print(down(40)); for i in 0..60 { add(\"Sphere\", #{ position: [i * 2, 0, 1] }); }";
             match go(&mut e, "script", json!({ "code": code })) { Ok(o) => { seen(o); } Err(e) => println!("script: {e}") }
