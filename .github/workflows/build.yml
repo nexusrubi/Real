@@ -124,43 +124,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
-      - run: cargo test --release
+      # One at a time, so the log ends with the test that broke it.
+      - run: cargo test --release -- --test-threads=1
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with: { name: Real-Windows, path: target/release/real.exe }
-  # A new version number in Cargo.toml becomes a release, which the website links to. The iPhone and Windows files join it when they are ready.
-  release:
+  # A new version number in Cargo.toml becomes a release, which the website links to. Each download joins it as soon as it is ready.
+  release-android:
     needs: [android]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
-    outputs: { tag: "${{ steps.v.outputs.tag }}" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: Real-Android, path: out }
-      - id: v
-        run: |
-          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1); echo "tag=v$v" >> "$GITHUB_OUTPUT"
-          if gh release view "v$v" >/dev/null 2>&1; then echo "Version $v is already out."; exit 0; fi
-          gh release create "v$v" out/Real.apk --target "$GITHUB_SHA" --title "Real $v" --notes "Downloads for Android, iPhone and iPad, and Windows. See https://real-mcp.dev for how to install each one."
+      - run: bash .github/publish.sh out/Real.apk
   release-ios:
-    needs: [release, ios]
+    needs: [ios]
     runs-on: ubuntu-latest
     permissions: { contents: write }
-    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", TAG: "${{ needs.release.outputs.tag }}" }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: Real-iOS, path: out }
-      - run: |
-          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx Real.ipa; then echo "$TAG already has it."; else gh release upload "$TAG" out/Real.ipa; fi
+      - run: bash .github/publish.sh out/Real.ipa
   release-windows:
-    needs: [release, windows]
+    needs: [windows]
     runs-on: ubuntu-latest
     permissions: { contents: write }
-    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}", TAG: "${{ needs.release.outputs.tag }}" }
+    env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: Real-Windows, path: out }
-      - run: |
-          if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx Real.exe; then echo "$TAG already has it."; else mv out/real.exe out/Real.exe && gh release upload "$TAG" out/Real.exe; fi
+      - run: mv out/real.exe out/Real.exe && bash .github/publish.sh out/Real.exe

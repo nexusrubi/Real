@@ -1054,8 +1054,8 @@ mod t {
     #[test] fn deep_work_fits_on_a_phone() {
         std::thread::Builder::new().stack_size(if cfg!(windows) { ROOM } else { 1 << 20 }).spawn(|| {
             let mut e = Editor::new(crate::scene::Scene::default()); let go = |e: &mut Editor, t: &str, a: Value| { if std::env::var("BARE").is_ok() { run(e, t, &a) } else { guarded(e, t, &a) } };
-            let code = "fn down(n) { if n > 0 { let a = #{ b: [n, [n + 1, [n + 2]]] }; if a.b[0] > 0 { for i in 0..1 { let x = down(n - 1); return x + 1; } } } 0 } print(down(40)); for i in 0..60 { add(\"Sphere\", #{ position: [i * 2, 0, 1] }); }";
-            match go(&mut e, "script", json!({ "code": code })) { Ok(o) => { seen(o); } Err(e) => println!("script: {e}") }
+            let code = "fn down(n) { if n > 0 { let a = #{ b: [n, [n + 1, [n + 2]]] }; if a.b[0] > 0 { for i in 0..1 { let x = down(n - 1); return x + 1; } } } 0 } print(down(40)); for i in 0..60 { step(#{ op: \"add\", shape: \"UvSphere\", position: [i * 2, 0, 1] }); }";
+            match go(&mut e, "script", json!({ "code": code })) { Ok(o) => { seen(o); } Err(e) => panic!("script: {e}") }
             println!("script done, {} objects", e.scene.objects.len());
             let l: Vec<Value> = (0..40).map(|i| json!({ "op": "add", "shape": "Torus", "name": format!("T{i}"), "position": [i, 3, 1] })).chain((0..20).map(|i| json!({ "op": "boolean", "object": format!("T{}", i * 2), "with": format!("T{}", i * 2 + 1) }))).collect();
             match go(&mut e, "build", json!({ "steps": l })) { Ok(o) => { seen(o); } Err(e) => println!("build: {e}") }
