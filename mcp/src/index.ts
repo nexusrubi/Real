@@ -1,6 +1,6 @@
 // MCP server for Real. ChatGPT, Claude, Gemini or any other MCP client calls /mcp/<key>; the app holds a WebSocket open on /app with the same key.
 // The key is made by the app, 160 random bits, and picks the room the two meet in.
-import { GUIDES } from "./guides";
+import { learn, SKILLS } from "./skills";
 import { DurableObject } from "cloudflare:workers";
 import { INSTRUCTIONS, TOOLS } from "./tools";
 
@@ -73,15 +73,23 @@ export class Room extends DurableObject<Env> {
         const v = m.params?.protocolVersion;
         // Real shows its Approve notification now, but the answer can take a while, so the AI isn't kept waiting for it here.
         this.tell({ id: crypto.randomUUID(), tool: "connect", args: {}, from: named(m) });
-        return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "real", title: "Real", version: "1.0.8" }, instructions: INSTRUCTIONS });
+        return ok({ protocolVersion: VERSIONS.includes(v) ? v : VERSIONS[0], capabilities: { tools: {}, prompts: {} }, serverInfo: { name: "real", title: "Real", version: "1.0.8" }, instructions: INSTRUCTIONS });
       }
       case "ping": return ok({});
+      // The same skills for apps that let the person pick one, such as from the + or / menu.
+      case "prompts/list": return ok({ prompts: [...SKILLS].map(([name, s]) => ({ name, title: `${name === "vfx" ? "VFX" : name[0].toUpperCase() + name.slice(1)} skill`, description: s.about, arguments: [{ name: "what", description: "What to make", required: false }] })) });
+      case "prompts/get": {
+        const s = SKILLS.get(String(m.params?.name)), what = m.params?.arguments?.what;
+        if (!s) return fail(m.id, -32602, `Unknown prompt: ${m.params?.name}`);
+        return ok({ description: s.about, messages: [{ role: "user", content: { type: "text", text: `${typeof what === "string" && what ? `Make this in Real: ${what.slice(0, 2000)}\n\n` : ""}Work by this skill in Real:\n\n${s.text.trim()}` } }] });
+      }
       case "tools/list": return ok({ tools: TOOLS });
       case "tools/call": {
         const name = m.params?.name;
+        // how_to is what this was called before, and connected AIs keep the old list for a while.
+        if (name === "skills" || name === "how_to") { const g = learn(m.params?.arguments?.names ?? m.params?.arguments?.topic); return ok({ content: [{ type: "text", text: g.text }], isError: !g.ok }); }
         if (!TOOLS.some((t) => t.name === name)) return fail(m.id, -32602, `Unknown tool: ${name}`);
         const args = m.params?.arguments ?? {};
-        if (name === "how_to") { const g = GUIDES[String((args as any).topic)]; return ok({ content: [{ type: "text", text: g ?? `There is no guide for that. There are: ${Object.keys(GUIDES).join(", ")}` }], isError: !g }); }
         const r = name === "add_reference" ? await this.reference(args, from) : await this.ask(name, args, from);
         const content: object[] = [{ type: "text", text: r.text }];
         if (r.image) content.unshift({ type: "image", data: r.image, mimeType: "image/jpeg" });

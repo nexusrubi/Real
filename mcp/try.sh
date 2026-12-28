@@ -16,5 +16,12 @@ for i in 1 2 3; do
   case "$r" in *'"isError":false'*) ;; *) echo "The build did not go through"; exit 1;; esac
   sleep 20
 done
+# Python and scripts, a few times over: each run has to leave room for the next.
+for i in 1 2 3 4 5; do
+  r=$(call python "{\"code\":\"import bpy, math\\nfor i in range(60):\\n    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.3, location=(math.cos(i) * $((i + 3)), math.sin(i) * $((i + 3)), i * 0.1))\\nprint('made', $i)\"}"); echo "${r:0:300}"
+  case "$r" in *'"isError":false'*) ;; *) echo "Python did not go through"; exit 1;; esac
+done
+r=$(call script '{"code":"for i in 0..30 { add(\"Torus\", #{ position: [i * 2, 6, 1] }); }"}'); echo "${r:0:300}"
+case "$r" in *'"isError":false'*) ;; *) echo "The script did not go through"; exit 1;; esac
 call screenshot '{"view":"corner"}' | python3 -c 'import json,sys,base64; r=json.load(sys.stdin)["result"]; i=[c for c in r["content"] if c["type"]=="image"]; assert i, r; open(sys.argv[1],"wb").write(base64.b64decode(i[0]["data"]))' "$3/ai.jpg"
 echo "PICTURE ai"; base64 < "$3/ai.jpg" | tr -d '\n' | fold -w 200; echo; echo END

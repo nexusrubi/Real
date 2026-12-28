@@ -1,5 +1,6 @@
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod agent; mod anim; mod live; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod skin; mod drive; mod motor; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
+mod agent; mod anim; mod live; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers;
+mod motion; mod pycode; mod doll; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod skin; mod drive; mod motor; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
 
@@ -96,6 +97,7 @@ struct App {
     road: Option<std::sync::Arc<std::sync::Mutex<Option<motor::Now>>>>,
     link: Option<link::Link>,
     link_open: bool,
+    code: pycode::Code,
     shot: Option<Shot>,
     view_rect: Rect,
     sheet: Option<Sheet>,
@@ -161,13 +163,16 @@ impl App {
     fn new(ctx: &Context, files: Vec<PathBuf>, skip: bool) -> Self {
         let logo = Self::look(ctx);
         let set = Settings::load();
-        let a = App { road: None, stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, media: Default::default(), sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Away { lost: if MOBILE { Self::lost() } else { None }, ..Default::default() }, refused: (String::new(), -99.0) };
+        let a = App { road: None, stage: if skip { Stage::Editor } else { Stage::Loading }, t0: -1.0, step: 0, logo, rd: None, ed: Editor::new(starter(if files.is_empty() { Start::Cube } else { Start::Empty })), view: Default::default(), panels: Default::default(), side: true, set, jobs: vec![], search: None, keys: false, sound: Sound::new(), link: None, link_open: false, code: Default::default(), shot: None, view_rect: Rect::NOTHING, sheet: None, time: Default::default(), sun_open: false, media: Default::default(), sun_drag: false, find: String::new(), fps: Default::default(), fx: Some(Fx::Boot), add_at: None, presses: Default::default(), uv: false, export: None, ask: None, quit_ok: false, pending: files, music_open: false, music_err: String::new(), song: (-99.0, 0), home: false, knocks: vec![], held: Default::default(), away: Away { lost: if MOBILE { Self::lost() } else { None }, ..Default::default() }, refused: (String::new(), -99.0) };
         a.send_songs();
         a
     }
     /// Carry on in a new drawing context.
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn rebind(mut self, ctx: &Context) -> Self { self.logo = Self::look(ctx); self.rd = None; self.step = 0; self.link = None; self.shot = None; self.media.forget(); self }
+    /// Goes on after a mistake in the middle of a frame, with the project as it is.
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
+    fn mend(&mut self, ctx: &Context) { self.logo = Self::look(ctx); self.rd = None; self.step = 0; self.shot = None; self.media.forget(); self.ed.modal = None; self.ed.err("Something went wrong there. Your project is safe"); }
     /// Whether to keep working for the AI once the app is off the screen.
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     fn stays(&self) -> bool { self.set.link_on && !self.set.link_rest && self.stage != Stage::Loading }
@@ -371,6 +376,7 @@ impl App {
             C::Sound => { self.set.mute ^= true; self.set.save(); let s = if self.set.mute { "Sounds off" } else { "Sounds on" }; self.ed.say(s); }
             C::Music => self.music_open = true,
             C::Link => self.link_open = !self.link_open,
+            C::Python => { self.sheet = None; self.code.open ^= true; }
             C::Lighting => self.sun_open = !self.sun_open,
             C::Record => { self.sheet = None; self.media.film_open ^= true; },
             C::Sfx => { self.sheet = None; self.media.sounds_open ^= true; },
@@ -460,7 +466,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary(ui, "Export").clicked() { act = Some(C::Export); }
                     ui.add_space(6.0);
-                    for (g, c, t) in [(ph::SIDEBAR_SIMPLE, C::Panel, "Side panel (N)"), (ph::SUN_HORIZON, C::Lighting, "Lighting"), (ph::VIDEO_CAMERA, C::Record, "Record a video"), (ph::SPEAKER_HIGH, C::Sfx, "Sound effects"), (ph::PLUGS_CONNECTED, C::Link, "Connect an AI"), (ph::MAGNIFYING_GLASS, C::Search, "Search commands (F3)"), (ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, c == C::Link && self.link.as_ref().is_some_and(|l| l.state() == link::State::On), 32.0, t).clicked() { act = Some(c); } }
+                    for (g, c, t) in [(ph::SIDEBAR_SIMPLE, C::Panel, "Side panel (N)"), (ph::SUN_HORIZON, C::Lighting, "Lighting"), (ph::VIDEO_CAMERA, C::Record, "Record a video"), (ph::SPEAKER_HIGH, C::Sfx, "Sound effects"), (ph::PLUGS_CONNECTED, C::Link, "Connect an AI"), (ph::CODE, C::Python, "Python"), (ph::MAGNIFYING_GLASS, C::Search, "Search commands (F3)"), (ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, c == C::Link && self.link.as_ref().is_some_and(|l| l.state() == link::State::On), 32.0, t).clicked() { act = Some(c); } }
                     // Mode switch sits centred when there is room for it.
                     let w = 345.0;
                     let x = (full.center().x - w / 2.0).max(used + 14.0);
@@ -612,6 +618,7 @@ impl App {
                 ui.add_space(6.0);
                 let on = self.link.as_ref().is_some_and(|l| l.state() == link::State::On);
                 if primary(ui, if on { "AI connected" } else { "Connect AI" }).clicked() { *act = Some(C::Link); }
+                if icon(ui, ph::CODE, self.code.open, 38.0, "Python").clicked() { *act = Some(C::Python); }
             });
         })); }
         let (vfx, tools) = (self.ed.vfx, match self.ed.mode { Mode::Edit => "Mesh", _ => "Object" });
@@ -912,7 +919,8 @@ impl App {
                 continue;
             }
             let had = self.ed.have();
-            let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::run(&mut self.ed, &q.tool, &q.args) };
+            let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::guarded(&mut self.ed, &q.tool, &q.args) };
+            if matches!(r, Ok(agent::Out::Look(_))) { self.away.done += 1; self.away.save = Some(std::time::SystemTime::now()); if self.watching() { self.ed.reveal(&had); } self.ed.say("AI changed the scene"); }
             match r {
                 Ok(out @ (agent::Out::Text(_) | agent::Out::Pic(..))) => {
                     let (s, i) = match out { agent::Out::Pic(s, i) => (s, Some(i)), agent::Out::Text(s) => (s, None), _ => unreachable!() };
@@ -923,7 +931,8 @@ impl App {
                 }
                 Ok(agent::Out::Shot) if self.shot.is_none() => self.shot = Some(Shot { id: q.id, at: now + 0.7, asked: false }),
                 Ok(agent::Out::Shot) => self.reply(&q.id, false, "Another picture is being taken. Try again.".into(), None),
-                Ok(agent::Out::Later(rx)) => self.media.wait(q.id, rx, true),
+                Ok(agent::Out::Look(rx)) => self.media.wait(q.id, rx, false),
+                Ok(agent::Out::Later(rx)) => self.media.wait(q.id, rx, q.tool != "look_around"),
                 Err(e) => self.reply(&q.id, false, e, None),
             }
         }
@@ -1102,7 +1111,7 @@ impl App {
             }
         }
         self.agent(ctx, now);
-        if self.stage == Stage::Editor { self.link_window(ctx); }
+        if self.stage == Stage::Editor { self.link_window(ctx); self.code_window(ctx); }
         if self.stage != Stage::Loading { self.knock(ctx, now); }
         self.sound.music(self.stage == Stage::Menu && !self.set.no_music && ctx.input(|i| i.focused));
         if self.stage != Stage::Loading { self.music_window(ctx); self.song_note(ctx, now); }

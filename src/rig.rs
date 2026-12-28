@@ -9,7 +9,10 @@ type R<T> = Result<T, String>;
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Bone { pub id: u64, pub a: Vec3, pub b: Vec3, pub r: f32, #[serde(default)] pub up: Option<u16> }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-pub struct Skin { pub bones: Vec<Bone> }
+pub struct Skin { pub bones: Vec<Bone>, /** Clothes take these from the body they are worn on, one for each point. */ #[serde(default, skip_serializing_if = "Option::is_none")] pub worn: Option<Worn> }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Worn(Arc<Vec<Pull>>);
+impl PartialEq for Worn { fn eq(&self, o: &Self) -> bool { Arc::ptr_eq(&self.0, &o.0) || self.0 == o.0 } }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoneIn { pub name: String, pub from: Vec3, pub to: Vec3, #[serde(default)] pub parent: Option<String>, #[serde(default)] pub thickness: Option<f32> }
@@ -32,6 +35,7 @@ impl Skin {
         o
     }
     pub fn weigh(&self, m: &Mesh) -> Vec<Pull> {
+        if let Some(w) = self.worn.as_ref().filter(|w| w.0.len() == m.pos.len() && w.0.iter().all(|p| p.0.iter().all(|i| (*i as usize) < self.bones.len()))) { return w.0.to_vec(); }
         let mut w: Vec<Pull> = m.pos.iter().map(|p| self.ties(*p)).collect();
         // Even out what is left of the borders.
         let e = m.edges();
@@ -119,7 +123,7 @@ pub fn rig(s: &mut Scene, id: u64, l: &[BoneIn]) -> R<()> {
         for (i, d) in d.iter_mut().enumerate() { if d.len() > 3 { d.sort_by(f32::total_cmp); k[i].r = d[d.len() / 2].max(size * 0.004); } else { k[i].r = (k[i].a.distance(k[i].b) * 0.25).max(size * 0.004); } }
     }
     for (b, i) in k.iter_mut().zip(l) { if let Some(t) = i.thickness.filter(|t| t.is_finite() && *t > 0.0) { b.r = t / grow; } }
-    let skin = Skin { bones: k };
+    let skin = Skin { bones: k, worn: None };
     // Eyes, claws, collars and the like.
     m.transform(o.mat());
     let (lo, hi) = m.bounds();
@@ -133,6 +137,96 @@ pub fn rig(s: &mut Scene, id: u64, l: &[BoneIn]) -> R<()> {
     s.get_mut(id).unwrap().skin = Some(Arc::new(skin));
     Ok(())
 }
+/// A joint from another program's skeleton.
+pub struct Joint { pub name: String, pub at: Vec3, pub up: Option<usize> }
+/// Gives a model the skeleton and weights it came with. `raw` and `ties` are its points before they were tidied. Says which bones to add.
+pub fn adopt(o: &mut Object, l: Vec<Joint>, raw: &[Vec3], mut ties: Vec<Pull>) -> Vec<Object> {
+    let size = { let b = o.mesh.bounds(); (b.1 - b.0).length() }.max(1e-6);
+    // Helpers that sit on the bone they twist, and empty ones at the top, fold into their neighbours.
+    let mut to: Vec<Option<usize>> = (0..l.len()).map(Some).collect();
+    let mut full = vec![false; l.len()];
+    for t in &ties { for j in 0..4 { if t.1[j] > 0.0 { full[t.0[j] as usize] = true; } } }
+    for (i, j) in l.iter().enumerate() {
+        let leaf = !l.iter().any(|x| x.up == Some(i));
+        if let Some(u) = j.up.filter(|u| leaf && l[*u].at.distance(j.at) < size * 1e-3) { to[i] = Some(u); full[u] |= full[i]; }
+    }
+    for _ in 0..l.len() { let mut same = true; for i in 0..l.len() { if to[i] == Some(i) && !full[i] && l[i].up.is_none_or(|u| to[u].is_none()) { to[i] = None; same = false; } } if same { break; } }
+    // Parents come first.
+    let mut order: Vec<usize> = vec![];
+    while let Some(i) = (0..l.len()).find(|i| to[*i] == Some(*i) && !order.contains(i) && l[*i].up.is_none_or(|u| to[u].is_none() || order.contains(&u))) { order.push(i); }
+    if order.is_empty() || order.len() > 300 { return vec![]; }
+    let slot = |i: usize| -> u16 { let mut i = i; loop { match to[i] { Some(k) if k == i => return order.iter().position(|x| *x == i).unwrap_or(0) as u16, Some(k) => i = k, None => return 0 } } };
+    let map: Vec<u16> = (0..l.len()).map(slot).collect();
+    let mut bones: Vec<Bone> = vec![];
+    let mut out: Vec<Object> = vec![];
+    for i in &order {
+        let j = &l[*i];
+        let up = j.up.filter(|u| to[*u].is_some()).map(|u| map[u]).or((!bones.is_empty()).then_some(0));
+        let kids: Vec<Vec3> = l.iter().enumerate().filter(|(k, x)| x.up == Some(*i) && to[*k] == Some(*k)).map(|x| x.1.at).collect();
+        let back = up.map(|u| bones[u as usize]).map_or(Vec3::Z * size * 0.05, |u| (j.at - u.a) * 0.6);
+        // Toward the one child that goes on, or between several.
+        let end = if kids.is_empty() { j.at + back } else { kids.iter().sum::<Vec3>() / kids.len() as f32 };
+        let end = if end.distance(j.at) < size * 2e-3 { j.at + back.normalize_or(Vec3::Z) * size * 0.03 } else { end };
+        let name = j.name.trim_end_matches("_skeleton").trim_end_matches("_end").replace(['_', '.', ':'], " ");
+        let mut x = Object::new(name.trim(), Mesh::default());
+        (x.pos, x.bone, x.attach) = (j.at, Some(end - j.at), Some(up.map_or(o.id, |u| bones[u as usize].id)));
+        bones.push(Bone { id: x.id, a: j.at, b: end, r: 1.0, up });
+        out.push(x);
+    }
+    for t in &mut ties {
+        let mut w: Vec<(u16, f32)> = vec![];
+        for j in 0..4 { if t.1[j] > 0.0 { let i = map[t.0[j] as usize]; match w.iter_mut().find(|x| x.0 == i) { Some(x) => x.1 += t.1[j], None => w.push((i, t.1[j])) } } }
+        *t = ([0; 4], [0.0; 4]);
+        for (k, x) in w.iter().enumerate() { t.0[k] = x.0; t.1[k] = x.1; }
+    }
+    // Mirrored models are often sold with both sides tied to the bones of one. Each side gets its own.
+    let twin: Vec<Option<u16>> = bones.iter().map(|b| { let m = |p: Vec3| Vec3::new(-p.x, p.y, p.z); if b.a.x.abs() < size * 0.01 { return None; } bones.iter().position(|c| c.a.distance(m(b.a)) < size * 0.01 && c.b.distance(m(b.b)) < size * 0.02).map(|i| i as u16) }).collect();
+    for (p, t) in raw.iter().zip(&mut ties) { for j in 0..4 { let i = t.0[j] as usize; if let Some(k) = twin[i].filter(|k| t.1[j] > 0.0 && p.x * bones[i].a.x < 0.0 && off(*p, &bones[*k as usize]) < off(*p, &bones[i])) { t.0[j] = k; } } }
+    // Points were joined since, so find each one's weights by where it is.
+    let cell = size * 1e-4;
+    let key = |p: Vec3| (p / cell).round().as_ivec3();
+    let mut g: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+    for (i, p) in raw.iter().enumerate() { g.entry(key(*p).to_array()).or_default().push(i); }
+    let worn: Vec<Pull> = o.mesh.pos.iter().map(|p| {
+        let c = key(*p);
+        let mut best = (f32::MAX, 0);
+        for x in -1..=1 { for y in -1..=1 { for z in -1..=1 { for i in g.get(&[c.x + x, c.y + y, c.z + z]).into_iter().flatten() { let d = raw[*i].distance(*p); if d < best.0 { best = (d, *i); } } } } }
+        ties[best.1]
+    }).collect();
+    let mut d: Vec<Vec<f32>> = vec![vec![]; bones.len()];
+    for (p, w) in o.mesh.pos.iter().zip(&worn) { let j = (0..4).max_by(|a, b| w.1[*a].total_cmp(&w.1[*b])).unwrap(); let i = w.0[j] as usize; d[i].push(off(*p, &bones[i])); }
+    for (b, d) in bones.iter_mut().zip(&mut d) { d.sort_by(f32::total_cmp); b.r = d.get(d.len() / 2).copied().unwrap_or(b.a.distance(b.b) * 0.25).max(size * 0.004); }
+    o.skin = Some(Arc::new(Skin { bones, worn: Some(Worn(Arc::new(worn))) }));
+    out
+}
+/// Spreads pulls over the surface, so cloth finer than the body under it doesn't pucker.
+fn even(m: &Mesh, mut t: Vec<Pull>, times: usize) -> Vec<Pull> {
+    // Points in the same place move as one, or the cloth would tear at its seams.
+    let mut ids: HashMap<[i32; 3], u32> = HashMap::new();
+    let size = { let (a, b) = m.bounds(); (b - a).length().max(1e-9) };
+    let at: Vec<u32> = m.pos.iter().map(|p| { let n = ids.len() as u32; *ids.entry((*p / size * 1e5).round().as_ivec3().to_array()).or_insert(n) }).collect();
+    let mut near: Vec<Vec<u32>> = vec![vec![]; ids.len()];
+    for f in &m.faces { let l = f.v.len(); for i in 0..l { let (a, b) = (at[f.v[i] as usize], at[f.v[(i + 1) % l] as usize]); if a != b { near[a as usize].push(b); near[b as usize].push(a); } } }
+    for l in &mut near { l.sort_unstable(); l.dedup(); }
+    let mut one: Vec<Pull> = vec![([0; 4], [0.0; 4]); ids.len()];
+    for (i, p) in at.iter().zip(&t) { one[*i as usize] = *p; }
+    for _ in 0..times {
+        one = (0..one.len()).map(|i| {
+            if near[i].is_empty() { return one[i]; }
+            let mut l: Vec<(u16, f32)> = Vec::with_capacity(12);
+            let mut add = |p: &Pull, k: f32| for j in 0..4 { let w = p.1[j] * k; if w > 0.0 { match l.iter_mut().find(|x| x.0 == p.0[j]) { Some(x) => x.1 += w, None => l.push((p.0[j], w)) } } };
+            add(&one[i], 0.4);
+            for n in &near[i] { add(&one[*n as usize], 0.6 / near[i].len() as f32); }
+            l.sort_by(|a, b| b.1.total_cmp(&a.1)); l.truncate(4);
+            let s: f32 = l.iter().map(|x| x.1).sum::<f32>().max(1e-9);
+            let mut o = ([0; 4], [0.0; 4]);
+            for (j, x) in l.iter().enumerate() { o.0[j] = x.0; o.1[j] = x.1 / s; }
+            o
+        }).collect();
+    }
+    for (i, p) in at.iter().zip(&mut t) { *p = one[*i as usize]; }
+    t
+}
 /// Lets another mesh, such as spikes, claws or a wing's skin, bend with a model that already has bones.
 pub fn share(s: &mut Scene, id: u64, with: u64) -> R<()> {
     if id == with { return Err("give another model in to".into()); }
@@ -142,9 +236,42 @@ pub fn share(s: &mut Scene, id: u64, with: u64) -> R<()> {
     let m = a.mat().inverse() * b.mat();
     if m.is_nan() { return Err("the model is flat in one direction".into()); }
     let grow = b.even() / a.even().max(1e-6);
-    let bones = k.bones.iter().map(|b| Bone { a: m.transform_point3(b.a), b: m.transform_point3(b.b), r: b.r * grow, ..*b }).collect();
+    let bones: Vec<Bone> = k.bones.iter().map(|b| Bone { a: m.transform_point3(b.a), b: m.transform_point3(b.b), r: b.r * grow, ..*b }).collect();
+    // Clothes bend as the body under them does, or skin would poke through at every joint.
+    let (body, cloth) = (s.eval(b), s.eval(a));
+    let mut skin = Skin { bones, worn: None };
+    let (own, under) = (skin.weigh(&cloth), k.weigh(&body));
+    let at: Vec<Vec3> = body.pos.iter().map(|p| m.transform_point3(*p)).collect();
+    let (lo, hi) = at.iter().fold((Vec3::MAX, Vec3::MIN), |x, p| (x.0.min(*p), x.1.max(*p)));
+    let near = (hi - lo).length() * 0.018;
+    if near > 0.0 {
+        let cell = |p: Vec3| (p / near).floor().as_ivec3();
+        let mut g: std::collections::HashMap<[i32; 3], Vec<u32>> = Default::default();
+        for (i, p) in at.iter().enumerate() { g.entry(cell(*p).to_array()).or_default().push(i as u32); }
+        let worn = cloth.pos.iter().zip(&own).map(|(p, own)| {
+            let c = cell(*p);
+            let mut l: Vec<(f32, u32)> = vec![];
+            for x in -2..=2 { for y in -2..=2 { for z in -2..=2 { if let Some(v) = g.get(&[c.x + x, c.y + y, c.z + z]) { l.extend(v.iter().map(|i| (at[*i as usize].distance(*p), *i))); } } } }
+            l.sort_unstable_by(|a, b| a.0.total_cmp(&b.0)); l.truncate(6);
+            let Some(d) = l.first().map(|x| x.0) else { return *own };
+            // Past the end of the body, such as a glove beyond a wrist, it goes by the bones alone.
+            let k = ((2.0 * near - d) / (0.8 * near)).clamp(0.0, 1.0);
+            let mut t: Vec<(u16, f32)> = vec![];
+            let mut add = |p: &Pull, k: f32| for j in 0..4 { let w = p.1[j] * k; if w > 0.0 { match t.iter_mut().find(|x| x.0 == p.0[j]) { Some(x) => x.1 += w, None => t.push((p.0[j], w)) } } };
+            let all: f32 = l.iter().map(|x| 1.0 / (x.0 + near * 0.05)).sum();
+            for x in &l { add(&under[x.1 as usize], k / (x.0 + near * 0.05) / all); }
+            add(own, 1.0 - k);
+            t.sort_by(|a, b| b.1.total_cmp(&a.1)); t.truncate(4);
+            let s: f32 = t.iter().map(|x| x.1).sum::<f32>().max(1e-9);
+            let mut o = ([0; 4], [0.0; 4]);
+            for (j, x) in t.iter().enumerate() { o.0[j] = x.0; o.1[j] = x.1 / s; }
+            o
+        }).collect();
+        let worn = even(&cloth, worn, 6);
+        skin.worn = Some(Worn(Arc::new(worn)));
+    }
     let o = s.get_mut(id).unwrap();
-    o.skin = Some(Arc::new(Skin { bones }));
+    o.skin = Some(Arc::new(skin));
     o.attach = Some(with);
     Ok(())
 }
@@ -162,16 +289,16 @@ impl Scene {
 pub const ACTS: [&str; 10] = ["Walk", "Run", "Trot", "Idle", "Jump", "Fly", "Swim", "Attack", "Wave", "Roar"];
 pub struct Act<'a> { pub kind: &'a str, pub from: f32, pub to: f32, pub times: Option<u32>, pub amount: f32, pub distance: f32, pub dir: Vec3 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Role { Leg, Arm, Tail, Head, Wing, Jaw, Ear, Body }
-fn role(n: &str) -> Role {
+pub enum Role { Leg, Arm, Tail, Head, Wing, Jaw, Ear, Body }
+pub fn role(n: &str) -> Role {
     let mut w: Vec<String> = vec![];
     let mut was = ' ';
     for c in n.chars() { if !c.is_alphabetic() { was = ' '; continue; } if was == ' ' || (c.is_uppercase() && was.is_lowercase()) { w.push(String::new()); } w.last_mut().unwrap().extend(c.to_lowercase()); was = c; }
     let has = |l: &[&str]| w.iter().any(|x| l.contains(&x.trim_end_matches('s')) || l.contains(&x.as_str()));
     if has(&["wing", "wingtip", "feather"]) { Role::Wing } else if has(&["tail", "tailtip"]) { Role::Tail }
-    else if has(&["leg", "thigh", "shin", "calf", "knee", "foot", "feet", "paw", "hoof", "hock", "ankle", "toe", "foreleg", "hindleg", "metatarsal", "boot", "shoe", "claw"]) { Role::Leg }
+    else if has(&["leg", "thigh", "shin", "calf", "knee", "foot", "feet", "paw", "hoof", "hock", "ankle", "toe", "foreleg", "hindleg", "metatarsal", "upperleg", "lowerleg", "ball", "boot", "shoe", "claw"]) { Role::Leg }
     else if has(&["jaw", "mouth"]) { Role::Jaw } else if has(&["ear"]) { Role::Ear }
-    else if has(&["arm", "forearm", "hand", "elbow", "wrist", "fist", "finger"]) { Role::Arm } else if has(&["head", "neck", "skull"]) { Role::Head } else { Role::Body }
+    else if has(&["spine", "chest", "torso"]) { Role::Body } else if has(&["arm", "forearm", "hand", "elbow", "wrist", "fist", "finger", "upperarm", "lowerarm", "thumb", "index", "middle", "ring", "pinky", "little"]) { Role::Arm } else if has(&["head", "neck", "skull"]) { Role::Head } else { Role::Body }
 }
 struct Chain { parts: Vec<u64>, at: Vec<Vec3>, tip: Vec3 }
 fn sway(t: f32) -> f32 { (t * TAU).sin() }
@@ -179,6 +306,8 @@ fn soft(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 /// A value that goes through these points smoothly.
 fn through(l: &[(f32, f32)], t: f32) -> f32 { let i = l.partition_point(|x| x.0 <= t); if i == 0 { return l[0].1; } if i == l.len() { return l[i - 1].1; } let (a, b) = (l[i - 1], l[i]); a.1 + (b.1 - a.1) * soft((t - a.0) / (b.0 - a.0)) }
 
+/// Whether a shoe hangs on this foot bone, whose sole doesn't bend at the toes.
+fn stiff(s: &Scene, foot: u64) -> bool { s.objects.iter().any(|o| o.attach == Some(foot) && o.bone.is_none() && !o.mesh.faces.is_empty()) }
 /// Moves a whole body. `top` is a model with bones in it, or the part everything else is attached to.
 /// Says when feet land.
 pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
@@ -228,6 +357,9 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
     // The part of the body that carries the rest.
     let root = *list.iter().find(|i| roles[i] == Role::Body && s.get(**i).unwrap().attach.is_none_or(|p| !list.contains(&p))).ok_or("one part has to be the body, such as Hips or Body, with the others hanging from it")?;
     let spine: Vec<u64> = list.iter().copied().filter(|i| *i != root && roles[i] == Role::Body && s.get(*i).unwrap().bone.is_some_and(|b| b.length() > 1e-3) && s.get(*i).unwrap().attach == Some(root)).take(1).collect();
+    // A back of many bones shares the twist, so no one joint does it all.
+    let mut spine = spine;
+    while spine.len() == 1 || (!spine.is_empty() && spine.len() < 8) { let at = *spine.last().unwrap(); let Some(n) = list.iter().copied().find(|i| roles[i] == Role::Body && s.get(*i).is_some_and(|o| o.attach == Some(at) && o.bone.is_some() && ["spine", "chest", "torso", "back"].iter().any(|w| o.name.to_lowercase().contains(w)))) else { break }; spine.push(n); }
     let mid = if legs.is_empty() { Vec3::ZERO } else { legs.iter().map(|l| l.at[0]).sum::<Vec3>() / legs.len() as f32 };
     legs.sort_by(|a, b| b.at[0].dot(fwd).total_cmp(&a.at[0].dot(fwd)));
     let n = legs.len();
@@ -241,7 +373,7 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
     let amt = a.amount.clamp(0.05, 4.0);
     let steps = matches!(gait, "Walk" | "Run" | "Trot");
     if steps && n == 0 { return Err("nothing here is named as a leg. Name the parts Leg, Thigh, Shin, Foot, Paw and so on, with Left or Right".into()); }
-    let (duty, mut stride, lift, want) = match gait { "Run" if two => (0.36, 1.15, 0.34, 0.62), "Run" => (0.32, 1.25, 0.34, 0.5), "Trot" => (0.5, 0.95, 0.24, 0.62), _ => (0.62, if two { 0.78 } else { 0.72 }, 0.15, 1.05) };
+    let (duty, mut stride, lift, want) = match gait { "Run" if two => (0.27, 0.80, 0.46, 0.60), "Run" => (0.32, 1.25, 0.34, 0.5), "Trot" => (0.5, 0.95, 0.24, 0.62), _ => (0.62, if two { 0.78 } else { 0.72 }, 0.15, 1.05) };
     stride *= tall * amt.min(1.3);
     // Bigger bodies step slower.
     let want = want * match gait { "Idle" => 3.6, "Fly" => 0.75, "Swim" => 1.4, "Wave" => 0.55, _ => 1.0 } * if steps || gait == "Fly" { (tall / 0.9).sqrt().clamp(0.7, 1.7) } else { 1.0 };
@@ -253,7 +385,7 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
     let reach = |l: &Chain| { let k = l.at.len(); if k < 2 { return (l.tip.z - l.at[0].z).abs(); } let end = if k > 2 { l.at[2] } else { l.tip }; flat(l.at[1] - l.at[0]).length() + flat(end - l.at[1]).length() };
     let end = |l: &Chain| if l.at.len() > 2 { l.at[2] } else { l.tip };
     let mut drop = 0.0f32;
-    if steps { for l in legs.iter().filter(|l| l.at.len() > 1) { let h = l.at[0].z - end(l).z; let m = reach(l) * 0.985; let x = stride * 0.5 * if l.at.len() > 2 { 0.86 } else { 1.0 } + (end(l) - l.at[0]).dot(fwd).abs() * 0.5; drop = drop.max(h - (m * m - x * x).max(h * h * 0.5).sqrt()); } drop = drop.clamp(0.0, tall * 0.2); }
+    if steps { for l in legs.iter().filter(|l| l.at.len() > 1) { let h = l.at[0].z - end(l).z; let m = reach(l) * 0.985; let x = stride * if two && gait == "Run" { 0.66 } else { 0.5 } * if l.at.len() > 2 { 0.86 } else { 1.0 } + (end(l) - l.at[0]).dot(fwd).abs() * 0.5; drop = drop.max(h - (m * m - x * x).max(h * h * 0.5).sqrt()); } drop = drop.clamp(0.0, tall * 0.2); }
     let spin = |d: f32| Quat::from_axis_angle(side, d.to_radians());
     let roll = |d: f32| Quat::from_axis_angle(fwd, d.to_radians());
     let yaw = |d: f32| Quat::from_rotation_z(d.to_radians());
@@ -282,7 +414,7 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
         let mut turn = 0;
         legs.iter().map(|l| {
             let k = l.parts.len();
-            let pivot = if k > 3 { l.at[3] } else { l.tip };
+            let pivot = if k > 3 && !stiff(s, l.parts[2]) { l.at[3] } else { l.tip };
             let o = old.as_ref()?;
             let (p, _) = at(o, l.parts[k.min(3) - 1], pivot)?;
             let vel = older.as_ref().and_then(|x| at(x, l.parts[k.min(3) - 1], pivot)).map_or(Vec3::ZERO, |x| (p - x.0) * (FPS / 3.0));
@@ -318,6 +450,7 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
     };
     let mut work = s.clone();
     work.unpose();
+    let fingers = crate::motion::fingers(&work, top);
     for i in &list { work.get_mut(*i).unwrap().keys.clear(); }
     if let Some(o) = work.get_mut(top) { o.keys.clear(); }
     for step in 0..=q {
@@ -336,7 +469,7 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
         let mut grip = 1.0f32;
         match gait {
             "Walk" => { shift += up * 0.022 * amt * -(u * 2.0 * TAU + if two { 0.4 } else { 0.9 }).cos(); if two { shift += side * (tall * -0.035 * sway(u + 0.02)); turned = yaw(-6.0 * amt * (u * TAU).cos()) * roll(2.5 * sway(u + 0.02)) * spin(-3.0); } else { shift += side * (tall * 0.02 * sway(u + 0.1)); turned = roll(2.2 * sway(u + 0.1)) * spin(1.2 * sway(u * 2.0 + 0.1)) * yaw(1.6 * sway(u)); } }
-            "Run" if two => { shift += up * 0.06 * amt * (u * 2.0 * TAU - duty * TAU).cos() * -1.0; turned = yaw(-9.0 * amt * (u * TAU).cos()) * spin(-13.0); }
+            "Run" if two => { shift += up * 0.06 * amt * (u * 2.0 * TAU - duty * TAU).cos() * -1.0; shift += side * (tall * -0.022 * sway(u + 0.04)); turned = yaw(-12.0 * amt * (u * TAU).cos()) * roll(5.0 * amt * sway(u + 0.05)) * spin(-14.0 - 2.0 * (u * 2.0 * TAU).cos()); }
             "Run" => { shift += up * (0.1 * amt * sway(u + 0.62) - 0.02); turned = spin(6.5 * amt * sway(u + 0.88)); }
             "Trot" => { shift += up * 0.045 * amt * -(u * 2.0 * TAU - 0.8).cos(); turned = spin(0.8 * sway(u * 2.0)) * yaw(1.2 * sway(u)); }
             "Idle" | "Wave" => { let b = if gait == "Wave" { step as f32 / q as f32 * (secs / 3.6).round().max(1.0) } else { u }; shift += up * -0.014 * amt * (1.0 - (b * TAU).cos()) + side * (tall * 0.012 * sway(b)); turned = roll(0.7 * sway(b)); }
@@ -349,7 +482,7 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
         let go = if gait == "Jump" { fwd * (a.distance * soft((u - 0.34) / 0.38) / turns as f32 + a.distance * (t.floor().min(turns as f32 - 1.0)) / turns as f32) + base } else { along };
         put.insert(root, (shift + go, turned));
         // Chest against the hips on two legs, and the back folding and stretching in a gallop.
-        for c in &spine { put.insert(*c, (Vec3::ZERO, match gait { "Walk" if two => yaw(11.0 * amt * (u * TAU).cos()) * roll(-2.5 * sway(u + 0.02)), "Run" if two => yaw(18.0 * amt * (u * TAU).cos()), "Run" => spin(-11.0 * amt * sway(u + 0.88)), "Trot" => yaw(-2.0 * sway(u)), "Idle" => spin(0.9 * (1.0 - (u * TAU).cos())), "Roar" => spin(6.0 * through(&[(0.0, 0.0), (0.22, -0.6), (0.4, 1.0), (0.8, 1.0), (1.0, 0.0)], u)), "Swim" => yaw(-7.0 * amt * sway(u - 0.12)), _ => Quat::IDENTITY })); }
+        for c in &spine { put.insert(*c, (Vec3::ZERO, Quat::IDENTITY.slerp(match gait { "Walk" if two => yaw(11.0 * amt * (u * TAU).cos()) * roll(-2.5 * sway(u + 0.02)), "Run" if two => yaw(27.0 * amt * (u * TAU).cos()) * roll(-6.0 * amt * sway(u + 0.06)) * spin(3.0 * amt * (u * 2.0 * TAU).cos()), "Run" => spin(-11.0 * amt * sway(u + 0.88)), "Trot" => yaw(-2.0 * sway(u)), "Idle" => spin(0.9 * (1.0 - (u * TAU).cos())), "Roar" => spin(6.0 * through(&[(0.0, 0.0), (0.22, -0.6), (0.4, 1.0), (0.8, 1.0), (1.0, 0.0)], u)), "Swim" => yaw(-7.0 * amt * sway(u - 0.12)), _ => Quat::IDENTITY }, 1.0 / spine.len() as f32))); }
         // The head stays level while the body moves under it.
         let pitch = { let v = turned * fwd; v.z.atan2(v.dot(fwd)).to_degrees() };
         for c in heads { let k = c.parts.len() as f32; let g = |i: usize| { let lag = i as f32 * 0.05; match gait {
@@ -370,8 +503,12 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
             // Opposite to the leg on its side, which is furthest forward as it lands.
             let (a0, a1) = match gait { "Walk" => (-23.0 * amt * (w * TAU).cos(), 12.0 - 9.0 * amt * (w * TAU - 0.5).cos()), "Run" => (-42.0 * amt * (w * TAU).cos() - 8.0, 82.0 - 16.0 * (w * TAU).cos()), "Jump" => (through(&[(0.0, 0.0), (0.2, -48.0), (0.4, 130.0), (0.7, 60.0), (0.84, -12.0), (1.0, 0.0)], u), 18.0), "Attack" if !l => (through(&[(0.0, 0.0), (0.32, 158.0), (0.46, 48.0), (0.62, 30.0), (1.0, 0.0)], u), through(&[(0.0, 8.0), (0.32, 62.0), (0.46, 6.0), (1.0, 8.0)], u)), "Attack" => (through(&[(0.0, 0.0), (0.32, 24.0), (0.46, -30.0), (1.0, 0.0)], u), 38.0), "Roar" => (-16.0 * (u * PI).sin(), 40.0 * (u * PI).sin()), "Swim" => (0.0, 0.0), _ => (1.5 * sway(w), 7.0) };
             let raise = match gait { "Wave" if !l || arms.len() == 1 => { let e = step as f32 / q as f32 * secs; soft(e / 0.4) * soft((secs - e) / 0.4) } _ => 0.0 };
-            let g = |i: usize| if raise > 0.0 { let r = if i == 0 { roll(-out * 142.0 * raise) } else if i == 1 { roll(-out * (24.0 + 26.0 * sway(u)) * raise) } else { roll(-out * 12.0 * sway(u - 0.12) * raise) }; if i == 0 { r * hang } else { r } } else if gait == "Roar" && i == 0 { roll(-out * 32.0 * (u * PI).sin().max(0.0)) * spin(a0) * hang } else { match i { 0 => spin(a0) * hang, 1 => spin(a1), _ => Quat::IDENTITY } };
-            set(&mut put, &c.parts, &g); }
+            let g = |i: usize| if raise > 0.0 { let r = if i == 0 { roll(-out * 142.0 * raise) } else if i == 1 { roll(-out * (24.0 + 26.0 * sway(u)) * raise) } else { roll(-out * 12.0 * sway(u - 0.12) * raise) }; if i == 0 { r * hang } else { r } } else if gait == "Roar" && i == 0 { roll(-out * 32.0 * (u * PI).sin().max(0.0)) * spin(a0) * hang } else { match i { 0 => spin(a0) * hang, 1 => hang.inverse() * spin(a1) * hang, _ => Quat::IDENTITY } };
+            set(&mut put, &c.parts, &g);
+            // The shoulder goes with the arm.
+            if let Some(b) = s.get(c.parts[0]).and_then(|o| o.attach).filter(|b| *b != root && !spine.contains(b) && list.contains(b)) { put.insert(b, (Vec3::ZERO, if raise > 0.0 { roll(-out * 24.0 * raise) } else { match gait { "Run" | "Walk" => spin(a0 * 0.22) * roll(-out * 3.0 * (w * TAU).cos()), "Jump" | "Attack" => spin(a0 * 0.15), _ => Quat::IDENTITY } })); } }
+        // Hands close as people's do: fists for a run, loose otherwise.
+        for (i, ax, k) in &fingers { put.insert(*i, (Vec3::ZERO, Quat::from_axis_angle(*ax, k * match gait { "Run" => 1.15, "Attack" => 1.3, "Fly" | "Swim" => 0.1, _ => 0.35 }))); }
         // Pose the body, then reach for the ground with each leg.
         for (i, (p, r)) in &put { let o = work.get_mut(*i).unwrap(); o.keys = vec![ease(*i, key(f, o, *p, *r))]; }
         let now = posed(&work, f, &Default::default());
@@ -381,17 +518,19 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
             let w = (u + 1.0 - phase(i).fract()).fract();
             let k = l.parts.len();
             // Where the foot is in its step: along the ground, off the ground, and its tilt.
+            // A runner lands almost under the hips, pushes off well behind them, and snaps the heel up at once.
+            let behind = if two && gait == "Run" { 0.16 } else { 0.0 };
             let (x, z, tilt) = if steps {
                 let h = lift * tall * amt.min(1.4);
-                if w < duty { let v = w / duty; (stride * (0.5 - v), 0.0, if k > 2 { through(&[(0.0, 9.0), (0.14, 0.0), (0.68, 0.0), (1.0, -34.0)], v) } else { 0.0 }) }
+                if w < duty { let v = w / duty; (stride * (0.5 - v - behind), 0.0, if k > 2 { through(&[(0.0, 9.0), (0.14, 0.0), (0.68, 0.0), (1.0, -34.0)], v) } else { 0.0 }) }
                 else { let v = (w - duty) / (1.0 - duty); 
                     // Leaves and meets the ground at the ground's own speed, so it neither skids nor stops dead.
                     let m = -(1.0 - duty) / duty * 0.85; let (v2, v3) = (v * v, v * v * v);
                     let e = (3.0 * v2 - 2.0 * v3) - 0.5 + m * (v3 - 2.0 * v2 + v) + m * (v3 - v2);
-                    (stride * e, h * (PI * v.powf(0.86)).sin().max(0.0).powf(1.25), through(&[(0.0, -34.0), (0.35, if two { -44.0 } else { -58.0 }), (0.85, 12.0), (1.0, 9.0)], v)) }
+                    (stride * (e - behind), if behind > 0.0 { h * (PI * v.powf(0.66)).sin().max(0.0).powf(0.95) } else { h * (PI * v.powf(0.86)).sin().max(0.0).powf(1.25) }, through(&[(0.0, -34.0), (0.35, if two { -44.0 } else { -58.0 }), (0.85, 12.0), (1.0, 9.0)], v)) }
             } else if gait == "Jump" { (0.0, 0.0, through(&[(0.0, 0.0), (0.24, 0.0), (0.36, -48.0), (0.6, -20.0), (0.72, 0.0), (1.0, 0.0)], u)) } else { (0.0, 0.0, 0.0) };
             let body = along * if gait == "Jump" { 0.0 } else { 1.0 };
-            let pivot = if k > 3 { l.at[3] } else { l.tip };
+            let pivot = if k > 3 && !stiff(s, l.parts[2]) { l.at[3] } else { l.tip };
             let ground = pivot + body + fwd * x + Vec3::Z * z;
             let ground = if gait == "Jump" { pivot + go + Vec3::Z * (Vec3::Z * tall * 0.9 * amt * air).z + Vec3::Z * tall * 0.24 * air } else { ground };
             // Legs in the air trail behind instead.
@@ -428,7 +567,7 @@ pub fn act(s: &mut Scene, top: u64, a: &Act) -> R<Vec<f32>> {
             put.insert(l.parts[0], (Vec3::ZERO, held.inverse() * ax(r1)));
             put.insert(l.parts[1], (Vec3::ZERO, ax(r1).inverse() * ax(r2)));
             if k > 2 { put.insert(l.parts[2], (Vec3::ZERO, ax(r2).inverse() * spin(tilt))); }
-            if k > 3 { let toe = curl.unwrap_or(if steps && w >= duty { -48.0 * (PI * (w - duty) / (1.0 - duty)).sin() } else { 0.0 }); put.insert(l.parts[3], (Vec3::ZERO, spin(tilt).inverse() * spin(toe * grip - 60.0 * (1.0 - grip)))); }
+            if k > 3 { let hard = stiff(s, l.parts[2]); let toe = if hard { 0.0 } else { curl.unwrap_or(if steps && w >= duty { -48.0 * (PI * (w - duty) / (1.0 - duty)).sin() } else { 0.0 }) }; put.insert(l.parts[3], (Vec3::ZERO, if hard { Quat::IDENTITY } else { spin(tilt).inverse() * spin(toe * grip - 60.0 * (1.0 - grip)) })); }
         }
         for (i, (p, r)) in put { let k = ease(i, key(f, work.get(i).unwrap(), p, r)); new.entry(i).or_default().push(k); }
     }

@@ -51,7 +51,7 @@ Then ask for something, such as "build a small house in Real and check how it lo
 | `get_scene` | Lists the objects with their position, size, color and modifiers |
 | `roblox_car` | The Luau code that makes a finished car drive in Roblox, with springs, steering and doors that open |
 | `python` | Blender-style Python for detailed models of hundreds of parts, with shaping tools for skins, sheet metal, pipes, cuts, and panels, seams, bolts and letters on curved surfaces. You watch it grow part by part, and the AI can change its last script instead of sending it again |
-| `how_to` | How a skilled modeler builds vehicles, buildings, creatures, props, furniture, nature and aircraft. Techniques, no ready-made models |
+| `skills` | How a professional does one kind of work: maps, cities, buildings, vehicles, characters, sculpting, lighting, rigging, animation, effects, sound, film, logos, Roblox and more, with code that runs |
 | `proportions` | Real measurements, and what is too long, too high or in the wrong place on the model |
 | `blueprint` | Drawings to scale from the side, front, back side and top |
 | `build` | Up to 200 steps at once: meshes, sculpting with blended colors and fur, bodies, tracks, textures, effects, animation and lighting. Answers with a picture and a list of floating parts and holes. One call is one undo |
@@ -64,6 +64,12 @@ Then ask for something, such as "build a small house in Real and check how it lo
 | `add_reference`, `see_reference` | Pins a picture or video in the studio and looks at it. Files from the internet are fetched by the Worker, not by your device |
 | `library` | Lists the ready-made textures, sounds, effects and motions |
 | `undo`, `redo` | Steps back and forward |
+
+## Skills
+
+The AI opens the skills it needs by itself. You can also ask for one, such as "use the map and lighting skills and make a harbor town". In apps that show prompts, they are in the menu as well.
+
+They live in [`skills`](skills), one folder each. To add your own, make a folder with a `SKILL.md`, add its name in `src/skills.ts` and deploy. The folders also work as files in AIs that take skills.
 
 The AI can't open, save or export files on your computer through this.
 

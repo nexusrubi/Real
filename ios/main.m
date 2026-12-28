@@ -28,6 +28,7 @@ void real_resize(float w, float h, float scale, float left, float top, float rig
 void real_touch(int phase, uint64_t id, float x, float y);
 void real_text(const char *s);
 void real_key(int k);
+void real_pasted(const char *s);
 void real_picked(const char *kind, const char *path);
 void real_pause(void);
 bool real_work(void);
@@ -220,6 +221,7 @@ void real_report(const char *s);
     NSRange c = [q rangeOfString:@":"];
     NSString *what = c.length ? [q substringToIndex:c.location] : q, *v = c.length ? [q substringFromIndex:c.location + 1] : @"";
     if ([what isEqualToString:@"copy"]) UIPasteboard.generalPasteboard.string = v;
+    else if ([what isEqualToString:@"paste"]) real_pasted((UIPasteboard.generalPasteboard.string ?: @"").UTF8String);
     else if ([what isEqualToString:@"url"]) { NSURL *u = [NSURL URLWithString:v]; if (u) [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil]; }
     else if ([what isEqualToString:@"reference"]) {
         PHPickerConfiguration *g = [PHPickerConfiguration new];

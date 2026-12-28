@@ -2,7 +2,7 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-pub const SIZE: usize = 512;
+pub const SIZE: usize = 1024;
 pub const MAX_LAYERS: usize = 16;
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Kind { /** Clouds. */ Noise, /** Long fibres. */ Grain, /** Each cell one tone. */ Cells, /** The lines between cells. */ Cracks, /** The gaps of offset blocks. */ Bricks, /** Each offset block one tone. */ BrickTone, /** The gaps of a square grid. */ Tiles, TileTone, Stripes, Dots, /** Fine specks. */ Speckle, /** Over and under threads. */ Weave, /** Overlapping rounded rows: roofs, fish, dragons. */ Scales, /** Growth rings, stretched along the plank. */ Rings, /** Ridges like marble veins. */ Veins, Fill }
@@ -168,16 +168,16 @@ pub fn preset(name: &str) -> Option<Texture> {
     let l = |k: Kind, c: &str, s: [f32; 2], o: f32, cover: f32, sharp: f32, warp: f32, height: f32| Layer { kind: k, color: c.into(), scale: s, opacity: o, cover, sharp, warp, height, seed: 0 };
     let t = |base: &str, roughness: f32, metallic: f32, size: f32, layers: Vec<Layer>| Texture { base: base.into(), roughness, metallic, size, layers: layers.into_iter().enumerate().map(|(i, l)| Layer { seed: if matches!(l.kind, Bricks | BrickTone | Tiles | TileTone | Cells | Cracks) { 1 } else { i as u32 }, ..l }).collect() };
     Some(match *name {
-        "Brick" => t("#9C4A36", 0.9, 0.0, 1.6, vec![l(BrickTone, "#7A3427", [6., 12.], 0.75, 0.5, 0.2, 0., 0.), l(BrickTone, "#B96A4C", [6., 12.], 0.5, 0.25, 0.7, 0., 0.), l(Noise, "#5E2A20", [14., 14.], 0.4, 0.45, 0.1, 0., 0.2), l(Speckle, "#D39A7E", [10., 10.], 0.4, 0.15, 0.5, 0., 0.1), l(Bricks, "#B8AFA3", [6., 12.], 1.0, 0.6, 0.8, 0.12, -1.1), l(Noise, "#6E655C", [30., 30.], 0.25, 0.4, 0.1, 0., 0.25)]),
+        "Brick" => t("#9C4A36", 0.9, 0.0, 1.6, vec![l(BrickTone, "#7A3427", [6., 12.], 0.75, 0.5, 0.2, 0., 0.), l(BrickTone, "#B96A4C", [6., 12.], 0.5, 0.25, 0.7, 0., 0.), l(Noise, "#5E2A20", [14., 14.], 0.4, 0.45, 0.1, 0., 0.2), l(Speckle, "#D39A7E", [12., 12.], 0.25, 0.05, 0.5, 0., 0.1), l(Noise, "#C98667", [36., 36.], 0.3, 0.3, 0.2, 0., -0.15), l(Bricks, "#B8AFA3", [6., 12.], 1.0, 0.34, 0.85, 0.035, -1.1), l(Noise, "#6E655C", [30., 30.], 0.25, 0.4, 0.1, 0., 0.25)]),
         "Stone wall" => t("#87847D", 0.92, 0.0, 2.0, vec![l(Cells, "#6A6862", [5., 7.], 0.7, 0.5, 0.2, 0.35, 0.), l(Cells, "#A19C90", [5., 7.], 0.6, 0.25, 0.6, 0.35, 0.), l(Noise, "#4F4D49", [12., 12.], 0.45, 0.45, 0.1, 0., 0.7), l(Cracks, "#3B3936", [5., 7.], 0.95, 0.5, 0.5, 0.35, -1.6), l(Noise, "#5F6B47", [5., 5.], 0.35, 0.3, 0.3, 0., 0.)]),
         "Cobblestone" => t("#7C7870", 0.85, 0.0, 2.0, vec![l(Cells, "#5F5C57", [9., 9.], 0.8, 0.5, 0.1, 0.1, 0.), l(Cells, "#9A958A", [9., 9.], 0.6, 0.3, 0.5, 0.1, 0.), l(Noise, "#4A4742", [24., 24.], 0.3, 0.4, 0.1, 0., 0.3), l(Cracks, "#2E2B27", [9., 9.], 1.0, 0.9, 0.0, 0.1, -2.2)]),
-        "Concrete" => t("#9B9A96", 0.9, 0.0, 2.5, vec![l(Noise, "#83827E", [3., 3.], 0.6, 0.5, 0.0, 0., 0.), l(Noise, "#B1AFA9", [14., 14.], 0.35, 0.4, 0.1, 0., 0.15), l(Speckle, "#6B6A66", [10., 10.], 0.55, 0.12, 0.5, 0., -0.5), l(Veins, "#6E6C68", [3., 3.], 0.35, 0.04, 0.9, 0.8, -0.3)]),
+        "Concrete" => t("#9B9A96", 0.9, 0.0, 2.5, vec![l(Noise, "#83827E", [3., 3.], 0.6, 0.5, 0.0, 0., 0.), l(Noise, "#B1AFA9", [14., 14.], 0.35, 0.4, 0.1, 0., 0.15), l(Noise, "#74736E", [40., 40.], 0.25, 0.35, 0.2, 0., -0.2), l(Speckle, "#6B6A66", [9., 9.], 0.45, 0.03, 0.5, 0., -0.5), l(Veins, "#6E6C68", [2., 2.], 0.3, 0.02, 0.9, 0.8, -0.3)]),
         "Asphalt" => t("#38383A", 0.95, 0.0, 2.0, vec![l(Speckle, "#6B6B6E", [14., 14.], 0.7, 0.45, 0.5, 0., 0.8), l(Speckle, "#1D1D1F", [11., 11.], 0.7, 0.4, 0.5, 0., -0.6), l(Noise, "#29292B", [3., 3.], 0.5, 0.45, 0.0, 0., 0.)]),
-        "Planks" => t("#96693F", 0.7, 0.0, 2.0, vec![l(TileTone, "#75502F", [6., 1.], 0.7, 0.5, 0.1, 0., 0.), l(TileTone, "#B08355", [6., 1.], 0.5, 0.25, 0.5, 0., 0.), l(Grain, "#5B3B20", [5., 2.], 0.6, 0.45, 0.2, 0.15, -0.35), l(Rings, "#6B4626", [9., 1.], 0.35, 0.3, 0.3, 0.5, 0.), l(Tiles, "#23150B", [6., 1.], 1.0, 0.12, 0.9, 0.02, -1.6)]),
+        "Planks" => t("#96693F", 0.7, 0.0, 2.0, vec![l(TileTone, "#75502F", [6., 1.], 0.7, 0.5, 0.1, 0., 0.), l(TileTone, "#B08355", [6., 1.], 0.5, 0.25, 0.5, 0., 0.), l(Grain, "#5B3B20", [5., 2.], 0.6, 0.45, 0.2, 0.15, -0.35), l(Rings, "#6B4626", [9., 1.], 0.35, 0.3, 0.3, 0.5, 0.), l(Tiles, "#23150B", [6., 1.], 1.0, 0.045, 0.95, 0.01, -1.2)]),
         "Wood" => t("#A87546", 0.6, 0.0, 1.5, vec![l(Rings, "#7A4E2A", [7., 1.], 0.65, 0.45, 0.1, 0.5, -0.1), l(Grain, "#5E3A1C", [4., 2.], 0.45, 0.42, 0.2, 0.3, -0.2), l(Noise, "#C08D59", [4., 1.], 0.35, 0.4, 0.0, 0., 0.)]),
         "Bark" => t("#5A4633", 0.95, 0.0, 1.2, vec![l(Grain, "#2B1F15", [2., 4.], 0.95, 0.5, 0.35, 1.2, -2.0), l(Grain, "#87705A", [3., 5.], 0.6, 0.3, 0.4, 1.0, 0.9), l(Noise, "#5D6A3C", [4., 4.], 0.35, 0.3, 0.3, 0., 0.)]),
-        "Grass" => t("#4C7A2C", 0.95, 0.0, 2.0, vec![l(Noise, "#35591D", [5., 5.], 0.75, 0.5, 0.0, 0., 0.), l(Grain, "#6FA33B", [4., 22.], 0.75, 0.42, 0.4, 1.4, 0.8), l(Grain, "#23420F", [5., 26.], 0.75, 0.38, 0.4, 2.0, -0.9), l(Speckle, "#A7C065", [8., 8.], 0.4, 0.08, 0.5, 0., 0.3)]),
-        "Dirt" => t("#6B4B32", 0.97, 0.0, 2.0, vec![l(Noise, "#4C3321", [6., 6.], 0.75, 0.5, 0.1, 0.4, -0.5), l(Noise, "#87664A", [16., 16.], 0.5, 0.4, 0.2, 0., 0.6), l(Speckle, "#A08A70", [7., 7.], 0.7, 0.12, 0.6, 0., 1.0)]),
+        "Grass" => t("#4B6B2F", 0.95, 0.0, 2.0, vec![l(Noise, "#3A5524", [4., 4.], 0.7, 0.5, 0.0, 0., 0.), l(Noise, "#77803F", [6., 6.], 0.35, 0.35, 0.1, 0.5, 0.), l(Grain, "#6B8C3C", [6., 40.], 0.65, 0.42, 0.3, 0.7, 0.5), l(Grain, "#253C14", [7., 46.], 0.7, 0.38, 0.3, 0.9, -0.6), l(Grain, "#93A556", [9., 52.], 0.5, 0.18, 0.5, 1.1, 0.4)]),
+        "Dirt" => t("#6B4B32", 0.97, 0.0, 2.0, vec![l(Noise, "#4C3321", [6., 6.], 0.75, 0.5, 0.1, 0.4, -0.5), l(Noise, "#87664A", [16., 16.], 0.5, 0.4, 0.2, 0., 0.6), l(Noise, "#553A26", [40., 40.], 0.45, 0.4, 0.2, 0., 0.35), l(Cracks, "#3E2918", [7., 7.], 0.25, 0.12, 0.3, 1.5, -0.4), l(Speckle, "#8F7A62", [5., 5.], 0.7, 0.05, 0.6, 0., 0.9), l(Speckle, "#A08A70", [9., 9.], 0.5, 0.03, 0.6, 0., 0.7)]),
         "Sand" => t("#D9BC86", 0.95, 0.0, 2.5, vec![l(Stripes, "#C4A46C", [1., 12.], 0.5, 0.5, 0.0, 0.9, 1.1), l(Noise, "#E8D1A1", [6., 6.], 0.5, 0.45, 0.0, 0., 0.), l(Speckle, "#A98B58", [16., 16.], 0.35, 0.3, 0.5, 0., 0.15)]),
         "Snow" => t("#E9F0F6", 0.75, 0.0, 3.0, vec![l(Noise, "#C6D6E6", [3., 3.], 0.6, 0.45, 0.0, 0., 0.9), l(Speckle, "#FFFFFF", [16., 16.], 0.9, 0.15, 0.6, 0., 0.2)]),
         "Rock" => t("#77726A", 0.95, 0.0, 2.0, vec![l(Noise, "#4E4A45", [4., 4.], 0.8, 0.5, 0.1, 1.0, -1.5), l(Noise, "#A19A8E", [9., 9.], 0.55, 0.4, 0.2, 0.6, 1.4), l(Veins, "#2C2926", [3., 3.], 0.8, 0.1, 0.7, 1.2, -1.2), l(Speckle, "#C0B9AB", [12., 12.], 0.3, 0.15, 0.5, 0., 0.2)]),
@@ -185,7 +185,7 @@ pub fn preset(name: &str) -> Option<Texture> {
         "Tiles" => t("#DDE3E6", 0.2, 0.0, 1.6, vec![l(TileTone, "#C5D0D6", [4., 4.], 0.7, 0.5, 0.0, 0., 0.), l(Noise, "#F5F8F9", [5., 5.], 0.4, 0.4, 0.0, 0., 0.), l(Tiles, "#8B8F91", [4., 4.], 1.0, 0.28, 0.85, 0., -1.2)]),
         "Roof tiles" => t("#4F2219", 0.85, 0.0, 1.8, vec![l(Scales, "#B9583C", [8., 8.], 1.0, 0.6, 0.5, 0.03, 1.7), l(BrickTone, "#6F2D20", [8., 8.], 0.45, 0.4, 0.2, 0., 0.), l(Noise, "#D98A66", [12., 12.], 0.25, 0.35, 0.1, 0., 0.15)]),
         "Brushed metal" => t("#B9BDC2", 0.35, 1.0, 1.0, vec![l(Grain, "#8E9399", [14., 1.], 0.55, 0.5, 0.0, 0., -0.12), l(Grain, "#DDE1E5", [18., 1.], 0.5, 0.35, 0.2, 0., 0.1)]),
-        "Rusty metal" => t("#6F7377", 0.7, 0.5, 2.0, vec![l(Noise, "#94989C", [9., 9.], 0.4, 0.4, 0.1, 0., 0.1), l(Noise, "#7B3B17", [4., 4.], 0.95, 0.52, 0.55, 0.8, 0.7), l(Noise, "#B9622A", [8., 8.], 0.75, 0.38, 0.4, 0.8, 0.5), l(Speckle, "#3D1D0D", [10., 10.], 0.8, 0.2, 0.5, 0., -0.6)]),
+        "Rusty metal" => t("#6F7377", 0.7, 0.5, 2.0, vec![l(Noise, "#94989C", [9., 9.], 0.4, 0.4, 0.1, 0., 0.1), l(Noise, "#7B3B17", [4., 4.], 0.95, 0.52, 0.55, 0.8, 0.7), l(Noise, "#B9622A", [8., 8.], 0.75, 0.38, 0.4, 0.8, 0.5), l(Noise, "#4A2310", [26., 26.], 0.5, 0.36, 0.3, 0.3, -0.5), l(Speckle, "#3D1D0D", [10., 10.], 0.6, 0.05, 0.5, 0., -0.5)]),
         "Metal plates" => t("#6B7178", 0.45, 0.8, 2.0, vec![l(TileTone, "#565C63", [2., 2.], 0.6, 0.5, 0.0, 0., 0.), l(Grain, "#8D949B", [10., 2.], 0.3, 0.4, 0.2, 0., 0.05), l(Dots, "#A7AEB5", [16., 16.], 0.45, 0.22, 0.8, 0., 0.9), l(Tiles, "#1C1F23", [2., 2.], 1.0, 0.1, 0.9, 0., -1.8), l(Noise, "#3A3E43", [6., 6.], 0.35, 0.35, 0.3, 0.5, 0.)]),
         "Fabric" => t("#2F4B7C", 0.95, 0.0, 0.6, vec![l(Weave, "#5B7DB8", [28., 28.], 0.9, 0.5, 0.3, 0.02, 0.8), l(Noise, "#21365C", [6., 6.], 0.3, 0.45, 0.0, 0., 0.)]),
         "Leather" => t("#6A3D22", 0.55, 0.0, 0.8, vec![l(Noise, "#4B2914", [4., 4.], 0.6, 0.5, 0.0, 0., 0.), l(Cells, "#7D4C2C", [26., 26.], 0.4, 0.5, 0.0, 0.3, 0.), l(Cracks, "#331A0C", [26., 26.], 0.8, 0.5, 0.1, 0.3, -1.0)]),
@@ -195,6 +195,46 @@ pub fn preset(name: &str) -> Option<Texture> {
         "Lava" => t("#FF7A12", 0.8, 0.0, 2.5, vec![l(Noise, "#FFD23C", [5., 5.], 0.7, 0.4, 0.1, 0.6, 0.), l(Noise, "#C22A05", [7., 7.], 0.6, 0.4, 0.1, 0.6, 0.), l(Noise, "#1B1210", [4., 4.], 1.0, 0.56, 0.75, 1.4, 1.4), l(Noise, "#3A2A25", [14., 14.], 0.4, 0.3, 0.2, 0., 0.5)]),
         _ => t("#6B7048", 0.9, 0.0, 2.0, vec![l(Noise, "#3E4A2C", [4., 5.], 1.0, 0.5, 0.97, 0.5, 0.), l(Noise, "#8E8258", [4., 4.], 1.0, 0.38, 0.97, 0.5, 0.), l(Noise, "#23251B", [6., 5.], 1.0, 0.28, 0.97, 0.5, 0.)]),
     })
+}
+/// The picture for a texture, drawn once and shared by everything that asks for the same one.
+pub fn shared(label: &str, t: &Texture, have: impl Iterator<Item = std::sync::Arc<crate::scene::Tex>>) -> std::sync::Arc<crate::scene::Tex> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(&(&t.base, &t.layers)).unwrap().hash(&mut h);
+    let name = format!("{label} {:08x}", h.finish() as u32);
+    let mut have = have; have.find(|x| x.name == name).unwrap_or_else(|| std::sync::Arc::new(tex(&name, t)))
+}
+/// A texture asked for on one material of a mesh.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Want { pub preset: Option<String>, #[serde(default)] pub paint: Vec<Layer>, pub base: Option<String>, pub repeat: Option<f32>, /** The direction boards, grain and rows of brick run up along. */ pub along: Option<usize>, /** Every loose piece gets a part of the picture of its own. */ #[serde(default)] pub vary: bool }
+impl Want {
+    pub fn texture(&self) -> Result<Texture, String> {
+        let mut t = match &self.preset { Some(p) => preset(p).ok_or_else(|| format!("there is no texture called \"{p}\". There are: {}", PRESETS.join(", ")))?, None => Texture::default() };
+        if let Some(b) = &self.base { t.base = b.clone(); }
+        t.layers.extend(self.paint.iter().cloned());
+        if let Some(k) = self.repeat { t.size = k; }
+        t.check()?; Ok(t)
+    }
+    /// Lays it on the faces of one material at its real size, however the object is stretched.
+    pub fn lay(&self, m: &mut crate::mesh::Mesh, mat: u16, scale: Vec3, size: f32) {
+        use glam::Vec2;
+        let k = scale.abs().max(Vec3::splat(1e-6));
+        let mut root: Vec<u32> = if self.vary { (0..m.pos.len() as u32).collect() } else { vec![] };
+        fn top(r: &mut [u32], mut i: u32) -> u32 { while r[i as usize] != i { r[i as usize] = r[r[i as usize] as usize]; i = r[i as usize]; } i }
+        if self.vary { for f in &m.faces { for w in f.v.windows(2) { let (a, b) = (top(&mut root, w[0]), top(&mut root, w[1])); root[a.max(b) as usize] = a.min(b); } } }
+        for i in 0..m.faces.len() {
+            if m.faces[i].mat != mat { continue; }
+            let n = (m.face_normal(&m.faces[i]) / k).normalize_or_zero(); let a = n.abs();
+            // Right and up on the face, seen from outside.
+            let side = if a.z >= a.x && a.z >= a.y { 2 } else if a.x >= a.y { 0 } else { 1 };
+            let up = match self.along { Some(u) if u != side => u, Some(_) => (side + 1) % 3, None => if side == 2 { 1 } else { 2 } };
+            let (u, s) = (Vec3::AXES[up], Vec3::AXES[side] * n[side].signum()); let r = u.cross(s);
+            let off = if self.vary { let t = top(&mut root, m.faces[i].v[0]) as i32; Vec2::new(h(t, 1, 5), h(t, 2, 5)) } else { Vec2::splat(0.5) };
+            let uv = m.faces[i].v.iter().map(|v| { let p = m.pos[*v as usize] * k; Vec2::new(p.dot(r), p.dot(u)) / size + off }).collect();
+            m.faces[i].uv = uv;
+        }
+    }
 }
 /// What a texture was made from, kept in its name so it can be changed later.
 pub fn tex(name: &str, t: &Texture) -> crate::scene::Tex { crate::scene::Tex { name: name.into(), bytes: t.draw(), id: crate::scene::new_id() } }
@@ -210,9 +250,9 @@ mod t {
             t.check().unwrap();
             let im = image::load_from_memory(&t.draw()).unwrap().to_rgb8();
             // The seam looks like anywhere else.
-            let d = |x: u32, y: u32| (0..512).map(|k| { let (a, b) = (im.get_pixel(x, k), im.get_pixel(y, k)); (0..3).map(|c| a[c].abs_diff(b[c]) as f32).sum::<f32>() }).sum::<f32>();
-            let (seam, usual) = (d(511, 0), (1..16).map(|k| d(k * 32 - 1, k * 32)).fold(0.0, f32::max));
-            assert!(seam <= usual * 1.6 + 2500.0, "{p}: {seam} {usual}");
+            let d = |x: u32, y: u32| (0..SIZE as u32).map(|k| { let (a, b) = (im.get_pixel(x, k), im.get_pixel(y, k)); (0..3).map(|c| a[c].abs_diff(b[c]) as f32).sum::<f32>() }).sum::<f32>();
+            let (seam, usual) = (d(SIZE as u32 - 1, 0), (1..32).map(|k| d(k * 32 - 1, k * 32)).fold(0.0, f32::max));
+            assert!(seam <= usual * 1.6 + 5000.0, "{p}: {seam} {usual}");
             image::imageops::replace(&mut sheet, &image::imageops::thumbnail(&im, 252, 252), i as i64 % 7 * 256, i as i64 / 7 * 256);
         }
         if let Ok(f) = std::env::var("REAL_SHEET") { sheet.save(f).unwrap(); }

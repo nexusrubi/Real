@@ -195,14 +195,32 @@ fn split<T: Send>(rows: usize, f: impl Fn(Range<usize>) -> Vec<T> + Sync) -> Vec
 fn mat(o: &DrawObj, i: u16) -> Material { o.mats.get(i as usize).or(o.mats.last()).cloned().unwrap_or_default() }
 
 pub fn picture(f: &Frame, w: usize, h: usize) -> egui::ColorImage { picture_at(f, w, h, true) }
+/// The picture and halves of it down to a dot, for drawing it far away without sparkle.
+fn shrunk(i: image::RgbaImage) -> Vec<image::RgbaImage> {
+    let mut l = vec![i];
+    while l.len() < 13 { let i = &l[l.len() - 1]; let (w, h) = i.dimensions(); if w.max(h) < 2 { break; } let n = image::imageops::thumbnail(i, (w / 2).max(1), (h / 2).max(1)); l.push(n); }
+    l
+}
+/// The color between the four nearest dots.
+fn dab(i: &image::RgbaImage, uv: Vec2) -> Vec4 {
+    let (w, h) = (i.width() as i32, i.height() as i32);
+    let (x, y) = (uv.x.rem_euclid(1.0) * w as f32 - 0.5, (1.0 - uv.y).rem_euclid(1.0) * h as f32 - 0.5);
+    let (a, b) = (x.floor(), y.floor());
+    let at = |u: i32, v: i32| Vec4::from(i.get_pixel(u.rem_euclid(w) as u32, v.rem_euclid(h) as u32).0.map(|c| c as f32 / 255.0));
+    let (u, v) = (a as i32, b as i32);
+    at(u, v).lerp(at(u + 1, v), x - a).lerp(at(u, v + 1).lerp(at(u + 1, v + 1), x - a), y - b)
+}
 /// Pictures opened for drawing, kept while they are in use.
-static OPEN: std::sync::Mutex<Vec<(u64, Option<std::sync::Arc<image::RgbaImage>>)>> = std::sync::Mutex::new(vec![]);
+static OPEN: std::sync::Mutex<Vec<(u64, Option<std::sync::Arc<Vec<image::RgbaImage>>>)>> = std::sync::Mutex::new(vec![]);
 /// `fine` smooths edges by drawing at twice the size. Without it, a cheaper pass softens only the steps.
 pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage {
     let day = f.sky.day();
     // The scene as the sun sees it.
     let mut b: Option<(Vec3, Vec3)> = None;
-    for o in &f.objs { for i in 0..8 { let p = o.model.transform_point3(Vec3::new(if i & 1 == 0 { o.bb.0.x } else { o.bb.1.x }, if i & 2 == 0 { o.bb.0.y } else { o.bb.1.y }, if i & 4 == 0 { o.bb.0.z } else { o.bb.1.z })); if p.is_finite() { b = Some(b.map_or((p, p), |(a, c)| (a.min(p), c.max(p)))); } } }
+    // Wide flat ground catches shadows but throws none worth having, so it doesn't stretch the map.
+    let flat = |o: &DrawObj| { let z = (o.bb.1 - o.bb.0) * Vec3::new(o.model.x_axis.truncate().length(), o.model.y_axis.truncate().length(), o.model.z_axis.truncate().length()); z.min_element() < z.max_element() * 0.004 && z.max_element() > 4.0 };
+    let some = f.objs.iter().any(|o| !flat(o));
+    for o in f.objs.iter().filter(|o| !some || !flat(o)) { for i in 0..8 { let p = o.model.transform_point3(Vec3::new(if i & 1 == 0 { o.bb.0.x } else { o.bb.1.x }, if i & 2 == 0 { o.bb.0.y } else { o.bb.1.y }, if i & 4 == 0 { o.bb.0.z } else { o.bb.1.z })); if p.is_finite() { b = Some(b.map_or((p, p), |(a, c)| (a.min(p), c.max(p)))); } } }
     let mut l = Light { d: day, f, map: vec![], mat: Mat4::IDENTITY, off: 0.0 };
     if let Some((lo, hi)) = b.filter(|_| f.sky.shadows) {
         let (c, r) = ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.1) * 1.02);
@@ -220,12 +238,12 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
             z
         });
     }
-    let mut tex: HashMap<u64, Option<std::sync::Arc<image::RgbaImage>>> = HashMap::new();
+    let mut tex: HashMap<u64, Option<std::sync::Arc<Vec<image::RgbaImage>>>> = HashMap::new();
     for t in f.objs.iter().flat_map(|o| &o.mats).filter_map(|m| m.tex.as_ref()) { tex.entry(t.id).or_insert_with(|| {
         let mut l = OPEN.lock().unwrap();
         if let Some(x) = l.iter().find(|x| x.0 == t.id) { return x.1.clone(); }
         if l.len() > 24 { l.remove(0); }
-        let i = image::load_from_memory(&t.bytes).ok().map(|i| std::sync::Arc::new(i.to_rgba8()));
+        let i = image::load_from_memory(&t.bytes).ok().map(|i| std::sync::Arc::new(shrunk(i.to_rgba8())));
         l.push((t.id, i.clone()));
         i
     }); }
@@ -270,6 +288,14 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
                 let im = mt.tex.as_ref().and_then(|t| tex.get(&t.id)?.as_ref());
                 for t in g.tri[b.1 as usize * N..(b.1 + b.2) as usize * N].chunks_exact(3 * N) {
                     let at = |i: usize, k: usize| Vec3::from_slice(&t[i * N + k..]);
+                    // Dots of the picture for each dot on the screen, which says how far to shrink it.
+                    let size = im.map_or(0.0, |im| {
+                        let c = [0, 1, 2].map(|i| m * at(i, 0).extend(1.0));
+                        if c.iter().any(|c| c.w < 1e-4) { return 3.0; }
+                        let s = c.map(|c| Vec2::new(c.x / c.w * bw as f32, c.y / c.w * bh as f32) * 0.5);
+                        let u = [0, 1, 2].map(|i| at(i, 6).truncate() * Vec2::new(im[0].width() as f32, im[0].height() as f32));
+                        ((u[1] - u[0]).perp_dot(u[2] - u[0]).abs() / (s[1] - s[0]).perp_dot(s[2] - s[0]).abs().max(1e-6)).max(1e-6).log2() * 0.5
+                    }).clamp(0.0, 12.0);
                     fill([0, 1, 2].map(|i| m * at(i, 0).extend(1.0)), bw, bh, &rows, |x, y, z, s| {
                         let i = (y - rows.start) * bw + x;
                         if z > dep[i] { return; }
@@ -279,7 +305,7 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
                         let n = (nm * mix(3)).normalize_or(v);
                         let back = n.dot(v) < 0.0;
                         let (mut a, uv) = (Vec4::from(mt.color), mix(6).truncate());
-                        if let Some(im) = im { let q = |u: f32, n: u32| ((u.rem_euclid(1.0) * n as f32) as u32).min(n - 1); a *= Vec4::from(im.get_pixel(q(uv.x, im.width()), q(1.0 - uv.y, im.height())).0.map(|c| c as f32 / 255.0)); }
+                        if let Some(im) = im { let k = (size as usize).min(im.len() - 1); let n = (k + 1).min(im.len() - 1); a *= dab(&im[k], uv).lerp(dab(&im[n], uv), size.fract()); }
                         if a.w < 0.05 { return; }
                         let col3 = a.xyz();
                         let mut c = l.lit(&mt, col3, &mut a.w, p, if back { -n } else { n }, v);

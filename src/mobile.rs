@@ -16,7 +16,8 @@ fn with<R: Default>(f: impl FnOnce(&mut Host) -> R) -> R { HOST.with(|h| h.borro
 /// The drawing surface is new. Also called when the system threw the old one away, which keeps the open project.
 fn start(load: impl FnMut(&str) -> *const c_void) {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| std::panic::set_hook(Box::new(|p| { eprintln!("{p}"); files::report(&format!("Stopped by a mistake in Real: {p}")); })));
+    // Android has set one that writes to its own log.
+    #[cfg(not(target_os = "android"))] ONCE.call_once(|| std::panic::set_hook(Box::new(|p| { eprintln!("{p}"); files::report(&format!("Stopped by a mistake in Real: {p}")); })));
     let gl = Arc::new(unsafe { glow::Context::from_loader_function(load) });
     // The library asks for low precision, which phone chips take at its word: letters then come out sliced, because
     // half a number's worth of digits can't point at one letter in a wide sheet of them.
@@ -77,11 +78,24 @@ fn pause() { with(|a| a.app.pause()) }
 /// Called a few times a second while off the screen. False when the shell may let the app sleep.
 fn work() -> bool {
     // A mistake while building must not take the open project down with it. The hook above has already noted it.
-    std::panic::catch_unwind(|| with(|a| { let now = a.t0.elapsed().as_secs_f64(); a.app.work(&a.ctx, now) })).unwrap_or(true)
+    stacker::grow(16 << 20, || std::panic::catch_unwind(|| with(|a| { let now = a.t0.elapsed().as_secs_f64(); a.app.work(&a.ctx, now) })).unwrap_or(true))
 }
 
-/// Draws a frame. Returns milliseconds until the next one is due, plus 1024 while a text field wants the keyboard, plus 2048 while an AI may go on building off the screen.
+/// Draws a frame, with room for deep work. A mistake in one costs that frame and not the app: the open project goes on in a fresh window.
 fn frame() -> i32 {
+    static BAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    use std::sync::atomic::Ordering::Relaxed;
+    match stacker::grow(16 << 20, || std::panic::catch_unwind(draw)) {
+        Ok(n) => { BAD.store(0, Relaxed); n }
+        Err(e) => {
+            if BAD.fetch_add(1, Relaxed) > 20 { std::panic::resume_unwind(e); }
+            HOST.with(|h| if let Some(a) = h.borrow_mut().as_mut() { a.ctx = Context::default(); a.events.clear(); a.finger = None; a.app.mend(&a.ctx); });
+            16
+        }
+    }
+}
+/// What `frame` does. Returns milliseconds until the next one is due, plus 1024 while a text field wants the keyboard, plus 2048 while an AI may go on building off the screen.
+fn draw() -> i32 {
     with(|a| {
         let s = a.scale;
         let rect = Rect::from_min_max(pos2(a.inset[0], a.inset[1]) / s, pos2(a.size[0] - a.inset[2], a.size[1] - a.inset[3]) / s);
@@ -158,7 +172,7 @@ mod android {
         let d = [&set, &docs, &tmp].map(|s| PathBuf::from(st(&mut env, s)));
         ONCE.call_once(|| {
             if let Ok(c) = env.new_global_ref(&me) { let _ = CORE.set(c); }
-            std::panic::set_hook(Box::new(|i| log(&i.to_string())));
+            std::panic::set_hook(Box::new(|i| { log(&i.to_string()); files::report(&format!("Stopped by a mistake in Real: {i}")); }));
             files::set_dirs(d);
             // The sound library looks these up. The reference is kept for the life of the process.
             let g = env.new_global_ref(ctx).unwrap();
@@ -174,6 +188,7 @@ mod android {
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_text(mut env: JNIEnv, _: JClass, s: JString) { let s = st(&mut env, &s); text(s); }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_key(_: JNIEnv, _: JClass, k: jint) { key(k); }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_picked(mut env: JNIEnv, _: JClass, kind: JString, p: JString) { let (k, p) = (st(&mut env, &kind), st(&mut env, &p)); picked(&k, p.into()); }
+    #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_pasted(mut env: JNIEnv, _: JClass, s: JString) { let s = st(&mut env, &s); crate::pycode::pasted(s); }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_pause(_: JNIEnv, _: JClass) { pause(); }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_work(_: JNIEnv, _: JClass) -> jni::sys::jboolean { work() as u8 }
     #[no_mangle] pub extern "system" fn Java_app_real_studio_Core_frame(_: JNIEnv, _: JClass) -> jint { frame() }
@@ -193,6 +208,7 @@ mod ios {
     #[no_mangle] pub unsafe extern "C" fn real_text(s: *const c_char) { text(st(s)); }
     #[no_mangle] pub extern "C" fn real_key(k: i32) { key(k); }
     #[no_mangle] pub unsafe extern "C" fn real_picked(kind: *const c_char, p: *const c_char) { picked(&st(kind), st(p).into()); }
+    #[no_mangle] pub unsafe extern "C" fn real_pasted(s: *const c_char) { crate::pycode::pasted(st(s)); }
     #[no_mangle] pub unsafe extern "C" fn real_report(s: *const c_char) { files::report(&CStr::from_ptr(s).to_string_lossy()); }
     #[no_mangle] pub extern "C" fn real_pause() { pause(); }
     #[no_mangle] pub extern "C" fn real_work() -> bool { work() }

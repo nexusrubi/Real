@@ -44,14 +44,14 @@ public final class MainActivity extends Activity {
         screen.queueEvent(Core::pause);
         screen.onPause();
         away = stay;
-        if (away) { startForegroundService(new Intent(this, Stay.class)); hands.postDelayed(work, 250); }
+        if (away) { Stay.start(this); hands.postDelayed(work, 250); }
         super.onPause();
     }
     @Override protected void onResume() { super.onResume(); rest(); screen.onResume(); }
     @Override protected void onDestroy() { rest(); super.onDestroy(); }
     /** The drawing thread still takes jobs while there is nothing to draw on. */
     private void work() { if (away) screen.queueEvent(() -> { final boolean on = Core.work(); hands.post(() -> { if (!away) return; if (on) hands.postDelayed(work, 250); else rest(); }); }); }
-    private void rest() { away = false; hands.removeCallbacks(work); stopService(new Intent(this, Stay.class)); }
+    private void rest() { away = false; hands.removeCallbacks(work); Stay.stop(this); }
     @Override public void onBackPressed() { screen.send(() -> Core.key(2)); }
 
     /** Requests from the app: a word, or a word and a value after a colon. */
@@ -70,6 +70,12 @@ public final class MainActivity extends Activity {
                     startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, new File(v).getName()), GIVE);
                     break;
                 case "copy": ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Real", v)); break;
+                case "paste": {
+                    ClipData c = ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).getPrimaryClip();
+                    CharSequence t = c == null || c.getItemCount() == 0 ? null : c.getItemAt(0).coerceToText(this);
+                    final String s = t == null ? "" : t.toString();
+                    screen.send(() -> Core.pasted(s)); break;
+                }
                 case "url": startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(v))); break;
                 case "home": moveTaskToBack(true); break;
             }

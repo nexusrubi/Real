@@ -156,6 +156,19 @@ fn native(name: &str, mut a: Value) -> R<Value> {
             for c in a["cuts"].as_array_mut().into_iter().flatten() { l.push((BoolOp::deserialize(&c["how"]).map_err(bad)?, take(c, "mesh")?)); }
             keep(crate::skin::carve(m, l))
         }
+        "copies" => {
+            let m = take(&mut a, "mesh")?;
+            let l: Vec<(Vec3, Vec3, Vec3, i64)> = serde_json::from_value(a["places"].take()).map_err(|_| "every place needs where it goes, and can have degrees to turn and a scale")?;
+            if l.iter().any(|p| !p.0.is_finite() || !p.1.is_finite() || !p.2.is_finite()) { return Err("one of the places is impossible".into()); }
+            if l.len() * m.faces.len().max(1) > 1_500_000 { return Err("that is too many faces. Use fewer copies or a simpler shape".into()); }
+            let mut out = Mesh::default();
+            for (at, turn, scale, mat) in l {
+                let k = out.pos.len() as u32; let t = glam::Mat4::from_scale_rotation_translation(scale, glam::Quat::from_euler(glam::EulerRot::ZYX, turn.z.to_radians(), turn.y.to_radians(), turn.x.to_radians()), at);
+                out.pos.extend(m.pos.iter().map(|p| t.transform_point3(*p))); let flip = scale.x * scale.y * scale.z < 0.0;
+                out.faces.extend(m.faces.iter().map(|f| { let mut f = f.clone(); f.v.iter_mut().for_each(|v| *v += k); if flip { f.v.reverse(); f.uv.reverse(); } if mat >= 0 { f.mat = mat.min(255) as u16; } f }));
+            }
+            keep(out)
+        }
         "surface" => {
             let mut l = vec![];
             for c in a["of"].as_array_mut().into_iter().flatten() { let mut m = take(c, "mesh")?; let r: [[f32; 4]; 4] = serde_json::from_value(c["to"].take()).map_err(bad)?; m.transform(glam::Mat4::from_cols_array_2d(&r).transpose()); l.push(m); }
@@ -189,6 +202,13 @@ fn native(name: &str, mut a: Value) -> R<Value> {
         }
         "near" => { let m = take(&mut a, "mesh")?; let l: Vec<Vec3> = serde_json::from_value(a["at"].take()).map_err(bad)?; json!(l.iter().map(|p| nearest(&m, *p).map(|(q, f)| json!([q, m.face_normal(&m.faces[f]), f, q.distance(*p)]))).collect::<Vec<_>>()) }
         "blobs" => { let l: Vec<crate::forge::Blob> = serde_json::from_value(a["shapes"].take()).map_err(bad)?; let (m, _) = crate::forge::sculpt(&l, num(&a, "blend", 0.3), num(&a, "detail", 60.0) as u32, 0.0, 1.0, 1, &crate::forge::Coat { base: "#CCCCCC".into(), soft: None, fur: 0.0, scales: 0.0, count: None, comb: Vec3::Y })?; serde_json::to_value(flat(&m)).map_err(bad)? }
+        "sculpt" => {
+            let l: Vec<crate::forge::Blob> = serde_json::from_value(a["shapes"].take()).map_err(|e| format!("shapes: {e}"))?;
+            if l.is_empty() || l.len() > 400 { return Err("give between 1 and 400 shapes".into()); }
+            let (mut m, _) = crate::forge::sculpt(&l.into_iter().map(|b| crate::forge::Blob { color: None, ..b }).collect::<Vec<_>>(), num(&a, "blend", 0.03).clamp(0.0, 100.0), num(&a, "detail", 120.0) as u32, num(&a, "bumps", 0.0), num(&a, "bump_size", 0.5).max(0.001), 1, &crate::forge::Coat::default())?;
+            m.faces.iter_mut().for_each(|f| f.smooth = true);
+            keep(m)
+        }
         "proportions" => { let v = crate::proportions::get(a.as_str().unwrap_or(""))?; DESK.with_borrow_mut(|d| if d.thing.is_none() { d.thing = v["thing"].as_str().map(String::from); }); v }
         "live" => json!(crate::live::ON.load(std::sync::atomic::Ordering::Relaxed)),
         "move" => { crate::live::place(a["key"].as_u64().unwrap_or(0), vec(&a, "at"), vec(&a, "rot"), vec(&a, "scale")); Value::Null }
@@ -397,7 +417,7 @@ struct Left {
 #[derive(Deserialize)]
 struct ModIn { on: bool, #[serde(rename = "mod")] m: Value, target: Option<u64> }
 #[derive(Deserialize)]
-struct Look { name: String, color: [f32; 4], metallic: f32, roughness: f32, emission: f32, #[serde(default)] keep: Option<(u64, usize)> }
+struct Look { name: String, color: [f32; 4], metallic: f32, roughness: f32, emission: f32, #[serde(default)] keep: Option<(u64, usize)>, #[serde(default)] tex: Option<crate::tex::Want> }
 
 fn collect(mut out: Value, d: Desk, from: Vec<Object>, sky: crate::light::Sky) -> R<Made> {
     let list: Vec<Left> = serde_json::from_value(out["objects"].clone()).map_err(|e| format!("The script left something Real can't read: {e}. Nothing was changed."))?;
@@ -406,6 +426,8 @@ fn collect(mut out: Value, d: Desk, from: Vec<Object>, sky: crate::light::Sky) -
     let ids: HashMap<u64, u64> = list.iter().map(|l| (l.key, l.id.unwrap_or_else(new_id))).collect();
     let old: HashMap<u64, &Object> = from.iter().map(|o| (o.id, o)).collect();
     let mut objects = vec![];
+    let (mut laid, mut held): (Vec<(usize, Vec3, Vec<Option<crate::tex::Want>>, Arc<Mesh>)>, Vec<Arc<Mesh>>) = (vec![], vec![]);
+    let mut drawn: Vec<Arc<crate::scene::Tex>> = from.iter().flat_map(|o| &o.mats).filter_map(|m| m.tex.clone()).collect();
     for l in list {
         let was = l.id.and_then(|i| old.get(&i));
         let mut o = was.map_or_else(|| Object::new(&l.name, Mesh::default()), |o| (*o).clone());
@@ -415,9 +437,26 @@ fn collect(mut out: Value, d: Desk, from: Vec<Object>, sky: crate::light::Sky) -
         if let Some(m) = l.mesh.and_then(|i| shapes.get(i)) { let m = m.as_ref().map_err(|e| format!("{}: {e}. Nothing was changed.", l.name))?; if o.mesh != *m { o.mesh = m.clone(); o.prim = None; } }
         if !o.soft() {
             o.mods = l.mods.into_iter().map(|m| { let mut k = Mod::deserialize(&m.m).map_err(|e| format!("{}: {e}", l.name))?; if let Mod::Boolean { target, .. } = &mut k { *target = m.target.and_then(|t| ids.get(&t).copied()); } Ok(Modifier { on: m.on, m: k }) }).collect::<R<_>>()?;
+            let wants: Vec<Option<crate::tex::Want>> = l.mats.iter().map(|m| m.tex.clone()).collect();
             if !l.mats.is_empty() { o.mats = l.mats.into_iter().map(|m| match m.keep.and_then(|(i, k)| old.get(&i)?.mats.get(k).cloned()) { Some(k) => Material { name: m.name, color: m.color, metallic: m.metallic, roughness: m.roughness, emission: m.emission, ..k }, None => Material { name: m.name, color: m.color.map(|c| c.clamp(0.0, 1.0)), metallic: m.metallic.clamp(0.0, 1.0), roughness: m.roughness.clamp(0.0, 1.0), emission: m.emission.clamp(0.0, 100.0), tex: None } }).collect(); }
             let top = o.mats.len().saturating_sub(1) as u16;
             if o.mesh.faces.iter().any(|f| f.mat > top) { Arc::make_mut(&mut o.mesh).faces.iter_mut().for_each(|f| f.mat = f.mat.min(top)); }
+            for (i, w) in wants.iter().enumerate() {
+                let Some(w) = w else { continue };
+                let t = w.texture().map_err(|e| format!("{}: {e}. Nothing was changed.", l.name))?;
+                let x = crate::tex::shared(w.preset.as_deref().unwrap_or("Custom"), &t, drawn.iter().cloned());
+                if !drawn.iter().any(|d| d.id == x.id) { drawn.push(x.clone()); }
+                o.prim = None; o.mats[i].tex = Some(x);
+            }
+            // Copies that share a mesh go on sharing it.
+            if wants.iter().any(|w| w.is_some()) {
+                let key = Arc::as_ptr(&o.mesh) as usize;
+                o.mesh = match laid.iter().find(|(p, k, w, _)| *p == key && *k == o.scale && *w == wants) { Some(m) => m.3.clone(), None => {
+                    let was = o.mesh.clone(); let mut m = (*was).clone();
+                    for (i, w) in wants.iter().enumerate() { if let Some(w) = w { w.lay(&mut m, i as u16, o.scale, w.texture()?.size); } }
+                    let m = Arc::new(m); laid.push((key, o.scale, wants.clone(), m.clone())); held.push(was); m
+                } };
+            }
         }
         if let Some(a) = l.angle { o.smooth_angle = a.clamp(0.0, 180.0); }
         if let Some(mut k) = l.lamp { k.limit(); o.lamp = Some(k); }
@@ -577,14 +616,16 @@ for x in (-.79, .79):
         use base64::Engine;
         let mut e = Editor::new(Scene::default());
         let out = std::env::var("OUT").unwrap();
+        for f in std::env::var("BRING").unwrap_or_default().split(',').filter(|f| !f.is_empty()) { for o in crate::io::import(std::path::Path::new(f)).unwrap() { println!("Brought {} at {:?} {:?}", o.name, o.pos, o.mesh.bounds()); e.scene.objects.push(o); } }
         for f in std::env::var("SCRIPT").unwrap().split(',') {
             let t = std::time::Instant::now();
             match go(&mut e, &std::fs::read_to_string(f).unwrap()) { Ok(s) => println!("{f} in {:.1?}:\n{s}", t.elapsed()), Err(s) => { println!("{f} FAILED in {:.1?}:\n{s}", t.elapsed()); return; } }
         }
         let views = std::env::var("VIEWS").ok().map(|v| json!(v.split(',').collect::<Vec<_>>()));
         for (n, t, a) in [("look", "look_around", json!({ "views": views })), ("plan", "blueprint", json!({}))] {
-            match agent::run(&mut e, t, &a) { Ok(agent::Out::Pic(s, i)) => { if n == "plan" { println!("{}", s.chars().take(1500).collect::<String>()); } std::fs::write(format!("{out}/{n}.jpg"), base64::engine::general_purpose::STANDARD.decode(i).unwrap()).unwrap() } Ok(_) => {} Err(x) => println!("{x}") }
+            match agent::run(&mut e, t, &a).map(agent::seen) { Ok(agent::Out::Pic(s, i)) => { if n == "plan" { println!("{}", s.chars().take(1500).collect::<String>()); } std::fs::write(format!("{out}/{n}.jpg"), base64::engine::general_purpose::STANDARD.decode(i).unwrap()).unwrap() } Ok(_) => {} Err(x) => println!("{x}") }
         }
+        for f in std::env::var("TEX").unwrap_or_default().split(',').filter(|f| !f.is_empty()) { let (n, f) = f.split_once('=').unwrap(); let t = std::sync::Arc::new(crate::scene::Tex { name: n.into(), bytes: std::fs::read(f).unwrap(), id: crate::scene::new_id() }); for o in e.scene.objects.iter_mut().filter(|o| o.name == n) { o.mats[0].tex = Some(t.clone()); o.mats[0].color = [1.0; 4]; } }
         println!("{}", crate::craft::check(&e, 5.0));
         // SHOTS: name=eye x,y,z,at x,y,z;...
         for l in std::env::var("SHOTS").unwrap_or_default().split(';').filter(|l| !l.is_empty()) {

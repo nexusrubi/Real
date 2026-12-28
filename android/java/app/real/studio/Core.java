@@ -10,6 +10,7 @@ final class Core {
     static native void text(String s);
     static native void key(int k);
     static native void picked(String kind, String path);
+    static native void pasted(String s);
     static native void pause();
     static native boolean work();
     static native int frame();

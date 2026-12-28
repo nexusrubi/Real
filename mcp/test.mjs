@@ -1,6 +1,7 @@
 // Protocol test with a stand-in for the app. Start `npm run dev` first, then `npm test`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import WebSocket from "ws";
@@ -11,10 +12,20 @@ const connect = async (k) => { const c = new Client({ name: "test", version: "1"
 const app = (k, onAsk) => new Promise((ok, no) => { const w = new WebSocket(`${base.replace("http", "ws")}/app`, { headers: { Authorization: `Bearer ${k}` } }); w.on("open", () => ok(w)); w.on("error", no); w.on("message", (m) => { if (String(m) !== "pong") onAsk(JSON.parse(m), w); }); });
 
 const c = await connect(key);
-assert.deepEqual((await c.listTools()).tools.map((t) => t.name), ["get_scene", "python", "how_to", "proportions", "blueprint", "build", "screenshot", "look_around", "script", "check_model", "roblox_car", "find_sounds", "sound", "record_video", "add_reference", "see_reference", "library", "undo", "redo"]);
-let r = await c.callTool({ name: "how_to", arguments: { topic: "vehicle" } });
-assert.ok(!r.isError && r.content[0].text.includes("wheelbase"));
-assert.ok((await c.callTool({ name: "how_to", arguments: { topic: "nope" } })).isError);
+assert.deepEqual((await c.listTools()).tools.map((t) => t.name), ["get_scene", "python", "skills", "proportions", "blueprint", "build", "screenshot", "look_around", "script", "check_model", "roblox_car", "find_sounds", "sound", "record_video", "add_reference", "see_reference", "library", "undo", "redo"]);
+let r = await c.callTool({ name: "skills", arguments: { names: ["vehicle", "map"] } });
+assert.ok(!r.isError && r.content[0].text.includes("wheelbase") && r.content[0].text.includes("spawns") && !r.content[0].text.includes("description:"));
+r = await c.callTool({ name: "skills", arguments: {} });
+const folders = readdirSync(new URL("skills", import.meta.url));
+assert.ok(folders.length > 20 && folders.every((n) => r.content[0].text.includes(`${n}: `)), "every skill is listed");
+for (const n of folders) { const x = await c.callTool({ name: "skills", arguments: { names: [n] } }); assert.ok(!x.isError && x.content[0].text.length > 500, n); }
+assert.ok((await c.callTool({ name: "skills", arguments: { names: ["nope"] } })).isError);
+// AIs that connected earlier still know it by this name.
+assert.ok((await c.callTool({ name: "how_to", arguments: { topic: "creature" } })).content[0].text.includes("ribcage"));
+assert.deepEqual((await c.listPrompts()).prompts.map((p) => p.name).sort(), folders.sort());
+r = await c.getPrompt({ name: "map", arguments: { what: "a pirate island" } });
+assert.ok(r.messages[0].content.text.includes("a pirate island") && r.messages[0].content.text.includes("spawns"));
+await assert.rejects(c.getPrompt({ name: "nope" }));
 r = await c.callTool({ name: "get_scene", arguments: {} });
 assert.ok(r.isError && r.content[0].text.includes("isn't connected"));
 

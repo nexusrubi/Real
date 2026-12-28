@@ -1,6 +1,6 @@
 [package]
 name = "real"
-version = "1.0.9"
+version = "1.0.10"
 edition = "2021"
 description = "Real - a modern 3D building and modeling app"
 
@@ -24,7 +24,11 @@ tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 getrandom = "0.3"
 openh264 = "0.9.10"
+# Runs the small network in assets/pose.tflite that finds people in videos.
+tract-tflite = "0.23.12"
 rhai = { version = "1", default-features = false, features = ["std", "sync", "no_module", "no_custom_syntax", "no_time"] }
+# Gives deep work more stack than a phone's drawing thread has.
+stacker = "0.1"
 # Python for AI scripts, without files, network or its large standard library.
 rustpython-vm = { version = "0.6", default-features = false, features = ["compiler", "gc"] }
 # Newer ones changed in ways rustpython 0.6 doesn't build with.
@@ -46,6 +50,8 @@ rfd = "0.15"
 dirs = "6"
 
 [target.'cfg(target_os = "android")'.dependencies]
+# Without this Python keeps each of its types in thread storage of its own. Android has room for 128 and ends an app that wants more.
+rustpython-vm = { version = "0.6", default-features = false, features = ["threading"] }
 jni = "0.21"
 ndk-context = "0.1"
 

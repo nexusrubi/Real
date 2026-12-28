@@ -92,7 +92,9 @@ pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, s
     if solid.is_empty() { return Err("give at least one shape to add".into()); }
     let (lo, hi) = solid.iter().fold((Vec3::MAX, Vec3::MIN), |a, s| (a.0.min(s.lo - s.k * 0.25), a.1.max(s.hi + s.k * 0.25)));
     let (lo, hi) = (lo - bumps.abs(), hi + bumps.abs());
-    let h = (hi - lo).max_element() / detail.clamp(12, 180) as f32;
+    // Fine detail costs time with every cell, so a big solid block gets fewer.
+    let most = ((hi - lo).element_product() / 14e6).cbrt();
+    let h = ((hi - lo).max_element() / detail.clamp(12, 480) as f32).max(most);
     let o = lo - h * 2.0 + Vec3::new(0.0131, 0.0237, 0.0173) * h;
     let d = ((hi - o) / h).ceil().as_uvec3() + 3;
     let (nx, ny, nz) = (d.x as usize, d.y as usize, d.z as usize);
@@ -150,7 +152,9 @@ pub fn sculpt(l: &[Blob], blend: f32, detail: u32, bumps: f32, bump_size: f32, s
     let all: Vec<([f32; 10], f32)> = std::thread::scope(|s| m.pos.chunks(m.pos.len() / cpu + 1).map(|c| { let mix = &mix; s.spawn(move || c.iter().map(|p| mix(*p)).collect::<Vec<_>>()) }).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect());
     let size = (hi - lo).max_element();
     // Uneven tone, as skin and fur have.
-    let tone = |p: Vec3| 0.55 + 0.1 * noise3(p / size * 14.0, seed + 3) + 0.07 * noise3(p / size * 60.0, seed + 5);
+    // Bare skin is far more even than a coat.
+    let rough = if coat.fur > 0.0 || coat.scales > 0.0 { 1.0 } else { 0.35 };
+    let tone = |p: Vec3| 0.55 + rough * (0.1 * noise3(p / size * 14.0, seed + 3) + 0.07 * noise3(p / size * 60.0, seed + 5));
     for f in &mut m.faces { let id: Vec<usize> = f.v.iter().map(|i| *i as usize).collect(); let w: Vec<&[f32; 10]> = id.iter().map(|i| &all[*i].0).collect(); let l: Vec<f32> = id.iter().map(|i| tone(m.pos[*i])).collect(); place(&w, &l, f); }
     if coat.scales > 0.0 {
         let tris: Vec<([Vec3; 3], f32)> = m.faces.iter().flat_map(|f| (1..f.v.len() - 1).map(|k| [f.v[0], f.v[k], f.v[k + 1]])).map(|t| { let t = t.map(|i| m.pos[i as usize]); (t, (t[1] - t[0]).cross(t[2] - t[0]).length() * 0.5) }).collect();

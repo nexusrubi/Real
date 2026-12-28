@@ -154,10 +154,10 @@ def _tint(s, deep=0):
 def _glow(s): return max(0.0, s) if s <= 1 else min(3.0, sqrt(s))
 class Material(_ID):
     def __init__(self):
-        self.use_nodes = True; self.diffuse_color = [.8, .8, .8, 1.0]; self._keep = None; self.metallic = 0.0; self.roughness = 0.4; self.specular_intensity = 0.5; self.blend_method = 'OPAQUE'; self._real = None; self._was = None
+        self.use_nodes = True; self.diffuse_color = [.8, .8, .8, 1.0]; self._keep = None; self.metallic = 0.0; self.roughness = 0.4; self.specular_intensity = 0.5; self.blend_method = 'OPAQUE'; self._real = None; self._was = None; self._tex = None
         self.node_tree = _Loose(nodes=_Nodes(), links=_Links()); a, b = self.node_tree.nodes.new('ShaderNodeBsdfPrincipled'), self.node_tree.nodes.new('ShaderNodeOutputMaterial'); self.node_tree.links.new(a.outputs[0], b.inputs[0])
     def copy(self):
-        m = data.materials.new(self.name); m.use_nodes, m.diffuse_color, m.metallic, m.roughness, m._keep = self.use_nodes, list(self.diffuse_color), self.metallic, self.roughness, self._keep
+        m = data.materials.new(self.name); m.use_nodes, m.diffuse_color, m.metallic, m.roughness, m._keep, m._tex = self.use_nodes, list(self.diffuse_color), self.metallic, self.roughness, self._keep, self._tex
         for a in self.node_tree.nodes:
             b = m.node_tree.nodes.get(a.name) or m.node_tree.nodes.new(a.bl_idname)
             for k, s in a.inputs.items(): b.inputs[k]._v = list(s._v) if isinstance(s._v, list) else s._v
@@ -182,7 +182,7 @@ class Material(_ID):
         c = [max(0.0, min(1.0, float(x))) for x in (list(c) + [1.0])[:4]]
         a = c[3] if alpha is None else alpha
         num = lambda x, d: float(x) if isinstance(x, (int, float)) else d
-        return {'name': self.name, 'color': [x ** (1 / 2.2) for x in c[:3]] + [max(0.05, min(1.0, num(a, 1.0)))], 'metallic': num(metal, 0.0), 'roughness': num(rough, 0.5), 'emission': _glow(num(glow, 0.0)), 'keep': self._keep}
+        return {'name': self.name, 'color': [x ** (1 / 2.2) for x in c[:3]] + [max(0.05, min(1.0, num(a, 1.0)))], 'metallic': num(metal, 0.0), 'roughness': num(rough, 0.5), 'emission': _glow(num(glow, 0.0)), 'keep': self._keep, 'tex': self._tex}
 def _have_look(m, r, keep):
     c = [x ** 2.2 for x in r['color'][:3]] + [r['color'][3]]; i = m.node_tree.nodes[0].inputs; i['Base Color']._v = c[:3] + [1.0]; i['Alpha']._v = c[3]; i['Metallic']._v = r['metallic']; i['Roughness']._v = r['roughness']; m.diffuse_color = c; m._keep = keep
     if r['emission'] > 0: i['Emission Color']._v = c[:3] + [1.0]; i['Emission Strength']._v = r['emission'] if r['emission'] <= 1 else r['emission'] ** 2

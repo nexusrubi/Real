@@ -245,12 +245,20 @@ fn imp_gltf(doc: gltf::Document, bufs: Vec<gltf::buffer::Data>, imgs: Vec<gltf::
     let mut out = vec![];
     let Some(sc) = doc.default_scene().or(doc.scenes().next()) else { return Err("The file has no scene".into()) };
     let mut stack: Vec<(gltf::Node, Mat4)> = sc.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
+    // Where every node is, for skeletons.
+    let mut place: HashMap<usize, Mat4> = HashMap::new();
+    let mut over: HashMap<usize, usize> = HashMap::new();
+    let mut l = stack.clone();
+    while let Some((n, pm)) = l.pop() { let w = pm * Mat4::from_cols_array_2d(&n.transform().matrix()); place.insert(n.index(), w); for c in n.children() { over.insert(c.index(), n.index()); l.push((c, w)); } }
     while let Some((n, pm)) = stack.pop() {
         let w = pm * Mat4::from_cols_array_2d(&n.transform().matrix());
         stack.extend(n.children().map(|c| (c, w)));
         let Some(me) = n.mesh() else { continue };
         let mut m = Mesh::default();
         let mut used: Vec<Material> = vec![];
+        let skin = n.skin().map(|k| { let inv: Vec<Mat4> = k.reader(|b| bufs.get(b.index()).map(|d| &d[..])).read_inverse_bind_matrices().map(|i| i.map(|m| Mat4::from_cols_array_2d(&m)).collect()).unwrap_or_default();
+            k.joints().enumerate().map(|(i, j)| (j.index(), j.name().unwrap_or("Bone").to_string(), place.get(&j.index()).copied().unwrap_or_default(), inv.get(i).copied().unwrap_or_default())).collect::<Vec<_>>() });
+        let mut ties: Vec<crate::rig::Pull> = vec![];
         for p in me.primitives() {
             use gltf::mesh::Mode::*;
             let r = p.reader(|b| bufs.get(b.index()).map(|d| &d[..]));
@@ -259,6 +267,10 @@ fn imp_gltf(doc: gltf::Document, bufs: Vec<gltf::buffer::Data>, imgs: Vec<gltf::
             // Vertices come in already converted to Z-up.
             m.pos.extend(pos.map(|p| Vec3::new(p[0], -p[2], p[1])));
             let cnt = m.pos.len() as u32 - base;
+            if let Some(k) = &skin {
+                if let (Some(j), Some(w)) = (r.read_joints(0), r.read_weights(0)) { ties.extend(j.into_u16().zip(w.into_f32()).map(|(j, w)| { let s = w.iter().sum::<f32>(); if s > 1e-6 && (0..4).all(|i| w[i] <= 0.0 || (j[i] as usize) < k.len()) { (j, w.map(|x| x / s)) } else { ([0; 4], [1.0, 0.0, 0.0, 0.0]) } })); }
+                ties.resize(m.pos.len(), ([0; 4], [1.0, 0.0, 0.0, 0.0]));
+            }
             let uv: Vec<Vec2> = r.read_tex_coords(0).map(|u| u.into_f32().map(|u| Vec2::new(u[0], 1.0 - u[1])).collect()).unwrap_or_default();
             let idx: Vec<u32> = r.read_indices().map(|i| i.into_u32().collect()).unwrap_or_else(|| (0..cnt).collect());
             let mi = used.len() as u16;
@@ -280,6 +292,23 @@ fn imp_gltf(doc: gltf::Document, bufs: Vec<gltf::buffer::Data>, imgs: Vec<gltf::
             }
         }
         if m.faces.is_empty() { continue; }
+        let name = n.name().or(me.name()).unwrap_or("Mesh");
+        if let Some(k) = skin.filter(|k| (1..=400).contains(&k.len())) {
+            // The skeleton says where the skin is, not the node it hangs in.
+            let t: Vec<Mat4> = k.iter().map(|j| to_z() * j.2 * j.3 * to_z().inverse()).collect();
+            for (p, w) in m.pos.iter_mut().zip(&ties) { let q = *p; *p = (0..4).filter(|i| w.1[*i] > 0.0).map(|i| t[w.0[i] as usize].transform_point3(q) * w.1[i]).sum(); }
+            let (raw, all) = (m.pos.clone(), ties);
+            tidy(&mut m);
+            let joints: Vec<crate::rig::Joint> = k.iter().map(|j| { let mut u = over.get(&j.0); while let Some(x) = u { if k.iter().any(|y| y.0 == *x) { break; } u = over.get(x); } crate::rig::Joint { name: j.1.clone(), at: (to_z() * j.2).transform_point3(Vec3::ZERO), up: u.and_then(|u| k.iter().position(|y| y.0 == *u)) } }).collect();
+            let mut o = Object::new(name, m);
+            o.mats = used;
+            o.smooth_angle = 45.0;
+            let bones = crate::rig::adopt(&mut o, joints, &raw, all);
+            // Turned round at the end, so the bones have to go in backwards.
+            out.extend(bones.into_iter().rev());
+            out.push(o);
+            continue;
+        }
         tidy(&mut m);
         let mut o = Object::new(n.name().or(me.name()).unwrap_or("Mesh"), m);
         o.mats = used;
@@ -752,12 +781,19 @@ fn imp_rbx(b: &[u8], xml: bool) -> Res<Vec<Object>> {
 
 // ------------------------------------------------------------------ entry
 
+/// A download that stopped just before its end mostly still holds the whole model.
+fn whole(mut b: Vec<u8>) -> Vec<u8> {
+    let n = b.get(8..12).map_or(0, |x| u32::from_le_bytes(x.try_into().unwrap()) as usize);
+    if n > b.len() && b.len() > n / 100 * 95 { b.resize(n, 0); }
+    b
+}
+
 pub fn import(path: &Path) -> Res<Vec<Object>> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Mesh").to_string();
     let read = || std::fs::read(path).map_err(es);
     let out = match ext.as_str() {
-        "glb" | "gltf" => { let (d, b, i) = gltf::import(path).map_err(|e| match e { gltf::Error::Validation(v) => format!("glTF uses something Real can't read ({})", v.first().map(|x| x.1.to_string()).unwrap_or_default()), e => e.to_string() })?; imp_gltf(d, b, i)? }
+        "glb" | "gltf" => { let (d, b, i) = (if ext == "glb" { gltf::import_slice(whole(read()?)) } else { gltf::import(path) }).map_err(|e| match e { gltf::Error::Validation(v) => format!("glTF uses something Real can't read ({})", v.first().map(|x| x.1.to_string()).unwrap_or_default()), e => e.to_string() })?; imp_gltf(d, b, i)? }
         "fbx" => imp_fbx(path)?,
         "obj" => imp_obj(path)?,
         "stl" => imp_stl(&read()?, &name)?,

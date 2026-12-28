@@ -17,13 +17,22 @@ _mats = {}
 def _hex(c):
     if isinstance(c, str): c = c.lstrip('#'); c = [int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)]; return tuple(x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in c)
     return tuple(c)[:3]
-def mat(color=(.6, .6, .6), metallic=0.0, roughness=0.5, glow=0.0, alpha=1.0, name=None):
-    """A material. color is a hex string or linear rgb. The same values give the same material."""
+_FINISH = {'Marble': (0, .15), 'Tiles': (0, .2), 'Water': (0, .08), 'Brushed metal': (1, .35), 'Rusty metal': (.5, .7), 'Metal plates': (.8, .45), 'Leather': (0, .55), 'Scales': (0, .45), 'Wood': (0, .6), 'Planks': (0, .7)}
+def mat(color=None, metallic=None, roughness=None, glow=0.0, alpha=1.0, name=None, texture=None, repeat=None, base=None, layers=None, along=None, vary=False):
+    """A material. color is a hex string or linear rgb. The same values give the same material.
+    texture is a preset such as 'Brick', layers are paint layers of your own over it or over base. repeat is the real size of one repeat, along is the axis its rows or grain stand up along, vary gives each loose piece another part of it. color then tints it."""
     if hasattr(color, 'node_tree'): return color
+    t = None
+    if texture or layers or base:
+        t = {'preset': texture, 'paint': [dict(l) for l in layers or ()], 'base': base, 'repeat': repeat, 'along': None if along is None else 'XYZ'.index(along[-1].upper()), 'vary': bool(vary)}
+        f = _FINISH.get(texture, (0, .9)); metallic = f[0] if metallic is None else metallic; roughness = f[1] if roughness is None else roughness
+        if color is None: color = '#ffffff'
+    metallic = 0.0 if metallic is None else metallic; roughness = .5 if roughness is None else roughness
     if color is None: color = (.6, .6, .6)
-    c = _hex(color); k = (c, metallic, roughness, glow, alpha, name); m = _mats.get(k)
+    c = _hex(color); k = (c, metallic, roughness, glow, alpha, name, repr(t)); m = _mats.get(k)
     if m is None or m.name not in bpy.data.materials:
         m = bpy.data.materials.new(name or 'Material'); m.use_nodes = True; b = m.node_tree.nodes['Principled BSDF'].inputs; b['Base Color'].default_value = (*c, 1); b['Metallic'].default_value = metallic; b['Roughness'].default_value = roughness; b['Alpha'].default_value = alpha
+        m._tex = t
         if glow: b['Emission Color'].default_value = (*c, 1); b['Emission Strength'].default_value = glow
         _mats[k] = m
     return m
@@ -120,6 +129,27 @@ def body(name, lines, material=None, along=8, across=6, creases=(), shape=None, 
             if shape: c[i] = [float(v) for v in shape(c[i])]
             if mid: c[i][0] = 0.0
     me = bpy.data.meshes.new(name); me._keep(_real.call('shell', {'grid': C, 'thickness': thickness})); o = bpy.data.objects.new(name, me); me.materials.append(mat(material)); me._angle = float(smooth); bpy.context.collection.objects.link(o); return o
+def ball(at, size, turn=(0, 0, 0), blend=None, mirror=False, how='Add'):
+    """For sculpt: an egg. size is its full width, depth and height."""
+    return {'form': 'Ball', 'how': how, 'at': list(at), 'size': list(size), 'rotation': list(turn), 'mirror': mirror, **({} if blend is None else {'blend': blend})}
+def limb(at, to, start, end=None, blend=None, mirror=False, how='Add'):
+    """For sculpt: a rounded cone from at to to, with a radius at each end."""
+    return {'form': 'Limb', 'how': how, 'at': list(at), 'to': list(to), 'radius': start, 'end_radius': start if end is None else end, 'mirror': mirror, **({} if blend is None else {'blend': blend})}
+def block(at, size, round=0.0, turn=(0, 0, 0), blend=None, mirror=False, how='Add'):
+    """For sculpt: a box with rounded edges. With how='Keep' only what is inside it stays, with 'Cut' it is taken away."""
+    return {'form': 'Box', 'how': how, 'at': list(at), 'size': list(size), 'round': round, 'rotation': list(turn), 'mirror': mirror, **({} if blend is None else {'blend': blend})}
+def grow(shapes, by):
+    """The same shapes, thicker by this much all round (thinner if below 0): clothes over a body, armor, stripes that lie on a sleeve."""
+    r = []
+    for s in shapes:
+        s = dict(s)
+        if s['form'] == 'Limb': s['radius'] = max(.0005, s['radius'] + by); s['end_radius'] = max(.0005, s['end_radius'] + by)
+        else: s['size'] = [max(.001, v + 2 * by) for v in s['size']]
+        r.append(s)
+    return r
+def sculpt(name, shapes, material=None, blend=0.03, detail=160, bumps=0.0, bump_size=0.5):
+    """Melts shapes into one smooth skin: bodies muscle by muscle, clothes, helmets, shoes. shapes are ball, limb and block, worked through in order. Gives an ordinary object, so on() can put letters and trims on it. detail: cells along its longest side, up to 480."""
+    me = bpy.data.meshes.new(name); me._keep(_real.call('sculpt', {'shapes': shapes, 'blend': blend, 'detail': detail, 'bumps': bumps, 'bump_size': bump_size})); o = bpy.data.objects.new(name, me); me.materials.append(mat(material)); me._angle = 180.0; bpy.context.collection.objects.link(o); return o
 def _inset(outline, d):
     n = len(outline); a = sum(outline[i][0] * outline[(i + 1) % n][1] - outline[(i + 1) % n][0] * outline[i][1] for i in range(n)); k = d if a > 0 else -d; o = []
     for i in range(n):
@@ -185,6 +215,17 @@ def around(object, count, center=(0, 0, 0), axis='Z', angle=360.0):
     bpy.context.view_layer.update(); c = Vector(center); out = [object]; w = object.matrix_world.copy(); d = angle / count if abs(angle) >= 359.9 else angle / max(1, count - 1)
     for i in range(1, count): n = object.copy(); bpy.context.collection.objects.link(n); n.matrix_world = Matrix.Translation(c) @ Matrix.Rotation(math.radians(d * i), 4, axis) @ Matrix.Translation(-c) @ w; out.append(n)
     return out
+def copies(name, object, places, materials=None):
+    """One light mesh with a copy of object at every place, thousands if you like: leaves, coins, rivets, slates, bricks. The original goes away.
+    A place is (x, y, z), or ((x, y, z), turn in degrees or None, scale or (x, y, z), number of the material)."""
+    for m in list(object.modifiers): bpy.context.view_layer.objects.active = object; bpy.ops.object.modifier_apply(modifier=m.name)
+    l = []
+    for p in places:
+        if not hasattr(p[0], '__len__'): p = (p,)
+        s = p[2] if len(p) > 2 and p[2] is not None else 1; l.append((tuple(p[0]), tuple(p[1]) if len(p) > 1 and p[1] is not None else (0, 0, 0), tuple(s) if hasattr(s, '__len__') else (s, s, s), int(p[3]) if len(p) > 3 and p[3] is not None else -1))
+    me = bpy.data.meshes.new(name); me._keep(_real.call('copies', {'mesh': object.data._raw(), 'places': l})); me._angle, me._auto = object.data._angle, object.data._auto
+    for m in materials or object.data.materials: me.materials.append(mat(m))
+    o = bpy.data.objects.new(name, me); bpy.context.collection.objects.link(o); bpy.data.objects.remove(object); return o
 def join(name, *objects):
     """Many small parts as one object. Keeps big scenes fast."""
     l = _all(objects); bpy.ops.object.select_all(action='DESELECT')
@@ -249,9 +290,11 @@ class Surface:
     def panel(self, outline, side='-Y', lift=0.004, sink=0.01, material=None, name='Panel', bevel=0.0, around=None, holes=(), cells=None):
         """A plate with any outline that follows the surface: badges, lamps, plates, pads, hatches, windows. lift: how far it stands out, sink: how far it goes in."""
         s = self; outline = [tuple(p) for p in outline]; k = 57.3 / 0.9 if around else 1; w = (max(p[0] for p in outline) - min(p[0] for p in outline)) / k; h = max(p[1] for p in outline) - min(p[1] for p in outline)
-        c = 0.05 if min(w, h) > 0.05 else 0.06; nu, nv = cells or (max(1, min(40, int(math.ceil(w / c)))), max(1, min(40, int(math.ceil(h / c)))))
-        ids, pts, fs = {}, [], []
-        for q in _cells(outline, nu, nv):
+        c = min(0.05 if min(w, h) > 0.05 else 0.06, max(w, h) / 8); nu, nv = cells or (max(1, min(40, int(math.ceil(w / c)))), max(1, min(40, int(math.ceil(h / c)))))
+        return s._lay(_cells(outline, nu, nv), side, lift, sink, material, name, bevel, around)
+    def _lay(self, cells, side, lift, sink, material, name, bevel, around):
+        s = self; ids, pts, fs = {}, [], []
+        for q in cells:
             f = []
             for p in q:
                 key = (round(p[0], 5), round(p[1], 5))
@@ -288,6 +331,26 @@ class Surface:
             for k in range(8): j = (k + 1) % 8; bm.faces.new((a[k], a[j], b[j], b[k]))
         if not closed: bm.faces.new(rows[0]); bm.faces.new(rows[-1][::-1])
         return _new(name, bm, material, 0, 60)
+    def band(self, at, axis, width, material=None, lift=0.002, name='Band', start=0.0, end=360.0, far=None, steps=64):
+        """A clean ring that hugs the shape: sleeve and sock stripes, belts, cuffs, straps, a helmet stripe. at: the middle of the limb there. axis: the way the limb runs. start and end in degrees leave part of the ring out, 0 is toward the front (or up, when axis points forward). far: how far out to look for the surface, so a neighbour isn't caught."""
+        c, a = Vector([float(v) for v in at]), Vector([float(v) for v in axis]).normalized(); u = Vector((0, -1, 0)); u = u - a * u.dot(a)
+        if u.length < .3: u = Vector((0, 0, 1)) - a * a.z
+        u.normalize(); v = a.cross(u); full = end - start >= 360; n = max(8, int(steps * (end - start) / 360)); far = far or (max((Vector(self.hi) - Vector(self.lo))) if hasattr(self, 'hi') else 10.0)
+        dirs = [u * math.cos(t) + v * math.sin(t) for t in [math.radians(start + (end - start) * i / n) for i in range(n if full else n + 1)]]; rows = [-width / 2, -width / 4, 0, width / 4, width / 2]
+        hit = self.shoot([[list(c + a * w + d * far), list(-d)] for w in rows for d in dirs]); m = len(dirs); bm = bmesh.new(); g = []
+        for j, w in enumerate(rows):
+            r = []
+            for i, d in enumerate(dirs):
+                h = hit[j * m + i]; k = (h[0] - c - a * w).dot(d) if h else None; r.append(k)
+            good = [k for k in r if k is not None]
+            if not good: raise ValueError('the band finds nothing to go around there')
+            r = [k if k is not None else sum(good) / len(good) for k in r]; g.append(r)
+        ring = lambda j, w, o: [bm.verts.new(c + a * w + d * (g[j][i] + o)) for i, d in enumerate(dirs)]
+        L = [ring(0, rows[0], -lift * 1.5)] + [ring(j, w, lift) for j, w in enumerate(rows)] + [ring(4, rows[4], -lift * 1.5)]
+        for p, q in zip(L, L[1:] + L[:1]):
+            for i in range(m if full else m - 1): bm.faces.new((p[i], p[(i + 1) % m], q[(i + 1) % m], q[i]))
+        if not full: bm.faces.new([x[0] for x in L]); bm.faces.new([x[-1] for x in L[::-1]])
+        return _new(name, bm, material, 0, 50)
     def bolts(self, points, side='-Y', size=0.012, material=None, kind='hex', name='Bolts', around=None):
         """Bolt heads, rivets ('round') or screws ('screw') at points, each standing straight up from the surface."""
         s = self; bm = bmesh.new()
@@ -298,12 +361,16 @@ class Surface:
                 bmesh.ops.create_cone(bm, cap_ends=True, segments=20, radius1=size * .62, radius2=size * .6, depth=size * .16, matrix=M @ Matrix.Translation((0, 0, size * .08))); bmesh.ops.create_cone(bm, cap_ends=True, segments=6 if kind == 'hex' else 16, radius1=size * .5, radius2=size * .42, depth=size * .4, matrix=M @ Matrix.Translation((0, 0, size * .34)))
         return _new(name, bm, material, 0, 25)
     def letters(self, text, at, side='-Y', size=0.06, material=None, lift=0.003, name='Letters', around=None):
-        """Raised letters on a surface, such as a plate, a badge or a sign."""
+        """Raised letters that follow the surface, such as a number on a shirt, a plate, a badge or a sign."""
         s = self; (p, n), (q, _) = s.hits([at, (at[0] + (1 if around else .01), at[1])], side, around); x = (q - p).normalized(); up = n.cross(x)
-        if up.z < 0: x, up = -x, -up
-        c = bpy.data.curves.new(name, 'FONT'); c.body = text; c.size = size; c.extrude = lift; c.align_x = 'CENTER'; c.align_y = 'CENTER'; o = bpy.data.objects.new(name, c); bpy.context.collection.objects.link(o)
-        c.materials.append(mat(material))
-        M = Matrix((x, up, x.cross(up))).transposed().to_4x4(); M.translation = p + n * lift * .5; o.matrix_world = M; return o
+        su = -1 if up.z < -1e-3 else 1; sv = -su if (up.y if abs(n.z) > .9 and not around else up.z) < 0 else su
+        k = 57.3 / max(1e-6, math.hypot(p.x - around[0], p.y - around[1])) if around else 1
+        c = bpy.data.curves.new(name, 'FONT'); c.body = text; c.size = size; c.align_x = 'CENTER'; c.align_y = 'CENTER'; o = bpy.data.objects.new(name, c); bpy.context.collection.objects.link(o)
+        m = o.to_mesh(); V = [tuple(v.co) for v in m.vertices]; F = [[V[i][:2] for i in f.vertices] for f in m.polygons if f.normal[2] > .5]; bpy.data.objects.remove(o); cells = []; g = size / 12
+        for f in F:
+            f = f if su * sv > 0 else f[::-1]; f = [(at[0] + su * u * k, at[1] + sv * v) for u, v in f]; w, h = max(a[0] for a in f) - min(a[0] for a in f), max(a[1] for a in f) - min(a[1] for a in f)
+            cells += _cells(f, max(1, min(40, int(math.ceil(w / g / k)))), max(1, min(40, int(math.ceil(h / g)))))
+        return s._lay(cells, side, lift, lift, material, name, 0.0, around)
 def _within(o, u, v):
     c = False
     for i in range(len(o)):

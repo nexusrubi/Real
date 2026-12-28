@@ -1,5 +1,5 @@
 // What a connected AI (ChatGPT, Claude, Gemini or any other MCP client) can do in Real. The app checks every value again before using it.
-import { GUIDES } from "./guides";
+import { LIST, SKILLS } from "./skills";
 
 const vec = (d: string) => ({ type: "array", items: { type: "number" }, minItems: 3, maxItems: 3, description: d });
 const str = (d: string) => ({ type: "string", description: d });
@@ -210,6 +210,8 @@ export const TOOLS = [
       "The best way to build anything detailed: Blender's Python, run inside Real. bpy, bmesh, mathutils and math work as in Blender: meshes, curves, text, materials with Principled BSDF, all usual modifiers and operators, booleans, keyframes. A whole car, house or machine of hundreds of parts fits in one script, and the user watches it grow part by part.\n" +
       "import real adds shaping tools that save most of the typing. They return ordinary Blender objects:\n" +
       "real.mat('#7a1020', metallic, roughness, glow, alpha). Give it, or a hex color, as material below.\n" +
+      "Textures, from Real 1.0.10: real.mat('#ffffff', texture='Brick', repeat=1.35, along='X', vary=True). The color tints the preset, repeat is how many units one picture covers, along turns the grain, and vary gives each loose piece another part of it. Or base='#8d8878' and layers=[...] as in the texture op. Use them on every large surface.\n" +
+      "real.copies(name, object, places, materials), from Real 1.0.10: thousands of copies in one light mesh, for leaves, coins, grass, tiles. A place is (x, y, z), or ((x, y, z), degrees, scale, number of the material).\n" +
       "real.loft(name, sections, material, mirror=True): a skin over cross sections, each a list of [x, y, z]. With mirror they are only the +X half from bottom middle to top middle. For bodies, hulls, wings, bottles, limbs.\n" +
       "real.body(name, lines, material, along, across, creases, shape): the best start for a car, boat or helmet. One seamless smooth skin drawn with 6 to 9 guide lines, from the sill up to the roof. Each line runs from the middle of the front (x = 0) around the +X side to the middle of the back, all with the same number of points. creases are the numbers of lines that stay sharp, shape(p) can bulge it for fenders.\n" +
       "s = real.on(body), then s.split(body, outline, side, name, gap, depth, material, sink): cuts a door, hood, tailgate or window out of the skin and gives it back as its own part that follows the same curve, with a real gap. Needs Real 1.0.9, like real.body.\n" +
@@ -225,10 +227,10 @@ export const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   },
   {
-    name: "how_to",
-    title: "Learn how to model it",
-    description: "How a skilled modeler builds this kind of thing: the order of work, what parts the real one has, tricks and code patterns. Read the one that fits before building. It holds no ready-made models.",
-    inputSchema: { type: "object", required: ["topic"], properties: { topic: { type: "string", enum: Object.keys(GUIDES) } }, additionalProperties: false },
+    name: "skills",
+    title: "Open a skill",
+    description: `Skills teach you how a professional does one kind of work in Real: the order of work, real sizes, what makes it look good, mistakes to avoid and code that runs. Open the ones that fit before you start, several at once for bigger jobs: a game map takes map, city and lighting, a walking monster takes character, rigging and animation. They hold no ready-made models.\n${LIST}`,
+    inputSchema: { type: "object", properties: { names: { type: "array", minItems: 1, maxItems: 5, items: { type: "string", enum: [...SKILLS.keys()] }, description: "The skills to open. Leave it out for the list." } }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
@@ -356,9 +358,10 @@ export const TOOLS = [
 
 export const INSTRUCTIONS =
   "Real is a 3D modeling app running on the user's computer. Z is up, the front faces -Y, and right is +X. The floor is at z = 0, and positions are object centers, so a 2-unit cube resting on the floor sits at z = 1. " +
-  "Call get_scene before changing an existing scene.\n\n" +
+  "Call get_scene before changing an existing scene. " +
+  `There are skills for ${[...SKILLS.keys()].join(", ")}. Open the ones that fit before you start, and review before you say you are done.\\n\\n` +
   "Build like a skilled 3D modeler. Do not assemble things out of stacked primitives such as cubes, spheres and cylinders. That looks crude, and users have asked for real modeling. Instead:\n" +
-  "0. For anything detailed, read how_to for it, get its proportions, and write it in python in one or two long scripts. Build it the way the real one is built, from the inside out: what carries it, what moves it, what people sit on or use, then the skin, then everything fixed to the skin. Aim for 150 to 400 parts on a vehicle or machine: panels with gaps, stepped frames, lamps with lenses inside, vents with blades, bolts, handles, hoses, labels. Never stop at the outer shape.\n" +
+  "0. Before anything bigger than a single simple shape, open the skills that fit with the skills tool, such as map and city, or character, rigging and animation. For anything detailed, get its proportions, and write it in python in one or two long scripts. Build it the way the real one is built, from the inside out: what carries it, what moves it, what people sit on or use, then the skin, then everything fixed to the skin. Aim for 150 to 400 parts on a vehicle or machine: panels with gaps, stepped frames, lamps with lenses inside, vents with blades, bolts, handles, hoses, labels. Never stop at the outer shape.\n" +
   "1. Plan the silhouette, real proportions and separate parts first. Compare with proportions as soon as the body stands and fix that before adding detail.\n" +
   "2. With build steps, make each part a real mesh: sculpt for anything alive or natural, loft for bodies that change shape along their length, outline for anything with a drawn shape, lathe for anything round, sweep and pipe for what follows a path, and mesh for custom forms. \n" +
   "3. Shape it with faces: extrude, then scale the new end (far_only) to taper, and repeat to grow necks, legs, roofs and blades. Inset then extrude inward for windows, panels and sockets.\n" +

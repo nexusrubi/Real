@@ -90,7 +90,7 @@ pub struct Editor {
     pub mode: Mode,
     pub smode: SelMode,
     pub esel: Sel,
-    undo: Vec<(String, Snap)>,
+    pub(crate) undo: Vec<(String, Snap)>,
     redo: Vec<(String, Snap)>,
     pub last: Option<(Snap, Op)>,
     pub modal: Option<Modal>,
@@ -165,7 +165,7 @@ impl Editor {
 
     // ---- history
     pub fn snapshot(&self) -> Snap { Snap { scene: self.scene.clone(), sel: self.sel.clone(), mode: self.mode, esel: self.esel.clone(), smode: self.smode } }
-    fn restore(&mut self, s: Snap) { self.scene = s.scene; self.sel = s.sel; self.mode = s.mode; self.esel = s.esel; self.smode = s.smode; self.stroke = None; if self.anim { self.pose(); } else { self.scene.unpose(); } }
+    pub(crate) fn restore(&mut self, s: Snap) { self.scene = s.scene; self.sel = s.sel; self.mode = s.mode; self.esel = s.esel; self.smode = s.smode; self.stroke = None; if self.anim { self.pose(); } else { self.scene.unpose(); } }
     pub fn commit(&mut self, name: &str, before: Snap) {
         self.undo.push((name.into(), before));
         if self.undo.len() > 200 { self.undo.remove(0); }

@@ -6,10 +6,28 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub enum Out { Text(String), Shot, /** A picture in base64. */ Pic(String, String), /** The answer comes later. */ Later(std::sync::mpsc::Receiver<R<Done>>) }
+pub enum Out { Text(String), Shot, /** A picture in base64. */ Pic(String, String), /** The answer comes later. */ Later(std::sync::mpsc::Receiver<R<Done>>), /** The scene is changed already. Only the picture of it comes later. */ Look(std::sync::mpsc::Receiver<R<Done>>) }
 /// Slow work, finished on another thread.
 pub struct Done { pub text: String, pub image: Option<String>, pub what: Made }
-pub enum Made { Film(Vec<u8>, Ref), Reference(Ref), /** A sound to finish with the recordings it needs. */ Sound(Value, Vec<crate::clips::Clip>), /** What a script made, and how it was called. */ Scene(Box<crate::py::Made>, Value), Text }
+pub enum Made { Film(Vec<u8>, Ref), Reference(Ref), /** A sound to finish with the recordings it needs. */ Sound(Value, Vec<crate::clips::Clip>), /** What a script made, and how it was called. */ Scene(Box<crate::py::Made>, Value), /** Done but for the picture. */ Look(std::sync::mpsc::Receiver<R<Done>>), Text }
+/// Room for deep work. A phone's drawing thread has a tenth of what a computer gives, and running out ends the app.
+const ROOM: usize = 32 << 20;
+/// Runs `f` with plenty of room, and turns a mistake inside Real into an answer instead of the end of the app.
+pub fn safely<T>(f: impl FnOnce() -> R<T>) -> R<T> {
+    stacker::grow(ROOM, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))).unwrap_or_else(|_| Err("Something in there broke inside Real. Nothing was changed. Try it another way, in smaller parts.".into()))
+}
+/// `run`, with the scene put back if it breaks halfway.
+pub fn guarded(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> { kept(ed, |ed| run(ed, tool, args)) }
+pub fn kept<T>(ed: &mut Editor, f: impl FnOnce(&mut Editor) -> R<T>) -> R<T> {
+    let before = ed.snapshot(); let undo = ed.undo.clone(); let broke = std::cell::Cell::new(true);
+    let r = safely(|| { let r = f(ed); broke.set(false); r });
+    if broke.get() { ed.live.stop(); ed.modal = None; ed.undo = undo; ed.restore(before); }
+    r
+}
+/// Waits for a picture that is still being made.
+#[cfg(test)] pub fn seen(o: Out) -> Out { match o { Out::Look(rx) | Out::Later(rx) => { let d = rx.recv().unwrap().unwrap(); match d.image { Some(i) => Out::Pic(d.text, i), None => Out::Text(d.text) } } o => o } }
+/// Works on a thread of its own, so the screen goes on meanwhile.
+fn later(f: impl FnOnce() -> R<Done> + Send + 'static) -> std::sync::mpsc::Receiver<R<Done>> { let (tx, rx) = std::sync::mpsc::channel(); std::thread::spawn(move || { let _ = tx.send(safely(f)); }); rx }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -100,6 +118,10 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
         "look_around" => {
             let mut e = craft::double(ed, time(args)?);
             let only = match args["object"].as_str() { Some(n) => Some(find(ed, &Some(n.into()))?), None => None };
+            // Drawing six of these takes a phone a while.
+            let args = args.clone();
+            Ok(Out::Later(later(move || {
+            let args = &args;
             let mut l = vec![];
             let mut names = vec![];
             if let (Some(a), Some(b)) = (vec3(args, "from")?, vec3(args, "at")?) {
@@ -117,7 +139,8 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
                 }
             }
             let across = if l.len() < 5 { l.len().min(2) } else { 3 };
-            Ok(Out::Pic(format!("Pictures in reading order, {across} to a row: {}. The user's own view didn't move.", names.join(", ")), jpeg_of(&craft::sheet(&l, across), 1500)?))
+            Ok(Done { text: format!("Pictures in reading order, {across} to a row: {}. The user's own view didn't move.", names.join(", ")), image: Some(jpeg_of(&craft::sheet(&l, across), 1500)?), what: Made::Text })
+            })))
         }
         "library" => Ok(Out::Text(library(args["kind"].as_str().unwrap_or("all"), args["name"].as_str())?)),
         "sound" => sound(ed, args),
@@ -140,8 +163,8 @@ pub fn python_now(ed: &mut Editor, m: &crate::py::Made, args: &Value) -> R<Done>
         ed.toast.pop();
     }
     let had = ed.have();
-    let done = ed.atomic("AI Python", |ed| { let l = crate::py::adopt(&mut ed.scene, m); ed.sel = m.active.into_iter().filter(|a| l.contains(a)).collect(); Ok(l) })?;
-    ed.script.1 = true;
+    let done = ed.atomic(if args["by"] == "user" { "Python" } else { "AI Python" }, |ed| { let l = crate::py::adopt(&mut ed.scene, m); ed.sel = m.active.into_iter().filter(|a| l.contains(a)).collect(); Ok(l) })?;
+    if args["by"] != "user" { ed.script.1 = true; }
     let list = |l: &[&str]| { let more = l.len().saturating_sub(12); let mut s = l[..l.len().min(12)].join(", "); if more > 0 { s += &format!(" and {more} more"); } s };
     let names: Vec<&str> = done.iter().filter_map(|i| ed.scene.get(*i)).map(|o| o.name.as_str()).collect();
     let mut t = if names.is_empty() && m.gone.is_empty() { "The script ran and changed nothing in the scene.".to_string() } else { format!("Changed: {}.", if names.is_empty() { "nothing".into() } else { list(&names) }) };
@@ -155,20 +178,21 @@ pub fn python_now(ed: &mut Editor, m: &crate::py::Made, args: &Value) -> R<Done>
     if crate::live::ON.load(std::sync::atomic::Ordering::Relaxed) { ed.reveal(&had); }
     ed.along = None;
     if let Some(s) = m.thing.as_deref().and_then(|n| craft::compare(ed, n).ok()) { t += &format!("\n{s}"); }
-    ed.say("AI changed the scene");
-    let (text, image) = match glance(ed, args, t)? { Out::Pic(t, i) => (t, Some(i)), Out::Text(t) => (t, None), _ => unreachable!() };
-    Ok(Done { text, image, what: Made::Text })
+    ed.say(if args["by"] == "user" { "Script finished" } else { "AI changed the scene" });
+    Ok(match glance(ed, args, t)? { Out::Look(rx) => Done { text: String::new(), image: None, what: Made::Look(rx) }, Out::Text(text) => Done { text, image: None, what: Made::Text }, _ => unreachable!() })
 }
 /// What was just made, seen from two sides and checked, so an AI needn't ask for either.
 fn glance(ed: &mut Editor, args: &Value, t: String) -> R<Out> {
     if args["look"] == false || ed.scene.objects.is_empty() { return Ok(Out::Text(t)); }
     let mut e = craft::double(ed, if ed.scene.objects.iter().any(|o| o.fx.is_some()) { Some(0.6) } else { None });
+    Ok(Out::Look(later(move || {
     let l: Vec<_> = [craft::VIEWS[4], craft::VIEWS[1]].iter().map(|v| { e.cam.view(v.1, if v.0 == "corner" { 0.32 } else { v.2 }); craft::settle(&mut e); craft::frame(&mut e, None); craft::fit(&mut e, None, 1.2, &[v.1]); crate::soft::picture_at(&e.frame(), 600, 500, false) }).collect();
-    let c = craft::check(ed, 1.5);
+    let c = craft::check(&e, 1.5);
     let mut bad: Vec<String> = c["floating"].as_array().into_iter().flatten().take(8).map(|f| format!("{} floats{}", f["objects"].as_array().map(|o| o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default(), if f["gap"].is_number() { format!(", {} from {}", f["gap"], f["nearest"].as_str().unwrap_or("")) } else { String::new() })).collect();
     bad.extend(c["problems"].as_array().into_iter().flatten().take(8).map(|p| format!("{} {}", p["object"].as_str().unwrap_or(""), p["problem"].as_str().unwrap_or(""))));
     let bad = if bad.is_empty() { "No floating parts or holes.".into() } else { format!("Check: {}.", bad.join("; ")) };
-    Ok(Out::Pic(format!("{t}\n{bad}\nThe picture shows the whole scene now from the corner and the right."), jpeg_of(&craft::sheet(&l, 2), 1210)?))
+    Ok(Done { text: format!("{t}\n{bad}\nThe picture shows the whole scene now from the corner and the right."), image: Some(jpeg_of(&craft::sheet(&l, 2), 1210)?), what: Made::Text })
+    })))
 }
 fn perform(ed: &mut Editor, l: &[Value], word: &str) -> R<String> {
     let steps: Vec<Step> = l.iter().enumerate().map(|(i, v)| Step::deserialize(v).map_err(|e| format!("{word} {}: {e}. Nothing was changed.", i + 1))).collect::<R<_>>()?;
@@ -788,12 +812,7 @@ fn step(ed: &mut Editor, s: Step) -> R<Option<u64>> {
             t.layers.extend(s.paint.iter().cloned());
             if let Some(k) = s.repeat { t.size = k; }
             t.check()?;
-            // The same texture is drawn once and shared.
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            serde_json::to_string(&(&t.base, &t.layers)).unwrap().hash(&mut h);
-            let name = format!("{} {:08x}", s.preset.as_deref().unwrap_or("Custom"), h.finish() as u32);
-            let tex = ed.scene.objects.iter().flat_map(|o| &o.mats).filter_map(|m| m.tex.as_ref()).find(|x| x.name == name).cloned().unwrap_or_else(|| Arc::new(crate::tex::tex(&name, &t)));
+            let tex = crate::tex::shared(s.preset.as_deref().unwrap_or("Custom"), &t, ed.scene.objects.iter().flat_map(|o| &o.mats).filter_map(|m| m.tex.clone()));
             let o = ed.scene.get_mut(id).unwrap();
             let k = o.scale.abs().max(Vec3::splat(1e-6));
             let m = Arc::make_mut(&mut o.mesh);
@@ -1009,7 +1028,44 @@ fn half(i: &egui::ColorImage) -> egui::ColorImage {
 #[cfg(test)]
 mod t {
     use super::*;
-    fn go(ed: &mut Editor, v: Value) -> R<String> { match run(ed, "build", &json!({ "steps": v }))? { Out::Text(s) | Out::Pic(s, _) => Ok(s), _ => panic!() } }
+    /// The examples in the skills AIs read must work as written. OUT=dir keeps pictures of them.
+    #[test] #[cfg(not(any(target_os = "android", target_os = "ios")))] fn skills_work() {
+        use base64::Engine;
+        let mut l: Vec<_> = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/mcp/skills")).unwrap().map(|d| d.unwrap().path()).collect(); l.sort();
+        let (mut bad, mut n) = (vec![], 0);
+        for d in l {
+            let name = d.file_name().unwrap().to_string_lossy().into_owned(); let text = std::fs::read_to_string(d.join("SKILL.md")).unwrap();
+            for (i, b) in text.split("```").enumerate().filter(|x| x.0 % 2 == 1) {
+                let (kind, code) = b.split_once('\n').unwrap();
+                let mut e = Editor::new(crate::scene::Scene::default());
+                let r = match kind { "python" => { let m = crate::py::run(code.into(), e.scene.resting()).recv().unwrap(); m.and_then(|m| match python_now(&mut e, &m, &json!({ "look": false }))?.what { Made::Look(rx) => rx.recv().unwrap().map(|d| d.text), _ => Ok(String::new()) }) } "json" => go(&mut e, serde_json::from_str(code).unwrap_or_else(|x| panic!("{name}: {x}"))), "text" => continue, k => panic!("{name}: what is {k}?") };
+                n += 1; if let Err(x) = r { bad.push(format!("{name} {i}: {x}")); continue; }
+                println!("{name}: {} objects. {}", e.scene.objects.len(), crate::craft::check(&e, 5.0).to_string().replace('\n', " ").chars().take(260).collect::<String>());
+                if let Ok(o) = std::env::var("OUT") { if let Out::Pic(_, p) = seen(run(&mut e, "look_around", &json!({ "views": ["corner"], "time": if name == "vfx" { 0.12 } else { 0.5 } })).unwrap()) { std::fs::write(format!("{o}/{name}.jpg"), base64::engine::general_purpose::STANDARD.decode(p).unwrap()).unwrap(); } }
+            }
+        }
+        assert!(bad.is_empty() && n > 9, "{}", bad.join("\n"));
+    }
+    /// What a phone's drawing thread has. BARE=1 leaves out the extra room, to see that it is needed.
+    #[test] fn deep_work_fits_on_a_phone() {
+        std::thread::Builder::new().stack_size(1 << 20).spawn(|| {
+            let mut e = Editor::new(crate::scene::Scene::default()); let go = |e: &mut Editor, t: &str, a: Value| { if std::env::var("BARE").is_ok() { run(e, t, &a) } else { guarded(e, t, &a) } };
+            let code = "fn down(n) { if n > 0 { let a = #{ b: [n, [n + 1, [n + 2]]] }; if a.b[0] > 0 { for i in 0..1 { let x = down(n - 1); return x + 1; } } } 0 } print(down(40)); for i in 0..60 { add(\"Sphere\", #{ position: [i * 2, 0, 1] }); }";
+            match go(&mut e, "script", json!({ "code": code })) { Ok(o) => { seen(o); } Err(e) => println!("script: {e}") }
+            println!("script done, {} objects", e.scene.objects.len());
+            let l: Vec<Value> = (0..40).map(|i| json!({ "op": "add", "shape": "Torus", "name": format!("T{i}"), "position": [i, 3, 1] })).chain((0..20).map(|i| json!({ "op": "boolean", "object": format!("T{}", i * 2), "with": format!("T{}", i * 2 + 1) }))).collect();
+            match go(&mut e, "build", json!({ "steps": l })) { Ok(o) => { seen(o); } Err(e) => println!("build: {e}") }
+            println!("build done, {} objects", e.scene.objects.len());
+            for t in ["look_around", "check_model", "blueprint", "get_scene"] { let o = go(&mut e, t, json!({})).unwrap(); seen(o); println!("{t} done"); }
+        }).unwrap().join().unwrap();
+    }
+    /// A mistake inside Real: the AI is told, the scene and what can be undone are as they were, and the next thing works.
+    #[test] fn a_mistake_costs_nothing() {
+        let mut e = Editor::new(crate::scene::Scene::default()); go(&mut e, json!([{ "op": "add", "shape": "Cube", "name": "Keep" }])).unwrap(); let had = (e.scene.objects.len(), e.have().len());
+        let r: R<()> = kept(&mut e, |e| e.atomic("AI Build", |e| { e.scene.objects.clear(); panic!("on purpose") })); assert!(r.unwrap_err().contains("Nothing was changed"));
+        assert_eq!((e.scene.objects.len(), e.have().len()), had); e.undo(); assert!(e.scene.objects.iter().all(|o| o.name != "Keep")); e.redo(); go(&mut e, json!([{ "op": "add", "shape": "Cube", "name": "Next" }])).unwrap(); assert!(e.scene.objects.iter().any(|o| o.name == "Next"));
+    }
+    fn go(ed: &mut Editor, v: Value) -> R<String> { match run(ed, "build", &json!({ "steps": v })).map(seen)? { Out::Text(s) | Out::Pic(s, _) => Ok(s), _ => panic!() } }
     #[test]
     fn animates_and_lights() {
         let mut e = Editor::new(Scene::default());
@@ -1123,7 +1179,7 @@ mod t {
 #[cfg(test)]
 mod more {
     use super::*;
-    fn text(o: R<Out>) -> String { match o.unwrap() { Out::Text(t) | Out::Pic(t, _) => t, _ => panic!() } }
+    fn text(o: R<Out>) -> String { match o.map(seen).unwrap() { Out::Text(t) | Out::Pic(t, _) => t, _ => panic!() } }
     fn keep(n: &str, i: &str) { if let Ok(d) = std::env::var("REAL_KEEP") { std::fs::write(format!("{d}/{n}.jpg"), base64::engine::general_purpose::STANDARD.decode(i).unwrap()).unwrap(); } }
     #[test]
     fn new_tools_work() {
@@ -1149,7 +1205,7 @@ mod more {
         text(run(&mut e, "undo", &json!({})));
         assert!(text(run(&mut e, "check_model", &json!({}))).contains("floating"));
         let cam = (e.cam.yaw, e.cam.dist);
-        match run(&mut e, "look_around", &json!({})).unwrap() { Out::Pic(_, i) => keep("around", &i), _ => panic!() }
+        match seen(run(&mut e, "look_around", &json!({})).unwrap()) { Out::Pic(_, i) => keep("around", &i), _ => panic!() }
         assert!(cam == (e.cam.yaw, e.cam.dist));
         text(run(&mut e, "library", &json!({}))); assert!(text(run(&mut e, "library", &json!({ "kind": "textures", "name": crate::tex::PRESETS[1] }))).contains("layers"));
         let s = text(run(&mut e, "sound", &json!({ "name": "Clank", "recording": "metal gate slam", "plays": [0.5, 1.5], "layers": [{ "name": "ring", "recording": "Bell", "at": 0.05, "speed": 1.4, "volume": 0.4, "length": 1.0 }] })));
