@@ -80,6 +80,8 @@ impl Sound {
         let (back, shown) = (tx.clone(), now.clone());
         std::thread::spawn(move || {
             use Fx::*;
+            // Tests open the app on several threads. On Windows the sound library can't be opened by a second one after the first has ended.
+            if cfg!(test) { return; }
             // No audio device: end quietly, and later sends are ignored.
             let Ok((_out, h)) = rodio::OutputStream::try_default() else { return };
             let bank: Vec<(Fx, Vec<f32>)> = [Tick, Click, Toggle, Open, Done, Error, Boot].map(|f| (f, synth(f))).into();
