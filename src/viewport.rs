@@ -22,13 +22,63 @@ pub struct View {
     measure: Option<(V3, V3)>,
     /// Fingers, not a mouse: bigger targets, and drags that start where you press.
     pub touch: bool,
+    /// Every finger on the glass and what it is doing, and the one that also acts as the mouse.
+    hands: Vec<Hand>,
+    main: Option<u64>,
+    /// Where the joystick is now. It comes to the thumb and follows it.
+    base: Option<Pos2>,
+    /// How often each tool was used by finger, to know when to stop explaining it.
+    used: [u8; 4],
     /// A sheet is up and needs the room.
     pub no_stick: bool,
 }
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Drag { #[default] None, Orbit, Pan, Look, Box, Line, Measure, Sculpt }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Job { Stick, Lift(f32), Look, Other }
+#[derive(Clone, Copy, Debug)]
+struct Hand { id: u64, was: Pos2, at: Pos2, job: Job }
+
 impl View {
+    /// Radius of the joystick, where it rests, and where its two buttons are.
+    fn stick_at(&self, r: Rect) -> (f32, Pos2, [Pos2; 2]) {
+        let k: f32 = if r.height() < 260.0 { 34.0 } else { 44.0 };
+        let c = r.left_bottom() + vec2(k + 16.0, -k - 16.0);
+        (k, c, [c + vec2(k + 24.0, -18.0), c + vec2(k + 24.0, 18.0)])
+    }
+    /// Gives each finger its own job, so one can steer the joystick while another looks around.
+    fn hands(&mut self, ui: &Ui, r: Rect) {
+        let ctx = ui.ctx();
+        for h in &mut self.hands { h.was = h.at; }
+        self.hands.retain(|h| h.id != u64::MAX);
+        let (k, home, lift) = self.stick_at(r);
+        for e in ui.input(|i| i.events.clone()) {
+            let Event::Touch { id, phase, pos, .. } = e else { continue };
+            match phase {
+                TouchPhase::Start => {
+                    if self.hands.is_empty() { self.main = Some(id.0); }
+                    let on = ctx.layer_id_at(pos);
+                    let bare = on.is_none_or(|l| l.order == Order::Background);
+                    let near = !self.no_stick && (bare || on.is_some_and(|l| l.id == Id::new("stick")));
+                    let job = if !r.contains(pos) { Job::Other } else if let Some(i) = lift.iter().position(|c| near && c.distance(pos) < 19.0) { Job::Lift(if i == 0 { 1.0 } else { -1.0 }) }
+                        else if near && home.distance(pos) < k * 1.45 && !self.hands.iter().any(|h| h.job == Job::Stick) { self.base = Some(pos); Job::Stick }
+                        else if bare { Job::Look } else { Job::Other };
+                    self.hands.retain(|h| h.id != id.0);
+                    self.hands.push(Hand { id: id.0, was: pos, at: pos, job });
+                }
+                TouchPhase::Move => if let Some(h) = self.hands.iter_mut().find(|h| h.id == id.0) { h.at = pos; },
+                TouchPhase::End | TouchPhase::Cancel => { self.hands.retain(|h| h.id != id.0); if self.main == Some(id.0) { self.main = None; } }
+            }
+        }
+    }
+    fn steering(&self) -> bool { self.hands.iter().any(|h| matches!(h.job, Job::Stick | Job::Lift(_))) }
+    /// One line about what a finger can do now, until it has been done a few times.
+    pub fn lesson(&self, ed: &Editor) -> Option<&'static str> {
+        if self.no_stick || ed.mode != Mode::Object || ed.vfx || ed.anim || ed.ride.is_some() || ed.live.on() || ed.buddy.on() { return None; }
+        let (i, s) = if ed.sel.is_empty() { (3, if ed.scene.objects.is_empty() { "Tap Add to put in your first part" } else { "Tap a part to pick it" }) } else { match ed.tool { Tool::Move => (0, "Drag the part to move it, or pull an arrow"), Tool::Rotate => (1, "Drag the part to turn it, or pull a ring"), Tool::Scale => (2, "Drag the part to change its size, or pull a handle"), _ => return None } };
+        (self.used[i] < 3).then_some(s)
+    }
     pub fn show(&mut self, ui: &mut Ui, ed: &mut Editor, rd: &Option<Arc<Mutex<Renderer>>>, panel_keys: bool) -> Option<C> {
         let r = ui.available_rect_before_wrap();
         let id = Id::new("view3d");
@@ -39,6 +89,7 @@ impl View {
         let mut act = None;
         ui.painter().rect_filled(r, 0.0, BG);
 
+        self.hands(ui, r);
         self.input(ui, ed, &resp, r, dt, panel_keys);
         if ed.cam.tick(dt) { ui.ctx().request_repaint(); }
 
@@ -64,15 +115,24 @@ impl View {
         let delta = { let d = resp.drag_delta(); V2::new(d.x, d.y) };
 
         // Fingers and trackpads
+        let look: Vec<Hand> = self.hands.iter().filter(|h| h.job == Job::Look).copied().collect();
+        if let [a, b, ..] = look[..] {
+            // Two fingers on the view: slide it and zoom.
+            self.drag = Drag::Pan;
+            let d = ((a.at - a.was) + (b.at - b.was)) * 0.5;
+            ed.cam.zoom(1.0 / (a.at.distance(b.at) / a.was.distance(b.was).max(1.0)).clamp(0.2, 5.0));
+            ed.cam.pan(V2::new(d.x, d.y), size.y);
+            if ed.modal.is_some() { ed.cancel(); }
+            ui.ctx().request_repaint();
+            self.walk(ui, ed, dt, V3::new(self.stick.x, -self.stick.y, self.lift));
+            return;
+        }
+        // The mouse is busy with the joystick, so this finger turns the view by itself.
+        if let [a] = look[..] { if self.main != Some(a.id) { let d = a.at - a.was; ed.cam.look(V2::new(d.x, d.y) * 1.3); ui.ctx().request_repaint(); } }
         if resp.hovered() || resp.dragged() {
-            if let Some(t) = ui.input(|i| i.multi_touch()) {
-                self.drag = Drag::Pan;
-                ed.cam.zoom(1.0 / t.zoom_delta.max(0.01));
-                ed.cam.pan(V2::new(t.translation_delta.x, t.translation_delta.y), size.y);
-                if ed.modal.is_some() { ed.cancel(); }
-                return;
-            }
             let (s, z) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+            // Two fingers with different jobs are no pinch.
+            let z = if self.hands.is_empty() { z } else { 1.0 };
             if z != 1.0 { ed.cam.zoom(1.0 / z); } else if s.y != 0.0 {
                 if ed.modal.is_some() && ed.prop_edit { ed.prop_r = (ed.prop_r * (1.0 + s.y * 0.004)).clamp(0.01, 1000.0); } else { ed.cam.zoom((-s.y * 0.0035).exp()); }
             }
@@ -124,8 +184,7 @@ impl View {
             ui.ctx().request_repaint();
             want = V3::ZERO;
         }
-        self.vel = self.vel.lerp(want.clamp_length_max(1.5), 1.0 - (-dt * 12.0).exp());
-        if self.vel.length() > 0.004 { ed.cam.fly(self.vel, dt); ui.ctx().request_repaint(); } else { self.vel = V3::ZERO; }
+        self.walk(ui, ed, dt, want);
 
         // Sculpt strokes start on touch-down, not after a drag threshold.
         if ed.mode == Mode::Sculpt {
@@ -140,13 +199,14 @@ impl View {
             let b = |b| ui.input(|i| i.pointer.button_down(b));
             self.a = press;
             self.b = press;
-            if self.drag == Drag::Sculpt {} else if b(PointerButton::Middle) { self.drag = if md.shift { Drag::Pan } else { Drag::Orbit } } else if b(PointerButton::Secondary) { self.drag = Drag::Look } else if md.alt { self.drag = if md.shift { Drag::Pan } else { Drag::Orbit } } else if let Some((k, c)) = self.gizmo(ed, press) { ed.begin(k, c, press, true); return; } else {
+            if self.drag == Drag::Sculpt {} else if b(PointerButton::Middle) { self.drag = if md.shift { Drag::Pan } else { Drag::Orbit } } else if b(PointerButton::Secondary) { self.drag = Drag::Look } else if md.alt { self.drag = if md.shift { Drag::Pan } else { Drag::Orbit } } else if let Some((k, c)) = self.gizmo(ed, press) { ed.begin(k, c, press, true); self.learned(ed.tool); return; } else if let Some((k, c)) = self.held(ed, press) { ed.begin(k, c, press, true); self.learned(ed.tool); return; } else {
                 self.drag = match ed.tool { Tool::Box => Drag::Box, Tool::Knife => Drag::Line, Tool::Measure => Drag::Measure, _ if md.shift => Drag::Pan, _ => Drag::Orbit };
             }
         }
         if resp.dragged() {
             match self.drag {
-                Drag::Orbit => ed.cam.orbit(delta),
+                // Walking with the other thumb: turn the head, not the world.
+                Drag::Orbit => if self.steering() { ed.cam.look(delta * 1.3) } else { ed.cam.orbit(delta) },
                 Drag::Pan => ed.cam.pan(delta, size.y),
                 Drag::Look => ed.cam.look(delta),
                 Drag::Box | Drag::Line => self.b = m,
@@ -174,11 +234,16 @@ impl View {
                 (Tool::LoopCut, Mode::Edit) => if let Some(edge) = ed.near_edge(m, size) { if ed.run(Op::LoopCut { edge, cuts: 1, slide: 0.0 }) { ed.smode = ops::SelMode::Edge; ed.tool = Tool::Move; } } else { ed.err("Click an edge to cut across it"); },
                 (Tool::Cursor, _) => { let h = ed.pick_obj(m, size).map(|h| h.1); if let Some(p) = h.or_else(|| { let (o, d) = ed.cam.ray(m, size); let t = -o.z / d.z; (t > 0.0).then_some(o + d * t) }) { ed.cursor = p; } }
                 (_, Mode::Edit) => ed.click_edit(m, size, md.shift, md.alt),
-                _ => ed.click_object(m, size, md.shift || md.command),
+                _ => { ed.click_object(m, size, md.shift || md.command); if !ed.sel.is_empty() { self.used[3] = self.used[3].saturating_add(1); if self.touch && !matches!(ed.tool, Tool::Move | Tool::Rotate | Tool::Scale) { ed.tool = Tool::Move; } } }
             }
         }
         if resp.double_clicked() && ed.mode == Mode::Edit && ed.tool != Tool::Cursor { ed.click_edit(m, size, md.shift, true); }
-        if resp.double_clicked() && ed.mode == Mode::Object && ed.sel.len() == 1 && ed.tool != Tool::Cursor { ed.set_mode(Mode::Edit); }
+        if resp.double_clicked() && !self.touch && ed.mode == Mode::Object && ed.sel.len() == 1 && ed.tool != Tool::Cursor { ed.set_mode(Mode::Edit); }
+    }
+
+    fn walk(&mut self, ui: &Ui, ed: &mut Editor, dt: f32, want: V3) {
+        self.vel = self.vel.lerp(want.clamp_length_max(1.5), 1.0 - (-dt * 12.0).exp());
+        if self.vel.length() > 0.004 { ed.cam.fly(self.vel, dt); ui.ctx().request_repaint(); } else { self.vel = V3::ZERO; }
     }
 
     /// Gizmo handle under a point.
@@ -197,13 +262,22 @@ impl View {
             for i in 0..3 { for w in ring(ed, c, b, i, l, s).windows(2) { if let (Some(a), Some(z)) = (w[0], w[1]) { put(seg(a, z), 11.0, Some(Con::Axis(i))); } } }
             return best.map(|b| (k, b.1));
         }
-        put(m.distance(o), 13.0, None);
+        put(m.distance(o), if self.touch { 8.0 } else { 13.0 }, if self.touch && k == Xf::Move { Some(Con::Plane(2)) } else { None });
         for i in 0..3 {
             if let Some(t) = ed.cam.project(c + b.col(i) * l * 1.08, s) { let st = o.lerp(t, 0.2); put(seg(st, t), 13.0, Some(Con::Axis(i))); }
             if k == Xf::Move { if let Some(q) = ed.cam.project(c + (b.col((i + 1) % 3) + b.col((i + 2) % 3)) * l * 0.38, s) { put(m.distance(q) * 0.9, 11.0, Some(Con::Plane(i))); } }
         }
         best.map(|b| (k, b.1))
     }
+
+    /// A finger on the picked part itself takes hold of it: over the floor, around its middle, or bigger and smaller.
+    fn held(&self, ed: &mut Editor, m: V2) -> Option<(Xf, Option<Con>)> {
+        if !self.touch || ed.mode != Mode::Object { return None; }
+        let hit = ed.pick_obj(m, self.size)?.0;
+        if !ed.sel.contains(&hit) { return None; }
+        match ed.tool { Tool::Move => Some((Xf::Move, Some(Con::Plane(2)))), Tool::Rotate => Some((Xf::Rotate, Some(Con::Axis(2)))), Tool::Scale => Some((Xf::Scale, None)), _ => None }
+    }
+    fn learned(&mut self, t: Tool) { if let Some(i) = [Tool::Move, Tool::Rotate, Tool::Scale].iter().position(|x| *x == t) { self.used[i] = self.used[i].saturating_add(1); } }
 
     fn overlays(&mut self, ui: &mut Ui, ed: &mut Editor, resp: &Response, r: Rect) {
         let p = ui.painter().with_clip_rect(r);
@@ -321,35 +395,52 @@ impl View {
         let ctx = ui.ctx().clone();
         let area = |n: &str, p: Pos2, a: Align2| Area::new(Id::new(n)).order(Order::Middle).pivot(a).fixed_pos(p).constrain_to(r);
         // Joystick
-        if !self.no_stick { area("stick", r.left_bottom() + vec2(18.0, -18.0), Align2::LEFT_BOTTOM).show(&ctx, |ui| ui.horizontal(|ui| {
-            let rad: f32 = if r.height() < 260.0 { 40.0 } else { 56.0 };
-            let (q, s) = ui.allocate_exact_size(vec2(rad * 2.0 + 4.0, rad * 2.0 + 4.0), Sense::click_and_drag());
-            let c = q.center();
-            let held = s.is_pointer_button_down_on() || s.dragged();
-            if held { if let Some(p) = s.interact_pointer_pos() { let d = (p - c) / (rad - 14.0); let d = if d.length() > 1.0 { d.normalized() } else { d }; self.stick = V2::new(d.x, d.y); } } else { self.stick *= (-dt * 18.0).exp(); if self.stick.length() < 0.01 { self.stick = V2::ZERO; } }
-            if self.stick != V2::ZERO { ctx.request_repaint(); }
-            let p = ui.painter();
-            p.circle(c, rad, Color32::from_black_alpha(200), Stroke::new(1.5, Color32::from_gray(70)));
-            p.circle_filled(c + vec2(self.stick.x, self.stick.y) * (rad * 0.57), rad * 0.43, Color32::from_gray(if held { 235 } else { 150 }));
-            s.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, "Move joystick"));
-            if !held { s.on_hover_text("Drag to move around\nArrow keys work too"); }
-            ui.vertical(|ui| {
-                ui.add_space(rad - 36.0);
-                self.lift = 0.0;
-                for (g, d, t) in [(ph::ARROW_UP, 1.0, "Go up (Page Up)"), (ph::ARROW_DOWN, -1.0, "Go down (Page Down)")] {
-                    let (q, s) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click_and_drag());
-                    let on = s.is_pointer_button_down_on();
-                    if on { self.lift = d; ctx.request_repaint(); }
-                    ui.painter().circle(q.center(), 16.0, if on { Color32::from_gray(235) } else { Color32::from_black_alpha(200) }, Stroke::new(1.5, Color32::from_gray(70)));
-                    ui.painter().text(q.center(), Align2::CENTER_CENTER, g, font(16.0), if on { Color32::BLACK } else { Color32::from_gray(200) });
-                    s.on_hover_text(t);
-                }
+        self.lift = 0.0;
+        if self.no_stick { self.stick = V2::ZERO; } else {
+            let (rad, home, lift) = self.stick_at(r);
+            let all = Rect::from_center_size(home, Vec2::splat(rad * 2.0)).union(Rect::from_center_size(lift[0], Vec2::splat(34.0))).union(Rect::from_center_size(lift[1], Vec2::splat(34.0)));
+            let finger = self.hands.iter().find(|h| h.job == Job::Stick).map(|h| h.at);
+            let mut mouse = None;
+            area("stick", all.min, Align2::LEFT_TOP).show(&ctx, |ui| {
+                let (q, s) = ui.allocate_exact_size(all.size(), Sense::click_and_drag());
+                s.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, "Move joystick"));
+                if s.is_pointer_button_down_on() || s.dragged() { mouse = s.interact_pointer_pos().zip(ui.input(|i| i.pointer.press_origin())); } else { s.on_hover_text("Drag to move around\nArrow keys work too"); }
+                let _ = q;
             });
-        })); }
+            // A real finger goes first. A mouse can only do one thing at a time.
+            if !self.hands.is_empty() { mouse = None; }
+            let over = |p: Pos2| lift.iter().position(|c| c.distance(p) < 19.0);
+            if let Some(i) = mouse.and_then(|m| over(m.1)) { self.lift = [1.0, -1.0][i]; }
+            for h in &self.hands { if let Job::Lift(d) = h.job { self.lift = d; } }
+            let at = finger.or(mouse.filter(|m| over(m.1).is_none()).map(|m| m.0));
+            let base = self.base.get_or_insert(home);
+            if let Some(p) = at {
+                let d = p - *base;
+                // Past the edge it comes along, so the thumb never runs out of room.
+                if d.length() > rad { *base += d * (1.0 - rad / d.length()); }
+                let d = (p - *base) / (rad * 0.8);
+                let d = if d.length() > 1.0 { d.normalized() } else { d };
+                self.stick = V2::new(d.x, d.y);
+            } else {
+                *base = home + (*base - home) * (-dt * 14.0).exp();
+                if base.distance(home) < 0.5 { *base = home; } else { ctx.request_repaint(); }
+                self.stick *= (-dt * 18.0).exp(); if self.stick.length() < 0.01 { self.stick = V2::ZERO; }
+            }
+            let c = *base;
+            if self.stick != V2::ZERO || self.lift != 0.0 { ctx.request_repaint(); }
+            let p = ctx.layer_painter(LayerId::new(Order::Middle, Id::new("stick"))).with_clip_rect(r);
+            p.circle(c, rad, Color32::from_black_alpha(80), Stroke::new(1.5, Color32::from_white_alpha(110)));
+            p.circle(c + vec2(self.stick.x, self.stick.y) * (rad * 0.62), rad * 0.42, Color32::from_white_alpha(if at.is_some() { 230 } else { 150 }), Stroke::new(1.0, Color32::from_black_alpha(90)));
+            for (i, g) in [ph::ARROW_UP, ph::ARROW_DOWN].into_iter().enumerate() {
+                let on = self.lift == [1.0, -1.0][i];
+                p.circle(lift[i], 15.0, if on { Color32::from_white_alpha(230) } else { Color32::from_black_alpha(80) }, Stroke::new(1.5, Color32::from_white_alpha(110)));
+                glyph(&p, lift[i], g, 15.0, if on { Color32::BLACK } else { Color32::WHITE });
+            }
+        }
         // Driving
         if ed.ride.is_some() || ed.scene.car.is_some() && ed.mode == Mode::Object && !self.no_stick {
-            let at = if ed.ride.is_some() { (r.center_top() + vec2(0.0, 14.0), Align2::CENTER_TOP) } else { (r.left_bottom() + vec2(if r.height() < 260.0 { 156.0 } else { 188.0 }, -22.0), Align2::LEFT_BOTTOM) };
-            area("drive", at.0, at.1).show(&ctx, |ui| egui::Frame::new().fill(Color32::from_black_alpha(215)).stroke(Stroke::new(1.0, Color32::from_gray(60))).corner_radius(10.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| ui.horizontal(|ui| {
+            let at = if ed.ride.is_some() { (r.center_top() + vec2(0.0, 14.0), Align2::CENTER_TOP) } else { (r.left_bottom() + vec2(if r.height() < 260.0 { 130.0 } else { 152.0 }, -22.0), Align2::LEFT_BOTTOM) };
+            area("drive", at.0, at.1).show(&ctx, |ui| egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).corner_radius(3.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| ui.horizontal(|ui| {
                 if let Some(x) = &mut ed.ride {
                     ui.add_sized(vec2(78.0, 26.0), Label::new(RichText::new(format!("{:.0} km/h", x.sim.kmh().abs())).font(bold(16.0)).color(Color32::WHITE)));
                     for i in 0..x.sim.want.len() {
@@ -366,19 +457,20 @@ impl View {
             })));
         }
         // Axis ball
-        area("axes", r.right_top() + vec2(-14.0, if r.width() < 700.0 { 12.0 } else { 60.0 }), Align2::RIGHT_TOP).show(&ctx, |ui| {
-            let (q, s) = ui.allocate_exact_size(vec2(92.0, 92.0), Sense::click_and_drag());
+        let z = if self.touch { 0.68 } else { 1.0 };
+        area("axes", r.right_top() + vec2(-8.0, if r.width() < 700.0 || self.touch { 8.0 } else { 60.0 }), Align2::RIGHT_TOP).show(&ctx, |ui| {
+            let (q, s) = ui.allocate_exact_size(vec2(92.0, 92.0) * z, Sense::click_and_drag());
             if s.dragged() { let d = s.drag_delta() * 1.3; ed.cam.orbit(V2::new(d.x, d.y)); }
             let c = q.center();
             let p = ui.painter();
-            if s.hovered() || s.dragged() { p.circle_filled(c, 46.0, Color32::from_white_alpha(12)); }
+            if s.hovered() || s.dragged() { p.circle_filled(c, 46.0 * z, Color32::from_white_alpha(12)); }
             let (rt, up, fw) = (ed.cam.right(), ed.cam.up(), ed.cam.forward());
-            let mut l: Vec<(f32, Pos2, usize, bool)> = (0..6).map(|i| { let v = V3::AXES[i % 3] * if i < 3 { 1.0 } else { -1.0 }; (v.dot(fw), c + vec2(v.dot(rt), -v.dot(up)) * 34.0, i % 3, i < 3) }).collect();
+            let mut l: Vec<(f32, Pos2, usize, bool)> = (0..6).map(|i| { let v = V3::AXES[i % 3] * if i < 3 { 1.0 } else { -1.0 }; (v.dot(fw), c + vec2(v.dot(rt), -v.dot(up)) * 34.0 * z, i % 3, i < 3) }).collect();
             l.sort_by(|a, b| b.0.total_cmp(&a.0));
             let near = s.hover_pos().and_then(|h| l.iter().rev().filter(|x| x.1.distance(h) < 11.0).last().or(l.iter().rev().find(|x| x.1.distance(h) < 11.0)).map(|x| (x.2, x.3)));
             for (_, q, i, pos) in &l {
                 let hot = near == Some((*i, *pos));
-                if *pos { p.line_segment([c, *q], Stroke::new(2.0, AXIS[*i])); p.circle_filled(*q, 9.5, if hot { Color32::WHITE } else { AXIS[*i] }); p.text(*q, Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], bold(11.0), Color32::BLACK); } else { p.circle(*q, 7.0, if hot { Color32::WHITE } else { mix(Color32::BLACK, AXIS[*i], 0.35) }, Stroke::new(1.2, AXIS[*i])); }
+                if *pos { p.line_segment([c, *q], Stroke::new(2.0, AXIS[*i])); p.circle_filled(*q, if z < 1.0 { 7.5 } else { 9.5 }, if hot { Color32::WHITE } else { AXIS[*i] }); p.text(*q, Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], bold(11.0), Color32::BLACK); } else { p.circle(*q, 7.0 * z, if hot { Color32::WHITE } else { mix(Color32::BLACK, AXIS[*i], 0.35) }, Stroke::new(1.2, AXIS[*i])); }
             }
             if s.clicked() { act = near.map(|(i, pos)| match (i, pos) { (0, true) => C::Right, (0, false) => C::Left, (1, true) => C::Back, (1, false) => C::Front, (2, true) => C::Top, _ => C::Bottom }); }
         });
@@ -402,7 +494,7 @@ impl View {
         let mut act = None;
         let body = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-            let size = if flat { vec2(56.0, 50.0) } else { vec2(60.0, 50.0) };
+            let size = if flat { vec2(52.0, 42.0) } else { vec2(60.0, 50.0) };
             if phone && ed.mode == Mode::Edit { for (m, g, t) in [(ops::SelMode::Vert, ph::DOT_OUTLINE, "Points"), (ops::SelMode::Edge, ph::LINE_SEGMENT, "Edges"), (ops::SelMode::Face, ph::CUBE_FOCUS, "Faces")] { if tool(ui, g, t, ed.smode == m, size, t).clicked() { ed.set_smode(m); } } ui.separator(); }
             for (a, g, t) in l {
                 if let A::Gap = a { ui.separator(); continue; }
@@ -422,4 +514,76 @@ fn ring(ed: &Editor, c: V3, b: glam::Mat3, i: usize, l: f32, s: V2) -> Vec<Optio
     let (x, y) = (b.col((i + 1) % 3), b.col((i + 2) % 3));
     let to = (ed.cam.eye() - c).normalize_or_zero();
     (0..=72).map(|k| { let a = k as f32 / 72.0 * std::f32::consts::TAU; let d = x * a.cos() + y * a.sin(); (d.dot(to) > -0.08).then(|| ed.cam.project(c + d * l, s)).flatten() }).collect()
+}
+
+#[cfg(test)]
+mod t {
+    use super::*;
+    use crate::{cmds, prims::Prim, scene::Scene};
+    /// Fingers on a phone, the way the shells send them: the first also acts as the mouse.
+    struct Phone { ctx: Context, view: View, ed: Editor, t: f64 }
+    impl Phone {
+        fn new() -> Self {
+            let ctx = Context::default(); crate::theme::install(&ctx);
+            let mut ed = Editor::new(Scene::default()); cmds::run(&mut ed, cmds::C::Add(Prim::Cube), V2::ZERO);
+            let mut p = Phone { ctx, view: View { touch: true, ..Default::default() }, ed, t: 0.0 }; for _ in 0..40 { p.go(&[]); } p
+        }
+        fn go(&mut self, l: &[(u64, TouchPhase, Pos2)]) {
+            let mut e = vec![];
+            for (id, phase, pos) in l {
+                e.push(Event::Touch { device_id: TouchDeviceId(0), id: TouchId(*id), phase: *phase, pos: *pos, force: None });
+                if *id == 1 { if *phase != TouchPhase::End { e.push(Event::PointerMoved(*pos)); } if *phase != TouchPhase::Move { e.push(Event::PointerButton { pos: *pos, button: PointerButton::Primary, pressed: *phase == TouchPhase::Start, modifiers: Modifiers::NONE }); } if *phase == TouchPhase::End { e.push(Event::PointerGone); } }
+            }
+            self.t += 1.0 / 60.0;
+            let i = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(491.0, 1000.0))), time: Some(self.t), events: e, ..Default::default() };
+            let ctx = self.ctx.clone();
+            let _ = ctx.run(i, |ctx| { CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| { self.view.show(ui, &mut self.ed, &None, false); }); });
+        }
+        fn slide(&mut self, id: u64, a: Pos2, b: Pos2) { for i in 1..=12 { self.go(&[(id, TouchPhase::Move, a + (b - a) * i as f32 / 12.0)]); } }
+    }
+    use TouchPhase::*;
+    #[test]
+    fn walking_and_looking_at_once() {
+        // Whichever thumb comes first.
+        for (stick, eye) in [(1, 2), (2, 1)] {
+            let mut p = Phone::new();
+            let home = p.view.stick_at(Rect::from_min_size(Pos2::ZERO, vec2(491.0, 1000.0))).1;
+            let (a, b) = (home + vec2(10.0, 5.0), pos2(360.0, 800.0));
+            let (at, yaw, dist) = (p.ed.cam.target, p.ed.cam.yaw, p.ed.cam.dist);
+            if stick == 1 { p.go(&[(1, Start, a)]); p.go(&[(2, Start, b)]); } else { p.go(&[(1, Start, b)]); p.go(&[(2, Start, a)]); }
+            p.slide(stick, a, a - vec2(0.0, 40.0));
+            assert!(p.view.stick.y < -0.9, "{stick}: {:?}", p.view.stick);
+            let mid = p.ed.cam.yaw; assert!((mid - yaw).abs() < 1e-3, "the stick must not turn the view");
+            p.slide(eye, b, b - vec2(90.0, 0.0));
+            assert!(p.ed.cam.yaw - mid > 0.2, "{stick}: turned {}", p.ed.cam.yaw - mid);
+            assert!(p.view.stick.y < -0.9 && p.ed.cam.target.distance(at) > 0.5 && p.ed.cam.dist == dist, "{stick} {:?} {} {} {dist}", p.view.stick, p.ed.cam.target.distance(at), p.ed.cam.dist);
+            p.go(&[(1, End, if stick == 1 { a } else { b })]); p.go(&[(2, End, a)]);
+            for _ in 0..60 { p.go(&[]); }
+            assert!(p.view.stick == V2::ZERO && p.view.vel == V3::ZERO && p.view.hands.is_empty());
+        }
+    }
+    #[test]
+    fn the_stick_follows_the_thumb() {
+        let mut p = Phone::new();
+        let home = p.view.stick_at(Rect::from_min_size(Pos2::ZERO, vec2(491.0, 1000.0))).1;
+        p.go(&[(1, Start, home)]); p.slide(1, home, home + vec2(150.0, -150.0));
+        assert!(p.view.base.unwrap().distance(home) > 100.0);
+        // Turning back answers at once instead of after the whole way.
+        p.slide(1, home + vec2(150.0, -150.0), home + vec2(70.0, -150.0));
+        assert!(p.view.stick.x < -0.3, "{:?}", p.view.stick);
+    }
+    #[test]
+    fn a_finger_drags_the_part_and_two_fingers_zoom() {
+        let mut p = Phone::new();
+        p.ed.tool = Tool::Move;
+        let id = p.ed.sel[0]; let was = p.ed.scene.get(id).unwrap().pos; let size = V2::new(491.0, 1000.0);
+        let c = p.ed.cam.project(was + V3::new(0.0, 0.0, -0.6), size).unwrap(); let c = pos2(c.x, c.y);
+        p.go(&[(1, Start, c)]); p.slide(1, c, c + vec2(90.0, 30.0)); p.go(&[(1, End, c + vec2(90.0, 30.0))]); p.go(&[]);
+        let now = p.ed.scene.get(id).unwrap().pos;
+        assert!((now - was).truncate().length() > 0.4 && (now.z - was.z).abs() < 1e-4, "{was} {now}");
+        let (d, s) = (p.ed.cam.dist, p.ed.scene.objects.len());
+        let (a, b) = (pos2(200.0, 760.0), pos2(300.0, 760.0));
+        p.go(&[(1, Start, a)]); p.go(&[(2, Start, b)]); p.slide(2, b, b + vec2(120.0, 0.0));
+        assert!(p.ed.cam.dist < d * 0.6, "{} {d}", p.ed.cam.dist); assert_eq!(p.ed.scene.objects.len(), s);
+    }
 }

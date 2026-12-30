@@ -19,7 +19,7 @@ fn place() -> Option<std::path::PathBuf> { files::settings().map(|f| f.with_file
 
 /// Colors for words, strings, numbers and notes.
 fn colored(s: &str, wide: f32) -> LayoutJob {
-    let f = mono(14.0); let ink = |c| TextFormat::simple(f.clone(), c); let mut j = LayoutJob::default(); j.wrap.max_width = wide;
+    let f = code(14.0); let ink = |c| TextFormat::simple(f.clone(), c); let mut j = LayoutJob::default(); j.wrap.max_width = wide;
     let (note, text, num, word, rest) = (Color32::from_gray(120), Color32::from_rgb(152, 195, 121), Color32::from_rgb(209, 154, 102), Color32::from_rgb(110, 175, 255), Color32::from_gray(225));
     let mut i = 0; let end = |from: usize, ok: &dyn Fn(char) -> bool| s[from..].find(|c| !ok(c)).map_or(s.len(), |k| from + k);
     while i < s.len() {

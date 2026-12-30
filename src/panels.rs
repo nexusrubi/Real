@@ -388,6 +388,13 @@ impl Panels {
         if ed.modal.is_some() { return; }
         let Some((_, op)) = &ed.last else { return };
         let (mut op, old) = (op.clone(), op.clone());
+        if crate::is_phone(ctx) {
+            let id = Id::new("open op");
+            if ctx.data(|d| d.get_temp::<String>(id)) != Some(op.name()) {
+                Area::new(Id::new("fold op")).order(Order::Middle).pivot(Align2::RIGHT_BOTTOM).fixed_pos(r.right_bottom() - vec2(6.0, 6.0)).show(ctx, |ui| if btn(ui, format!("{}  {}", ph::SLIDERS_HORIZONTAL, op.name())).clicked() { ctx.data_mut(|d| d.insert_temp(id, op.name())); });
+                return;
+            }
+        }
         let mut close = false;
         let k = ease(since(ctx, Id::new(("op", op.name()))) / 0.2);
         Area::new(Id::new("lastop")).order(Order::Middle).pivot(if r.width() < 700.0 { Align2::LEFT_TOP } else { Align2::LEFT_BOTTOM }).fixed_pos(if r.width() < 700.0 { r.left_top() + vec2(8.0, 38.0) } else { r.left_bottom() + vec2(196.0, -18.0 + (1.0 - k) * 16.0) }).show(ctx, |ui| card(ui, 12, |ui| {
@@ -423,7 +430,7 @@ impl Panels {
             }
         }));
         if op != old { ed.adjust(op); }
-        if close { ed.last = None; }
+        if close { ed.last = None; ctx.data_mut(|d| d.remove::<String>(Id::new("open op"))); }
     }
 }
 

@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
 mod agent; mod anim; mod live; mod buddy; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers;
-mod motion; mod pycode; mod doll; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod skin; mod drive; mod motor; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
+mod motion; mod pycode; mod doll; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod thumb; mod sfx; mod skin; mod drive; mod motor; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
 
@@ -62,9 +62,10 @@ impl Fps {
     }
     fn draw(&self, p: &Painter, at: Pos2) {
         let ms = self.shown.max(1e-5) * 1000.0;
-        p.rect_filled(Rect::from_min_size(at - vec2(8.0, 4.0), vec2(68.0, 26.0)), 5.0, Color32::from_black_alpha(190));
-        let r = p.text(at, Align2::LEFT_TOP, format!("{:.0}", 1000.0 / ms), mono(15.0), if ms < 20.0 { GREEN } else if ms < 40.0 { YELLOW } else { RED });
-        p.text(pos2(r.right() + 5.0, r.bottom() - 1.0), Align2::LEFT_BOTTOM, "FPS", mono(10.5), DIM);
+        slab(p, Rect::from_min_size(at - vec2(8.0, 4.0), vec2(62.0, 22.0)), PANEL, false, 1.0);
+        let at = at + vec2(0.0, 1.0);
+        let r = p.text(at, Align2::LEFT_TOP, format!("{:.0}", 1000.0 / ms), mono(12.0), if ms < 20.0 { GREEN } else if ms < 40.0 { YELLOW } else { RED });
+        p.text(pos2(r.right() + 5.0, r.bottom()), Align2::LEFT_BOTTOM, "FPS", mono(10.5), DIM);
     }
 }
 
@@ -455,7 +456,7 @@ impl App {
             let full = ui.max_rect();
             ui.horizontal_centered(|ui| {
                 let (r, s) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-                screens::logo(ui.painter(), self.logo.id(), r.expand(5.0), 1.0, 0.0, Color32::WHITE);
+                screens::logo(ui.painter(), self.logo.id(), r.expand(1.0), Color32::WHITE);
                 if s.on_hover_text("Main menu").clicked() { act = Some(C::Menu); }
                 ui.spacing_mut().item_spacing.x = 1.0;
                 ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -492,7 +493,7 @@ impl App {
             if let Some(c) = self.view.show(ui, &mut self.ed, &self.rd, free) { act = Some(c); }
             self.chrome(ctx, r, now);
             let p = ui.painter().with_clip_rect(r);
-            if !self.set.hide_fps { self.fps.draw(&p, if phone { r.min + vec2(14.0, 12.0) } else { r.right_bottom() - vec2(74.0, 28.0) }); }
+            if !self.set.hide_fps { self.fps.draw(&p, if phone { r.min + vec2(12.0, 8.0) } else { r.right_bottom() - vec2(74.0, 28.0) }); }
             if !phone { for (k, at, al) in [(0, r.left_top() + vec2(12.0, 12.0), Align2::LEFT_TOP), (1, r.right_top() + vec2(-12.0, 12.0), Align2::RIGHT_TOP)] {
                 if k == 0 && self.ed.mode == Mode::Sculpt { continue; }
                 Area::new(Id::new(("viewbar", k))).order(Order::Middle).pivot(al).fixed_pos(at).show(ctx, |ui| egui::Frame::new().fill(BG).stroke(Stroke::new(1.0, LINE)).corner_radius(6).inner_margin(3).show(ui, |ui| self.viewbar(ui, k == 1, &mut act)));
@@ -572,26 +573,26 @@ impl App {
         if all { ui.add(TextEdit::singleline(&mut self.find).hint_text("Find a tool").desired_width(f32::INFINITY).margin(vec2(10.0, 7.0))); ui.add_space(4.0); }
         let q = if all { self.find.to_lowercase() } else { String::new() };
         let w = ui.available_width();
-        let n = (w / 84.0).floor().max(3.0);
+        let n = (w / 76.0).floor().max(3.0);
         ScrollArea::vertical().id_salt(m).auto_shrink([false, false]).show(ui, |ui| for m in if all { &GROUPS[..] } else { std::slice::from_ref(&m) } { if all {
             if !cmds::table().iter().any(|x| x.menu == *m && x.name.to_lowercase().contains(&q)) { continue; }
             ui.add_space(6.0); ui.label(RichText::new(*m).font(bold(13.5)));
         } ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            let size = vec2(((w - 6.0) / n - 4.0).floor(), 74.0);
+            let size = vec2(((w - 6.0) / n - 4.0).floor(), 58.0);
             for x in cmds::table().iter().filter(|x| x.menu == *m && !matches!(x.c, C::Keys | C::Panel | C::AddMenu | C::Search) && x.name.to_lowercase().contains(&q)) {
                 let en = all || x.modes & cmds::bit(self.ed.mode) != 0;
                 let (r, s) = ui.allocate_exact_size(size, if en { Sense::click() } else { Sense::hover() });
                 if !ui.is_rect_visible(r) { continue; }
                 let live = self.live(x.c);
-                if live || s.is_pointer_button_down_on() { ui.painter().rect_filled(r.shrink(1.0), 5.0, PICK); }
+                slab(ui.painter(), r, if live { PICK } else { Color32::from_gray(56) }, live || s.is_pointer_button_down_on(), if en { 1.0 } else { 0.5 });
                 let a = if en { 1.0 } else { 0.35 };
-                glyph(ui.painter(), r.center() - vec2(0.0, 11.0), x.icon, 24.0, fade(if live { Color32::WHITE } else { TEXT }, a));
-                let mut j = text::LayoutJob::simple(x.name.trim_end_matches('…').into(), font(11.0), fade(if live { Color32::WHITE } else { DIM }, a), size.x - 8.0);
+                if let C::Add(k) = x.c { thumb::part(ui.painter(), r.center() - vec2(0.0, 10.0), 27.0, k, a); } else { glyph(ui.painter(), r.center() - vec2(0.0, 11.0), x.icon, 20.0, fade(if live { Color32::WHITE } else { TEXT }, a)); }
+                let mut j = text::LayoutJob::simple(x.name.trim_end_matches('…').into(), font(11.0), fade(TEXT, a), size.x - 8.0);
                 j.halign = Align::Center;
                 j.wrap.max_rows = 2;
                 let g = ui.fonts(|f| f.layout_job(j));
-                ui.painter().galley(pos2(r.center().x, r.center().y + 18.0 - g.size().y * 0.5), g, TEXT);
+                ui.painter().galley(pos2(r.center().x, r.center().y + 14.0 - g.size().y * 0.5), g, TEXT);
                 s.widget_info(|| WidgetInfo::labeled(WidgetType::Button, en, &x.name));
                 if s.clicked() { *out = Some(x.c); }
             }
@@ -600,54 +601,43 @@ impl App {
     /// Is this toggle on?
     fn live(&self, c: C) -> bool { match c { C::Fps => !self.set.hide_fps, C::Sound => !self.set.mute, C::Music => !self.set.no_music, C::Panel => self.side, C::Refs => !self.media.hide_refs, C::Grid => self.ed.grid, C::Wire => self.ed.wire, C::Xray => self.ed.xray, C::Ortho => self.ed.cam.ortho, C::Vfx => self.ed.vfx, C::Anim => self.ed.anim, C::Base => self.ed.scene.sky.base, C::Shadows => self.ed.scene.sky.shadows, C::Lighting => self.sun_open, C::Snap => self.ed.snap, C::Prop => self.ed.prop_edit, C::ShadeW => self.ed.shading == render::Shading::Wire, C::ShadeS => self.ed.shading == render::Shading::Solid, C::ShadeM => self.ed.shading == render::Shading::Material, _ => false } }
 
-    /// Phone chrome: modes on top; tools, five big buttons and a pull-up sheet within thumb reach.
+    /// Phone chrome: one thin strip on top, one row of tools within thumb reach, and a pull-up sheet.
     fn phone_bars(&mut self, ctx: &Context, act: &mut Option<C>) {
         let bar = |x: i8| egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(x, 0));
         let (side, typing) = (is_side(ctx), ctx.wants_keyboard_input());
         // On its side with the keyboard up there is barely room for the field being typed in.
-        if !(side && typing) { TopBottomPanel::top("bar").exact_height(if side { 44.0 } else { 50.0 }).frame(bar(8)).show(ctx, |ui| ui.horizontal_centered(|ui| {
+        if !(side && typing) { TopBottomPanel::top("bar").exact_height(36.0).frame(bar(6)).show(ctx, |ui| ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let (r, s) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
-            screens::logo(ui.painter(), self.logo.id(), r.expand(4.0), 1.0, 0.0, Color32::WHITE);
+            let (r, s) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
+            screens::logo(ui.painter(), self.logo.id(), r.shrink(1.0), Color32::WHITE);
+            s.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Main menu"));
             if s.clicked() { *act = Some(C::Menu); }
             ui.add_space(6.0);
-            self.modes(ui);
+            self.mode_menu(ui);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                for (g, c, t) in [(ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, false, 38.0, t).clicked() { *act = Some(c); } }
-                if !side { return; }
-                for (g, c, t) in [(ph::EXPORT, C::Export, "Export"), (ph::DOWNLOAD_SIMPLE, C::Import, "Import"), (ph::FLOPPY_DISK, C::Save, "Save"), (ph::SUN_HORIZON, C::Lighting, "Lighting")] { if icon(ui, g, c == C::Lighting && self.sun_open, 38.0, t).clicked() { *act = Some(c); } }
-                ui.add_space(6.0);
                 let on = self.link.as_ref().is_some_and(|l| l.state() == link::State::On);
-                if primary(ui, if on { "AI connected" } else { "Connect AI" }).clicked() { *act = Some(C::Link); }
-                if icon(ui, ph::CODE, self.code.open, 38.0, "Python").clicked() { *act = Some(C::Python); }
+                for (g, s, t) in [(ph::FOLDER_OPEN, "File", "File"), (ph::EYE, "View", "View")] { let k = Sheet::Menu(s); if icon(ui, g, self.sheet == Some(k), 34.0, t).clicked() { self.sheet = if self.sheet == Some(k) { None } else { Some(k) }; } }
+                if icon(ui, ph::PLUGS_CONNECTED, on, 34.0, "Connect an AI").clicked() { *act = Some(C::Link); }
+                if side { for (g, c, t) in [(ph::CODE, C::Python, "Python"), (ph::SUN_HORIZON, C::Lighting, "Lighting"), (ph::FLOPPY_DISK, C::Save, "Save")] { if icon(ui, g, false, 34.0, t).clicked() { *act = Some(c); } } }
+                ui.add_space(8.0);
+                for (g, c, t) in [(ph::ARROW_U_UP_RIGHT, C::Redo, "Redo"), (ph::ARROW_U_UP_LEFT, C::Undo, "Undo")] { if icon(ui, g, false, 34.0, t).clicked() { *act = Some(c); } }
             });
         })); }
-        let (vfx, tools) = (self.ed.vfx, match self.ed.mode { Mode::Edit => "Mesh", _ => "Object" });
-        let mut nav = |ui: &mut Ui| {
-            let r = ui.max_rect();
-            let l = [(ph::PLUS, "Add", Sheet::Menu(if vfx { "Effects" } else { "Add" })), (ph::WRENCH, "Tools", Sheet::Menu(tools)), (ph::SLIDERS_HORIZONTAL, "Properties", Sheet::Props), (ph::EYE, "View", Sheet::Menu("View")), (ph::FOLDER_OPEN, "File", Sheet::Menu("File")), (ph::SQUARES_FOUR, "All", Sheet::Menu(ALL))];
-            let k = l.len() as f32;
-            let z = if side { vec2(r.width(), r.height() / k) } else { vec2(r.width() / k, r.height()) };
-            for (i, (g, n, s)) in l.into_iter().enumerate() {
-                let q = Rect::from_min_size(r.min + if side { vec2(0.0, i as f32 * z.y) } else { vec2(i as f32 * z.x, 0.0) }, z);
-                let p = ui.interact(q, ui.id().with(n), Sense::click());
-                p.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, n));
-                let on = self.sheet == Some(s);
-                let col = if on { Color32::WHITE } else { DIM };
-                glyph(ui.painter(), q.center() - vec2(0.0, 9.0), g, 22.0, col);
-                ui.painter().text(q.center() + vec2(0.0, 15.0), Align2::CENTER_CENTER, n, font(11.5), col);
-                if p.clicked() { self.sheet = if on { None } else { Some(s) }; }
+        if !(side && typing) { TopBottomPanel::bottom("nav").exact_height(46.0).frame(bar(2)).show(ctx, |ui| self.dock(ui, act)); }
+        // What is picked: its picture, name, size and place.
+        let pick = (self.ed.sel.len() == 1 && self.ed.mode == Mode::Object && self.sheet.is_none() && !side).then(|| self.ed.active().map(|o| (o.name.clone(), o.pos, o.id))).flatten();
+        TopBottomPanel::bottom("picked").exact_height(26.0).frame(egui::Frame::new().fill(Color32::from_gray(34)).inner_margin(Margin::symmetric(8, 0))).show_animated(ctx, pick.is_some(), |ui| if let Some((n, at, id)) = &pick {
+            let r = ui.max_rect(); let p = ui.painter();
+            glyph(p, r.left_center() + vec2(8.0, 0.0), ph::CUBE, 15.0, HOT);
+            p.with_clip_rect(Rect::from_min_max(r.min, pos2(r.left() + 150.0, r.bottom()))).text(r.left_center() + vec2(22.0, 0.0), Align2::LEFT_CENTER, n, font(12.0), Color32::WHITE);
+            let size = self.ed.scene.bounds(&|o| o.id == *id).map_or(glam::Vec3::ZERO, |b| b.1 - b.0);
+            let mut x = r.right();
+            for (i, (l, v)) in [("X", at.x), ("Y", at.y), ("Z", at.z), ("W", size.x), ("L", size.y), ("H", size.z)].into_iter().enumerate().rev() {
+                let q = p.text(pos2(x, r.center().y), Align2::RIGHT_CENTER, format!("{v:.1}"), font(12.0), TEXT);
+                let q = p.text(pos2(q.left() - 4.0, r.center().y), Align2::RIGHT_CENTER, l, font(12.0), if i < 3 { AXIS[i] } else { DIM });
+                x = q.left() - if i == 3 { 16.0 } else { 9.0 };
             }
-        };
-        if side {
-            if !typing {
-                SidePanel::right("nav side").exact_width(72.0).resizable(false).frame(bar(0)).show(ctx, |ui| nav(ui));
-                SidePanel::left("tools side").exact_width(70.0).resizable(false).frame(egui::Frame::new().fill(BG).inner_margin(5)).show(ctx, |ui| if let Some(c) = self.view.rail(ui, &mut self.ed, true, true) { *act = Some(c); });
-            }
-        } else {
-            TopBottomPanel::bottom("nav").exact_height(62.0).frame(bar(0)).show(ctx, |ui| nav(ui));
-            TopBottomPanel::bottom("tools").exact_height(58.0).frame(bar(4)).show(ctx, |ui| if let Some(c) = self.view.rail(ui, &mut self.ed, true, false) { *act = Some(c); });
-        }
+        });
         if let Some(s) = self.sheet {
             let k = ease(since(ctx, Id::new("sheet")) / 0.2).max(0.05);
             let mut body = |ui: &mut Ui| match s {
@@ -663,6 +653,64 @@ impl App {
             if side { SidePanel::right("sheet side").exact_width((full.x * 0.42).clamp(260.0, 360.0)).resizable(false).frame(bar(12)).show(ctx, |ui| body(ui)); }
             else { TopBottomPanel::bottom("sheet").exact_height(full.y * 0.42 * k).frame(bar(12)).show(ctx, |ui| body(ui)); }
             if act.is_some() && !matches!(s, Sheet::Props | Sheet::Menu("View" | ALL)) { self.sheet = None; }
+        }
+    }
+
+    /// What the phone's fingers can do: object, edit, sculpt and so on, behind one name.
+    fn mode_menu(&mut self, ui: &mut Ui) {
+        let ed = &mut self.ed;
+        let cur = if ed.anim { 4 } else if ed.vfx { 3 } else { match ed.mode { Mode::Object => 0, Mode::Edit => 1, Mode::Sculpt => 2 } };
+        let l = [(ph::CUBE, "Build", "Add and place parts"), (ph::POLYGON, "Edit", "Change a part's shape"), (ph::PAINT_BRUSH, "Sculpt", "Push and pull like clay"), (ph::FIRE, "Effects", "Fire, smoke and magic"), (ph::PERSON_SIMPLE_RUN, "Animate", "Make things move")];
+        let mut go = None;
+        ui.menu_button(RichText::new(format!("{}  {}", l[cur].1, ph::CARET_DOWN)).font(font(14.0)), |ui| {
+            ui.set_width(210.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (i, (g, n, d)) in l.iter().enumerate() {
+                let (r, s) = ui.allocate_exact_size(vec2(210.0, 40.0), Sense::click());
+                if i == cur || s.is_pointer_button_down_on() || s.hovered() { hilite(ui.painter(), r, if i == cur { 1.0 } else { 0.5 }); }
+                glyph(ui.painter(), r.left_center() + vec2(18.0, 0.0), g, 20.0, TEXT);
+                ui.painter().text(r.left_center() + vec2(38.0, -8.0), Align2::LEFT_CENTER, n, font(14.0), Color32::WHITE);
+                ui.painter().text(r.left_center() + vec2(38.0, 8.0), Align2::LEFT_CENTER, d, font(11.0), DIM);
+                s.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, *n));
+                if s.clicked() { go = Some(i); ui.close_menu(); }
+            }
+        });
+        match go { Some(0) => { ed.leave_vfx(); ed.leave_anim(); ed.set_mode(Mode::Object); } Some(1) => ed.set_mode(Mode::Edit), Some(2) => ed.set_mode(Mode::Sculpt), Some(3) => ed.enter_vfx(), Some(_) => ed.enter_anim(), None => {} }
+    }
+    /// The one row of tools at the bottom of a phone.
+    fn dock(&mut self, ui: &mut Ui, act: &mut Option<C>) {
+        let r = ui.max_rect();
+        let object = self.ed.mode == Mode::Object;
+        let none = self.ed.sel.is_empty();
+        let add = Sheet::Menu(if self.ed.vfx { "Effects" } else { "Add" });
+        #[derive(Clone, Copy)]
+        enum D { S(Sheet), T(Tool), C(C) }
+        let mut l = vec![];
+        if object { l.extend([(ph::PLUS, "Add", D::S(add)), (ph::ARROWS_OUT_CARDINAL, "Move", D::T(Tool::Move)), (ph::ARROW_CLOCKWISE, "Rotate", D::T(Tool::Rotate)), (ph::RESIZE, "Scale", D::T(Tool::Scale)), (ph::COPY, "Copy", D::C(C::Dup)), (ph::TRASH, "Delete", D::C(C::Delete))]); }
+        l.extend([(ph::SLIDERS_HORIZONTAL, "Details", D::S(Sheet::Props)), (ph::SQUARES_FOUR, "More", D::S(Sheet::Menu(ALL)))]);
+        let w = if object { (r.width() / l.len() as f32).min(84.0) } else { 54.0 };
+        let x0 = if object { r.center().x - w * l.len() as f32 * 0.5 } else { r.right() - w * l.len() as f32 };
+        for (i, (g, n, d)) in l.into_iter().enumerate() {
+            let q = Rect::from_min_size(pos2(x0 + i as f32 * w, r.top()), vec2(w, r.height()));
+            let p = ui.interact(q, ui.id().with(n), Sense::click());
+            let on = match d { D::S(s) => self.sheet == Some(s), D::T(t) => self.ed.tool == t, D::C(_) => false };
+            let first = object && i == 0;
+            // Copying and deleting need something picked.
+            let dead = none && matches!(d, D::C(_) | D::S(Sheet::Props));
+            p.widget_info(|| WidgetInfo::selected(WidgetType::Button, !dead, on, n));
+            let b = q.shrink2(vec2(1.0, 2.0));
+            let down = on || p.is_pointer_button_down_on();
+            slab(ui.painter(), b, match (first, down) { (true, false) => mix(HOT, Color32::BLACK, 0.12), (true, true) => mix(HOT, Color32::BLACK, 0.4), (_, true) => PICK, _ => Color32::from_gray(58) }, down, if dead { 0.6 } else { 1.0 });
+            let col = if dead { fade(DIM, 0.45) } else if on || first { Color32::WHITE } else { TEXT };
+            glyph(ui.painter(), q.center() - vec2(0.0, 7.0), g, 19.0, col);
+            ui.painter().text(q.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, n, font(11.0), col);
+            if !p.clicked() { continue; }
+            if dead { self.ed.say("Tap a part first"); continue; }
+            match d { D::S(s) => self.sheet = if on { None } else { Some(s) }, D::T(t) => { self.ed.tool = t; self.sheet = None; } D::C(c) => *act = Some(c) }
+        }
+        if !object {
+            let q = Rect::from_min_max(r.min, pos2(x0 - 4.0, r.bottom()));
+            ui.allocate_new_ui(UiBuilder::new().max_rect(q), |ui| if let Some(c) = self.view.rail(ui, &mut self.ed, true, false) { *act = Some(c); });
         }
     }
 
@@ -725,7 +773,7 @@ impl App {
                 let w = g.size().x + 10.0;
                 if q + w + h.size().x + 20.0 > x { break; }
                 let b = Rect::from_min_size(pos2(q, r.center().y - 8.5), vec2(w, 17.0));
-                p.rect_stroke(b, 1.0, Stroke::new(1.0, fade(Color32::from_rgb(58, 58, 62), e)), StrokeKind::Inside);
+                p.rect_stroke(b, 1.0, Stroke::new(1.0, fade(Color32::from_gray(90), e)), StrokeKind::Inside);
                 p.galley(b.center() - g.size() * 0.5, g, TEXT);
                 let hw = h.size().x;
                 p.galley(pos2(b.right() + 6.0, r.center().y - h.size().y * 0.5), h, DIM);
@@ -745,9 +793,9 @@ impl App {
             (_, Tool::LoopCut, Mode::Edit) => Some(("Loop cut".into(), "Click an edge to cut a ring across it")),
             (_, Tool::Knife, Mode::Edit) => Some(("Knife".into(), "Drag a line across the mesh. Selected faces are cut, or everything if none are")),
             (_, Tool::Measure, _) => Some(("Measure".into(), "Drag between two points")),
-            _ => None,
+            _ => if is_phone(ctx) { self.view.lesson(ed).map(|s| (String::new(), s)) } else { None },
         };
-        if let Some((a, b)) = hint { area("hint", r.center_top() + vec2(0.0, 14.0), Align2::CENTER_TOP).interactable(false).show(ctx, |ui| { ui.set_max_width((r.width() - 60.0).min(520.0)); card(ui, Margin::symmetric(16, 9), |ui| ui.vertical_centered(|ui| { ui.label(RichText::new(a).font(bold(14.0))); ui.label(RichText::new(b).color(DIM).small()); })) }); }
+        if let Some((a, b)) = hint { area("hint", if is_phone(ctx) && a.is_empty() { r.left_top() + vec2(4.0, 30.0) } else { r.center_top() + vec2(0.0, 14.0) }, if is_phone(ctx) && a.is_empty() { Align2::LEFT_TOP } else { Align2::CENTER_TOP }).interactable(false).show(ctx, |ui| { ui.set_max_width(if is_phone(ctx) && a.is_empty() { (r.width() - 120.0).min(330.0) } else { (r.width() - 60.0).min(520.0) }); card(ui, Margin::symmetric(10, 6), |ui| ui.vertical_centered(|ui| { if !a.is_empty() { ui.label(RichText::new(a).font(bold(14.0))); } ui.label(RichText::new(b).color(TEXT).small()); })) }); }
         // Messages
         ed.toast.retain(|t| now - t.2 < if t.1 { 5.0 } else { 2.6 });
         if ed.toast.len() > 3 { let n = ed.toast.len() - 3; ed.toast.drain(..n); }
@@ -760,7 +808,7 @@ impl App {
             let w = g.size().x + if *bad { 50.0 } else { 30.0 };
             let q = Rect::from_center_size(pos2(r.center().x, y - g.size().y * 0.5 + (1.0 - a) * 14.0), vec2(w, g.size().y + 16.0));
             let q = q.translate(vec2((1.0 - a) * -24.0, 0.0));
-            p.add(cut(q, 9.0, fade(BG, a), Stroke::new(1.0, fade(Color32::from_rgb(64, 64, 70), a))));
+            p.add(cut(q, 9.0, fade(BG, a), Stroke::new(1.0, fade(LINE, a))));
             if *bad { p.text(q.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, ph::WARNING, font(16.0), fade(AXIS[0], a)); }
             p.galley(q.left_center() + vec2(if *bad { 34.0 } else { 15.0 }, -g.size().y * 0.5), g, Color32::BLACK);
             y -= q.height() + 8.0;
@@ -773,7 +821,7 @@ impl App {
             let g = p.layout_no_wrap(if building { format!("{who} builds  {}", ed.live.title) } else { format!("{who} is thinking") }, font(13.0), TEXT);
             let n = p.layout_no_wrap(if ed.live.count > 0 { format!("{} parts", ed.live.count) } else { String::new() }, font(12.0), DIM);
             let q = Rect::from_center_size(pos2(r.center().x, r.top() + 30.0), vec2(g.size().x + n.size().x + 58.0, 32.0));
-            p.add(cut(q, 9.0, BG, Stroke::new(1.0, Color32::from_rgb(64, 64, 70))));
+            p.add(cut(q, 9.0, BG, Stroke::new(1.0, LINE)));
             p.circle_filled(q.left_center() + vec2(16.0, 0.0), 3.0 + (now as f32 * 6.0).sin().abs(), HOT);
             let (a, b) = (q.left_center() + vec2(28.0, -g.size().y * 0.5), q.right_center() - vec2(n.size().x + 14.0, n.size().y * 0.5));
             p.galley(a, g, TEXT);
@@ -783,7 +831,7 @@ impl App {
                 let on = ed.buddy.follow;
                 Area::new(Id::new("follow")).order(Order::Foreground).fixed_pos(q.right_top() + vec2(8.0, 0.0)).show(ctx, |ui| {
                     let (f, s) = ui.allocate_exact_size(vec2(84.0, 32.0), Sense::click());
-                    ui.painter().add(cut(f, 9.0, if on { HOT } else { BG }, Stroke::new(1.0, Color32::from_rgb(64, 64, 70))));
+                    ui.painter().add(cut(f, 9.0, if on { HOT } else { BG }, Stroke::new(1.0, LINE)));
                     ui.painter().text(f.left_center() + vec2(19.0, 0.0), Align2::CENTER_CENTER, ph::VIDEO_CAMERA, font(15.0), TEXT);
                     ui.painter().text(f.left_center() + vec2(33.0, 0.0), Align2::LEFT_CENTER, "Follow", font(13.0), TEXT);
                     if s.on_hover_text("Fly along with the AI while it builds").clicked() { ed.buddy.follow = !on; if on { let l = &ed.scene.objects; if !l.is_empty() { ed.along = None; ed.frame_all(); } } }
@@ -800,7 +848,7 @@ impl App {
             let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("watching")));
             let g = p.layout_no_wrap(format!("Watching how they move  {:.0}%", k * 100.0), font(13.0), TEXT);
             let q = Rect::from_center_size(pos2(r.center().x, r.top() + 30.0), vec2(g.size().x + 32.0, 34.0));
-            p.add(cut(q, 9.0, BG, Stroke::new(1.0, Color32::from_rgb(64, 64, 70))));
+            p.add(cut(q, 9.0, BG, Stroke::new(1.0, LINE)));
             p.galley(q.center() - vec2(g.size().x * 0.5, g.size().y * 0.5 + 2.0), g, TEXT);
             p.rect_filled(Rect::from_min_size(q.left_bottom() + vec2(12.0, -7.0), vec2((q.width() - 24.0) * k, 2.5)), 1.0, HOT);
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -809,7 +857,7 @@ impl App {
         if let Some((n, _)) = self.jobs.first() {
             let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("busy")));
             p.rect_filled(r, 0.0, Color32::from_black_alpha(170));
-            screens::logo(&p, self.logo.id(), Rect::from_center_size(r.center() - vec2(0., 20.), Vec2::splat(150.)), 0.75 + 0.25 * (now as f32 * 2.4).sin().abs(), now as f32 * 2.0, Color32::WHITE);
+            screens::logo(&p, self.logo.id(), Rect::from_center_size(r.center() - vec2(0., 20.), Vec2::splat(150.)), fade(Color32::WHITE, 0.7 + 0.3 * (now as f32 * 2.4).sin().abs()));
             p.text(r.center() + vec2(0., 76.), Align2::CENTER_CENTER, format!("Importing {n}"), font(14.0), TEXT);
             ctx.request_repaint();
         }
@@ -1085,6 +1133,7 @@ impl App {
     fn frame(&mut self, ctx: &Context, gl: &Arc<egui_glow::glow::Context>) {
         let now = ctx.input(|i| i.time);
         if self.t0 < 0.0 { self.t0 = now; }
+        theme::dense(ctx);
         self.welcome();
         self.fps.tick(now);
         // A live counter needs live frames; let the machine rest when the window is in the background.
@@ -1189,7 +1238,7 @@ pub fn desktop() -> eframe::Result {
     let skip = args.iter().any(|a| a == "--skip-intro");
     // The phone layout in a phone-sized window, for working on it from a computer.
     if args.iter().any(|a| a == "--phone") { PHONE.store(true, std::sync::atomic::Ordering::Relaxed); }
-    let size = if args.iter().any(|a| a == "--phone") { [390.0, 844.0] } else { [1440.0, 900.0] };
+    let size = if args.iter().any(|a| a == "--phone") { [491.0, 1065.0] } else { [1440.0, 900.0] };
     let files = args.into_iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect();
     let ic = image::load_from_memory(include_bytes!("../assets/icon.png")).unwrap().to_rgba8();
     let vp = ViewportBuilder::default().with_title("Real").with_app_id("real").with_inner_size(size).with_min_inner_size([360.0, 480.0]).with_icon(IconData { width: ic.width(), height: ic.height(), rgba: ic.into_raw() }).with_drag_and_drop(true);

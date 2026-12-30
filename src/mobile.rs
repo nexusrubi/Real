@@ -108,7 +108,7 @@ fn draw() -> i32 {
         let out = a.ctx.run(raw, |ctx| app.frame(ctx, &gl));
         let px = [a.size[0] as u32, a.size[1] as u32];
         let shapes = a.ctx.tessellate(out.shapes, out.pixels_per_point);
-        a.painter.clear(px, [0.0, 0.0, 0.0, 1.0]);
+        a.painter.clear(px, [0.16, 0.16, 0.16, 1.0]);
         a.painter.paint_and_update_textures(px, out.pixels_per_point, &shapes, &out.textures_delta);
         let mut wait = 250;
         if let Some(v) = out.viewport_output.get(&ViewportId::ROOT) {

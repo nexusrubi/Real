@@ -124,8 +124,8 @@ pub const PLATE: f32 = 1024.0;
 const PLATE_V: &str = "uniform mat4 vp; out vec3 wp; void main(){ vec2 q=vec2((gl_VertexID&1)==0?-1.:1.,(gl_VertexID&2)==0?-1.:1.); wp=vec3(q*SIZE,0.); gl_Position=vp*vec4(wp,1.); }";
 const PLATE_F: &str = "in vec3 wp; uniform vec3 eye, low; uniform float fog; out vec4 o;
 void main(){ vec2 p=wp.xy/2.; vec2 w=max(fwidth(p),vec2(1e-4)); vec2 i=2.*(abs(fract((p-.5*w)*.5)-.5)-abs(fract((p+.5*w)*.5)-.5))/w; float k=.5-.5*i.x*i.y;
-  vec3 n=vec3(0.,0.,1.); vec3 c=mix(vec3(.235),vec3(.40),k)*(amb(n)+sunc*max(sund.z,0.)*shade(wp,n)+lamps(wp,n));
-  float d=length(wp-eye)/fog; c=mix(c,low,1.-exp(-d*d)); o=vec4(pow(min(c,vec3(1.)),vec3(1./2.2)),1.); }";
+  vec3 n=vec3(0.,0.,1.); vec3 c=mix(vec3(.205),vec3(.245),k)*(amb(n)+sunc*max(sund.z,0.)*shade(wp,n)+lamps(wp,n));
+  float d=length(wp-eye)/fog; vec2 t=floor(p); float r=fract(sin(dot(t,vec2(12.9898,78.233)))*43758.5453); c*=.955+.09*r; vec2 e=min(fract(p),1.-fract(p)); float ew=max(max(w.x,w.y),.006); c*=1.-.30*(1.-smoothstep(ew*.5,ew*1.5,min(e.x,e.y)))*exp(-max(w.x,w.y)*8.); c=mix(c,low,1.-exp(-d*d)); o=vec4(pow(min(c,vec3(1.)),vec3(1./2.2)),1.); }";
 const LIT_V: &str = "layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec2 uv; layout(location=3) in float mk;
 uniform mat4 vp, model; uniform mat3 nm; out vec3 wp, wn; out vec2 vuv; out float vmk;
 void main(){ vec4 w = model*vec4(p,1.); wp=w.xyz; wn=nm*n; vuv=uv; vmk=mk; gl_Position=vp*w; }";
@@ -140,7 +140,7 @@ vec3 env(vec3 p, vec3 d, float r, float s){
   c=mix(c,ambu*1.1+sunc*.75,smoothstep(.05,.75,n)*smoothstep(.03,.3,up)*.6*g);
   vec3 f=ambd;
   if(floor_on){ float t=max(p.z,0.)/max(-d.z,1e-3); vec2 h=(p.xy+d.xy*t)/2.; vec2 e=abs(fract(h*.5)-.5)*2.; float w=.03+r*1.5+t*.02;
-    vec2 k=clamp((abs(e-.0)-.5)/w,-1.,1.); f=(vec3(.3175)+.0825*k.x*k.y*max(0.,1.-r*1.6))*(ambu+sunc*max(sund.z,0.)*.8)*(1.-.55*exp(-t*1.4)); f=mix(low,f,exp(-t*.02)); }
+    vec2 k=clamp((abs(e-.0)-.5)/w,-1.,1.); f=(vec3(.225)+.02*k.x*k.y*max(0.,1.-r*1.6))*(ambu+sunc*max(sund.z,0.)*.8)*(1.-.55*exp(-t*1.4)); f=mix(low,f,exp(-t*.02)); }
   c=mix(f,c,smoothstep(-.02-r*.6,.02+r*.6,d.z)); c=mix(c,amb(d),r*r);
   float a=max(dot(d,sund),0.); return c+sunc*(s*pow(a,mix(900.,4.,sqrt(r)))*mix(9.,.35,sqrt(r))+pow(a,10.)*.5*g*smoothstep(-.1,.1,d.z)); }
 void main(){

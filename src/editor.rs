@@ -593,6 +593,30 @@ impl Editor {
             None => if !add { self.sel.clear(); },
         }
     }
+    /// Stands a part that was just added on the floor in the middle of the view, next to what is there already.
+    pub fn settle(&mut self) {
+        if self.cursor != Vec3::ZERO { return; }
+        let Some(id) = self.sel.last().copied() else { return };
+        let Some((lo, hi)) = self.scene.bounds(&|o| o.id == id) else { return };
+        let size = Vec2::new(100.0, 100.0);
+        let (o, d) = self.cam.ray(size * 0.5, size);
+        let t = -o.z / d.z;
+        let mut at = if t > 0.0 && t < self.cam.dist * 4.0 { o + d * t } else { self.cam.target };
+        at = (at * 2.0).round() / 2.0;
+        let half = (hi - lo) * 0.5;
+        let taken: Vec<_> = self.scene.objects.iter().filter(|x| x.id != id && x.visible).filter_map(|x| self.scene.bounds(&|o| o.id == x.id)).filter(|b| (b.1 - b.0).truncate().max_element() < 60.0).collect();
+        // The nearest free spot, going around in growing rings.
+        let step = half.truncate().max_element().max(0.05) + 0.25;
+        let free = |p: Vec3| taken.iter().all(|(a, b)| p.x + half.x <= a.x || p.x - half.x >= b.x || p.y + half.y <= a.y || p.y - half.y >= b.y || half.z * 2.0 <= a.z);
+        // To the right first, then in front: never hidden behind what is there if there is another way.
+        let yaw = self.cam.yaw + std::f32::consts::FRAC_PI_2;
+        let spot = (0..12).flat_map(|r| (0..(r * 8).max(1)).map(move |i| (r, i as f32 / (r * 8).max(1) as f32 * std::f32::consts::TAU))).map(|(r, a)| at + Vec3::new((yaw - a).cos(), (yaw - a).sin(), 0.0) * step * r as f32).find(|p| free(*p)).unwrap_or(at);
+        let mid = (lo + hi) * 0.5;
+        if let Some(o) = self.scene.get_mut(id) { o.pos += Vec3::new(spot.x - mid.x, spot.y - mid.y, -lo.z); }
+        self.tool = Tool::Move;
+        // Bring it into sight if it ended up near the edge.
+        if spot.distance(at) > 0.1 { let v = (self.cam.yaw, self.cam.pitch); let c = Vec3::new(spot.x, spot.y, half.z); let w = Vec3::splat(half.max_element().max(0.3) * 1.5); self.cam.frame(c - w, c + w); self.cam.view(v.0, v.1); }
+    }
     pub fn select(&mut self, id: u64, add: bool) {
         if self.mode != Mode::Object { if self.sel.last() != Some(&id) { self.set_mode(Mode::Object); } else { return; } }
         if add { if self.sel.last() == Some(&id) { self.sel.pop(); } else { self.sel.retain(|x| *x != id); self.sel.push(id); } } else { self.sel = vec![id]; }
@@ -995,6 +1019,21 @@ impl SelMode {
 mod t {
     use super::*;
     fn ed() -> Editor { let mut e = Editor::new(Scene::default()); e.run(Op::Add { prim: Prim::Cube, o: Prim::Cube.defaults(), at: Vec3::ZERO }); e }
+    #[test]
+    fn new_parts_stand_free_and_in_sight() {
+        let mut e = Editor::new(Scene::default());
+        for _ in 0..5 { crate::cmds::run(&mut e, crate::cmds::C::Add(Prim::Cube), Vec2::ZERO); for _ in 0..200 { e.cam.tick(0.05); } }
+        let b: Vec<_> = e.scene.objects.iter().map(|x| e.scene.bounds(&|o| o.id == x.id).unwrap()).collect();
+        for (i, (a, c)) in b.iter().enumerate() {
+            assert!(a.z.abs() < 1e-4, "on the floor");
+            for (d, f) in &b[..i] { assert!(a.x >= f.x - 1e-3 || c.x <= d.x + 1e-3 || a.y >= f.y - 1e-3 || c.y <= d.y + 1e-3, "parts overlap"); }
+        }
+        let size = Vec2::new(491.0, 900.0);
+        let (l, h) = b[4]; let p = e.cam.project((l + h) * 0.5, size).unwrap();
+        assert!(p.x > 60.0 && p.x < 431.0 && p.y > 60.0 && p.y < 840.0);
+        assert_eq!(e.pick_obj(p, size).unwrap().0, e.sel[0], "nothing stands in front of it");
+        assert!(e.tool == Tool::Move);
+    }
     #[test]
     fn undo_redo_and_adjust() {
         let mut e = ed();

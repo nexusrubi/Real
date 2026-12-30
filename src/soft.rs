@@ -271,7 +271,7 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
                     let odd = ((p.x / 2.0).floor() + (p.y / 2.0).floor()).rem_euclid(2.0);
                     // Squares smaller than a pixel blend into one grey.
                     let k = odd + (0.5 - odd) * step(0.3, 1.0, f.cam.px(p, bh as f32) / d.z.abs().max(1e-3) / 2.0);
-                    let g = Vec3::splat(0.235 + 0.165 * k) * (l.amb(Vec3::Z) + day.sun * day.dir.z.max(0.0) * l.shade(p, Vec3::Z) + l.lamps(p, Vec3::Z));
+                    let g = Vec3::splat(0.205 + 0.04 * k) * (l.amb(Vec3::Z) + day.sun * day.dir.z.max(0.0) * l.shade(p, Vec3::Z) + l.lamps(p, Vec3::Z));
                     let e = (p - eye).length() / fog;
                     (c, z) = (g.lerp(day.low, 1.0 - (-e * e).exp()), q.z / q.w);
                 }

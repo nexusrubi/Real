@@ -195,7 +195,7 @@ pub fn run(ed: &mut Editor, c: C, mouse: Vec2) -> bool {
     match c {
         C::Undo => ed.undo(), C::Redo => ed.redo(),
         C::AddMod(_) | C::Remesh | C::OriginCenter | C::OriginCursor if ed.active().is_some_and(|o| o.soft()) => ed.err("That works on shapes"),
-        C::Add(p) => { let mut o = p.defaults(); if edit { o.size *= unit * 0.25; } let at = ed.cursor; ed.run(Op::Add { prim: p, o, at }); }
+        C::Add(p) => { let mut o = p.defaults(); if edit { o.size *= unit * 0.25; } let at = ed.cursor; if ed.run(Op::Add { prim: p, o, at }) && !edit { ed.settle(); } }
         C::Text => { let at = ed.cursor; ed.run(Op::Text { s: "Real".into(), size: 1.5, depth: 0.3, at }); }
         C::Dup => if edit { ed.do_edit("Duplicate", |m, s| if s.any() { ops::duplicate(m, s); Ok(()) } else { Err("Nothing is selected") }); if ed.esel.any() { ed.begin(Xf::Move, None, mouse, false); } } else if ed.duplicate() { ed.begin(Xf::Move, None, mouse, false) },
         C::Delete => if edit { let k = ed.smode; ed.delete_elems(k) } else { ed.delete_objects() },
