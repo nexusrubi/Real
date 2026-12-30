@@ -74,6 +74,7 @@ impl Timeline {
         if icon(ui, ph::CARET_RIGHT, false, z, "Next keyframe").clicked() { self.hop(ed, true); }
         if icon(ui, ph::REPEAT, ed.scene.clip.looped, z, "Loop").clicked() { ed.scene.clip.looped ^= true; ed.dirty = true; }
         ui.add_space(8.0);
+        if icon(ui, ph::PERSON_SIMPLE_RUN, false, z, "Video to animation: pick a video and the character moves like the person in it").clicked() { crate::files::pick(crate::files::Pick::Motion); }
         if icon(ui, ph::DIAMOND, false, z, "Add keyframe").clicked() { if ed.sel.is_empty() { ed.err("Select an object to key"); } else { ed.push("Add Keyframe"); let l = ed.sel.clone(); ed.key_at(&l); } }
         if icon(ui, ph::TRASH, false, z, "Delete keyframes").clicked() { self.delete(ed); }
         if icon(ui, ph::COPY, false, z, "Copy keyframes").clicked() { self.copy(ed); }

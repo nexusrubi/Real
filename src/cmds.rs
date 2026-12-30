@@ -6,7 +6,7 @@ use glam::Vec2;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum C {
-    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Music, Link, Python, Keys, Vfx, Effect(u8), FxPlay, Anim, AddKey, Attach, Detach, Record, Sfx, AddRef, Refs, Lamp(bool), Base, Shadows, Lighting,
+    New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Music, Link, Python, Keys, Vfx, Effect(u8), FxPlay, Anim, AddKey, Attach, Detach, Record, Sfx, AddRef, VideoMove, Refs, Lamp(bool), Base, Shadows, Lighting,
     Add(Prim), Text, Dup, Delete, DelV, DelE, DelF, Dissolve, DissolveFlat, Join, SepLoose, Separate, Hide, Unhide, Apply, ApplyMods, OriginCenter, OriginCursor, CursorSel, CursorZero,
     Smooth, Flat, Sub, Union, Inter, AddMod(u8), Tab, Sculpt, ObjMode, SV, SE, SF, All, None, Invert, Grow, Shrink, Linked, Bounds, NonManifold, BoxSel,
     Move, Rotate, Scale, Extrude, ExtrudeEach, Inset, Bevel, BevelV, Loop, Knife, Subdivide, Bridge, Fill, GridFill, FillHoles, Connect, MergeC, MergeF, MergeL, MergeAll, MergeD, Split, Tri, Quads, Poke, FlipN, RecalcN, Fatten, SmoothV, ToSphere, Random, Spin, Slice,
@@ -126,6 +126,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::Sculpt, "Sculpt mode", ph::PAINT_BRUSH, "View", OBJ | EDT, Some((Modifiers::CTRL, K::Tab)));
         add(C::Record, "Record a video", ph::VIDEO_CAMERA, "View", ANY, None);
         add(C::Sfx, "Sound effects", ph::SPEAKER_HIGH, "View", ANY, None);
+        add(C::VideoMove, "Video to animation", ph::PERSON_SIMPLE_RUN, "Animation", ANY, None);
         add(C::AddRef, "Add reference", ph::IMAGE, "View", ANY, None);
         add(C::Refs, "Show references", ph::IMAGES, "View", ANY, None);
         add(C::Vfx, "VFX studio", ph::SPARKLE, "View", ANY, None);

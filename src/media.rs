@@ -16,6 +16,8 @@ pub struct Media {
     /// What is on the graphics chip: one picture for each reference, and which it is.
     tex: HashMap<u64, (u64, TextureHandle)>,
     ask: (f32, usize, bool),
+    /// A video being watched for its movement, and how far that is.
+    moves: Option<(Receiver<Result<crate::motion::Take, String>>, Arc<std::sync::atomic::AtomicU32>)>,
     find: String, hits: Vec<clips::Hit>, looking: Option<Receiver<Result<Vec<clips::Hit>, String>>>, trouble: Option<String>,
 }
 /// An answer to send: which request, whether it worked, the words and a picture.
@@ -33,7 +35,7 @@ impl Media {
     #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
     pub fn forget(&mut self) { self.tex.clear(); }
     pub fn filming(&self) -> bool { self.jobs.iter().any(|j| j.film) }
-    pub fn busy(&self) -> bool { !self.jobs.is_empty() }
+    pub fn busy(&self) -> bool { !self.jobs.is_empty() || self.moves.is_some() }
     pub fn wait(&mut self, id: String, rx: Receiver<Result<Done, String>>, film: bool) { self.jobs.push(Job { id: Some(id), rx, at: Instant::now(), film }); }
     pub fn check(&mut self) -> Result<(String, Option<String>), String> {
         if let Some(r) = self.late.take() { return r; }
@@ -44,10 +46,24 @@ impl Media {
         let rx = thread(ctx, move || { let r = agent::reference(name, b()?)?; let (t, i) = agent::show(&r, 0.0, None)?; Ok(Done { text: format!("{t} It is pinned in the studio, where the user can see it too."), image: Some(i), what: Made::Reference(r) }) });
         self.jobs.push(Job { id, rx, at: Instant::now(), film: false });
     }
+    fn watch(&mut self, ctx: &Context, f: PathBuf) {
+        let done = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let d = done.clone();
+        let rx = thread(ctx, move || {
+            // Twenty seconds are plenty, and more would fill a phone's memory.
+            let c = crate::video::read(&f, 600, 30.0, 640).or_else(|e| files::stills(&f, 600, 30.0, 640).ok_or(e))?;
+            crate::motion::watch(&c.frames, c.every, &d)
+        });
+        self.moves = Some((rx, done));
+    }
+    /// How far the watching of a video is, from 0 to 1.
+    pub fn watching(&self) -> Option<f32> { self.moves.as_ref().map(|m| m.1.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0) }
     /// Takes in finished work. Answers what it can, and says so when something takes long.
     pub fn poll(&mut self, ctx: &Context, ed: &mut Editor) -> Vec<Say> {
         let mut say = vec![];
         for f in std::iter::from_fn(|| files::take(Pick::Reference)) { let n = f.file_name().unwrap_or_default().to_string_lossy().to_string(); ed.say(format!("Opening {n}")); self.reference(ctx, None, n, move || std::fs::read(&f).map_err(|e| e.to_string())); }
+        if let Some(f) = files::take(Pick::Motion) { self.watch(ctx, f); }
+        if let Some(r) = self.moves.as_ref().and_then(|m| m.0.try_recv().ok()) { self.moves = None; match r.and_then(|t| crate::motion::onto(ed, &t)) { Ok(s) => ed.say(s), Err(e) => ed.err(e) } }
         for j in std::mem::take(&mut self.jobs) {
             let r = match j.rx.try_recv() { Ok(r) => r, Err(TryRecvError::Disconnected) => Err("Something went wrong while working on that".into()), Err(TryRecvError::Empty) => { let mut j = j; if j.at.elapsed().as_secs() >= 40 { if let Some(id) = j.id.take() { say.push((id, true, if j.film { "Still filming. Call record_video with check set to true in about 20 seconds to see it." } else { "Still working on it. Look again in a moment, with get_scene for a sound or see_reference for a picture." }.into(), None)); } } self.jobs.push(j); continue; } };
             let r = r.and_then(|d| match d.what { Made::Sound(a, c) => agent::sound_now(ed, &a, &c).map(|t| { if j.id.is_none() { ed.say("Sound added"); } Done { text: t, image: None, what: Made::Text } }), Made::Scene(m, a) => agent::kept(ed, |ed| agent::python_now(ed, &m, &a)), w => Ok(Done { what: w, ..d }) });

@@ -381,6 +381,7 @@ impl App {
             C::Record => { self.sheet = None; self.media.film_open ^= true; },
             C::Sfx => { self.sheet = None; self.media.sounds_open ^= true; },
             C::AddRef => files::pick(Pick::Reference),
+            C::VideoMove => files::pick(Pick::Motion),
             C::Refs => self.media.hide_refs = !self.media.hide_refs,
             C::Keys => self.keys = !self.keys,
             C::UvWin => self.uv = !self.uv,
@@ -794,6 +795,15 @@ impl App {
                     if r.contains_rect(q) { let c = buddy::color(&ed.buddy.who).map(|c| (c * 255.0) as u8); p.add(cut(q, 7.0, BG, Stroke::new(1.5, Color32::from_rgb(c[0], c[1], c[2])))); p.galley(q.min + vec2(9.0, 4.0), t, TEXT); }
                 }
             }
+        }
+        if let Some(k) = self.media.watching() {
+            let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("watching")));
+            let g = p.layout_no_wrap(format!("Watching how they move  {:.0}%", k * 100.0), font(13.0), TEXT);
+            let q = Rect::from_center_size(pos2(r.center().x, r.top() + 30.0), vec2(g.size().x + 32.0, 34.0));
+            p.add(cut(q, 9.0, BG, Stroke::new(1.0, Color32::from_rgb(64, 64, 70))));
+            p.galley(q.center() - vec2(g.size().x * 0.5, g.size().y * 0.5 + 2.0), g, TEXT);
+            p.rect_filled(Rect::from_min_size(q.left_bottom() + vec2(12.0, -7.0), vec2((q.width() - 24.0) * k, 2.5)), 1.0, HOT);
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         // Busy
         if let Some((n, _)) = self.jobs.first() {

@@ -73,7 +73,7 @@ fn key(k: i32) {
         for pressed in [true, false] { a.events.push(Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }); }
     })
 }
-fn picked(kind: &str, p: PathBuf) { files::chosen(match kind { "open" => Pick::Open, "image" => Pick::Image, "song" => Pick::Song, "reference" => Pick::Reference, _ => Pick::Import }, p); }
+fn picked(kind: &str, p: PathBuf) { files::chosen(match kind { "open" => Pick::Open, "image" => Pick::Image, "song" => Pick::Song, "reference" => if files::MOTION.load(std::sync::atomic::Ordering::Relaxed) { Pick::Motion } else { Pick::Reference }, _ => Pick::Import }, p); }
 fn pause() { with(|a| a.app.pause()) }
 /// Called a few times a second while off the screen. False when the shell may let the app sleep.
 fn work() -> bool {

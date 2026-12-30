@@ -191,7 +191,7 @@ pub fn watch(l: &[RgbImage], every: f32, done: &AtomicU32) -> Result<Take, Strin
     let times = thaw(l);
     for (n, _) in &times {
         let i = &l[*n];
-        done.store(*n as u32, Ordering::Relaxed);
+        done.store((*n * 1000 / l.len()) as u32, Ordering::Relaxed);
         let mut got = None;
         if let Some(k) = at { let (s, p, n) = look(m, i, k)?; if s > 0.5 { got = Some((steady(m, i, k, p)?, n)); } }
         // Lost, or not found yet: look over the whole picture. Not on every one of a video without people.
@@ -218,7 +218,7 @@ pub fn watch(l: &[RgbImage], every: f32, done: &AtomicU32) -> Result<Take, Strin
         at = got.map(|g| g.1);
         men.push(got.map(|g| g.0));
     }
-    done.store(l.len() as u32, Ordering::Relaxed);
+    done.store(1000, Ordering::Relaxed);
     let seen = men.iter().flatten().count();
     if seen < 4 || seen * 4 < men.len() { return Err("Couldn't find a person in that video. Use one where the whole body shows, with one person close to the camera".into()); }
     // Leave out the ends without anyone, and fill short gaps.
@@ -611,6 +611,31 @@ pub fn toss(at: Vec3, turn: Quat, v: Vec3, spin: Vec3, half: Vec2, floor: f32, e
     out
 }
 pub struct Told { /** The way the camera looked. */ pub deep: Vec2, /** Where a ball in the hands is, 30 times a second until it is thrown, and which way it goes. */ pub held: Vec<(Vec3, Quat)>, pub way: Vec3, pub secs: f32, pub looped: bool, pub until: f32, /** When feet land. */ pub land: Vec<f32> }
+/// Puts the movement on the character the user picked, or the only one there is, or a new mannequin. Says what it did.
+pub fn onto(ed: &mut crate::editor::Editor, t: &Take) -> Result<String, String> {
+    let two = |s: &Scene, i: u64| { let mut q = s.clone(); q.unpose(); read(&q, i).is_ok() };
+    let owner = |s: &Scene, i: u64| if s.get(i).is_some_and(|o| o.skin.is_some()) { Some(i) } else { s.objects.iter().find(|o| o.skin.as_ref().is_some_and(|k| k.bones.iter().any(|b| b.id == i))).map(|o| o.id) };
+    let mut top = ed.sel.iter().rev().find_map(|i| owner(&ed.scene, *i)).filter(|i| two(&ed.scene, *i));
+    if top.is_none() { top = ed.scene.objects.iter().find(|o| o.visible && o.skin.is_some() && two(&ed.scene, o.id)).map(|o| o.id); }
+    ed.push("Video to Animation");
+    let top = match top {
+        Some(i) => i,
+        None => {
+            let had: std::collections::HashSet<u64> = ed.scene.objects.iter().map(|o| o.id).collect();
+            crate::agent::run(ed, "build", &serde_json::from_str(include_str!("figure.json")).map_err(|e| e.to_string())?)?;
+            ed.scene.objects.iter().find(|o| !had.contains(&o.id) && o.skin.is_some()).ok_or("the mannequin has no bones")?.id
+        }
+    };
+    let name = ed.scene.get(top).unwrap().name.clone();
+    let bones: Vec<u64> = ed.scene.get(top).unwrap().skin.as_ref().unwrap().bones.iter().map(|b| b.id).collect();
+    for b in &bones { if let Some(o) = ed.scene.get_mut(*b) { o.keys.clear(); } }
+    // Nothing else moves yet, so the animation is as long as the video.
+    if ed.scene.objects.iter().all(|o| o.keys.is_empty()) { ed.scene.clip.length = 1; }
+    let r = put(&mut ed.scene, top, t, &Put::default())?;
+    ed.sel = vec![top]; ed.dirty = true; ed.anim = true; ed.seek(0.0);
+    if !ed.play { ed.toggle_play(); }
+    Ok(format!("{name} moves like the person in the video, {:.1} seconds", r.secs))
+}
 /// Moves a body with bones as the person in the video moved.
 pub fn put(s: &mut Scene, top: u64, t: &Take, o: &Put) -> Result<Told, String> { put_with(s, top, t, o, None) }
 pub fn put_with(s: &mut Scene, top: u64, t: &Take, o: &Put, mut grip: Option<Grip>) -> Result<Told, String> {
@@ -1141,6 +1166,43 @@ mod t {
                     image::RgbImage::from_raw(720, 720, p.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect()).unwrap().save(format!("{d}/{i:03}.png")).unwrap();
                 }
             }
+        }
+    }
+    /// VIDEO, OUT (raw rgb of the video beside the result): what a user gets who picks a video.
+    #[test]
+    #[ignore = "a tool, not a check"]
+    fn picked() {
+        use std::io::Write;
+        let v = |n: &str| std::env::var(n).unwrap();
+        let t0 = std::time::Instant::now();
+        let c = crate::video::read(v("VIDEO").as_ref(), std::env::var("MOST").map_or(600, |m| m.parse().unwrap()), 30.0, 640).unwrap();
+        let t = watch(&c.frames, c.every, &AtomicU32::new(0)).unwrap();
+        println!("{} pictures in {:.1?}", c.frames.len(), t0.elapsed());
+        let mut e = crate::editor::Editor::new(Scene::default());
+        println!("{} {:.1?}", onto(&mut e, &t).unwrap(), t0.elapsed());
+        e.shading = crate::render::Shading::Material;
+        let id = e.sel[0];
+        let hips = e.scene.get(id).unwrap().skin.as_ref().unwrap().bones[0].id;
+        let mut out = std::fs::File::create(v("OUT")).unwrap();
+        let n = t.men.len() * 2;
+        for i in (0..n).step_by(4) {
+            let mut q = vec![];
+            for k in i..(i + 4).min(n) {
+                let mut d = crate::craft::double(&e, Some(k as f32 / 60.0));
+                let at = crate::anim::posed(&e.scene, k as f32, &Default::default()).get(&hips).map_or(Vec3::Z, |p| p.pos);
+                crate::craft::aim(&mut d, vec3(at.x + 0.9, at.y - 4.0, 1.5), vec3(at.x, at.y, 0.95));
+                let f = &c.frames[(t.from[k / 2].round() as usize).min(c.frames.len() - 1)];
+                q.push((d.frame(), f));
+            }
+            let p: Vec<_> = std::thread::scope(|s| q.iter().map(|(f, i)| s.spawn(move || {
+                let r = crate::soft::picture_at(f, 540, 720, false);
+                let r = RgbImage::from_raw(540, 720, r.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect()).unwrap();
+                let z = (540.0 / i.width() as f32).min(720.0 / i.height() as f32);
+                let i = image::imageops::resize(*i, (i.width() as f32 * z) as u32, (i.height() as f32 * z) as u32, image::imageops::FilterType::Triangle);
+                let mut o = RgbImage::new(1080, 720);
+                image::imageops::replace(&mut o, &i, (540 - i.width() as i64) / 2, (720 - i.height() as i64) / 2); image::imageops::replace(&mut o, &r, 540, 0); o
+            })).collect::<Vec<_>>().into_iter().map(|h| h.join().unwrap()).collect());
+            for i in p { out.write_all(i.as_raw()).unwrap(); }
         }
     }
 }

@@ -3,7 +3,7 @@ use std::{path::{Path, PathBuf}, sync::Mutex};
 
 pub const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Pick { Open, Import, Image, Song, Reference }
+pub enum Pick { Open, Import, Image, Song, Reference, /** A video whose movement goes onto a character. */ Motion }
 pub const SONGS: [&str; 8] = ["mp3", "m4a", "mp4", "mov", "aac", "wav", "flac", "ogg"];
 static PICKED: Mutex<Vec<(Pick, PathBuf)>> = Mutex::new(vec![]);
 
@@ -20,6 +20,7 @@ mod os {
             Pick::Open => if let Some(f) = d.add_filter("Real project", &["real"]).pick_file() { chosen(p, f) },
             Pick::Import => for f in d.add_filter("3D models", &crate::io::IMPORT_EXT).pick_files().unwrap_or_default() { chosen(p, f) },
             Pick::Song => for f in d.add_filter("Songs and videos", &SONGS).pick_files().unwrap_or_default() { chosen(p, f) },
+            Pick::Motion => if let Some(f) = d.add_filter("Videos", &["mp4", "mov", "m4v"]).pick_file() { chosen(p, f) },
             Pick::Reference => for f in d.add_filter("Pictures and videos", &["png", "jpg", "jpeg", "webp", "bmp", "mp4", "mov", "m4v"]).pick_files().unwrap_or_default() { chosen(p, f) },
             Pick::Image => if let Some(f) = d.add_filter("Image", &["png", "jpg", "jpeg", "webp", "bmp", "tga"]).pick_file() { chosen(p, f) },
         }
@@ -42,7 +43,9 @@ mod os {
     static DIRS: OnceLock<[PathBuf; 3]> = OnceLock::new();
     pub fn set_dirs(d: [PathBuf; 3]) { for p in &d { let _ = std::fs::create_dir_all(p); } let _ = DIRS.set(d); }
     pub fn dir(i: usize) -> &'static Path { &DIRS.get().expect("folders are set at startup")[i] }
-    pub fn pick(p: Pick) { crate::mobile::ask(match p { Pick::Open => "open", Pick::Import => "import", Pick::Image => "image", Pick::Song => "song", Pick::Reference => "reference" }.into()); }
+    pub fn pick(p: Pick) { crate::mobile::ask(match p { Pick::Open => "open", Pick::Import => "import", Pick::Image => "image", Pick::Song => "song", Pick::Reference | Pick::Motion => "reference" }.into()); MOTION.store(matches!(p, Pick::Motion), std::sync::atomic::Ordering::Relaxed); }
+    /// Phones have one picker for pictures and videos. This is what it was opened for last.
+    pub static MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// Written to scratch first; `written` then lets the person choose where it goes.
     pub fn target(name: &str, ext: &str) -> Option<PathBuf> { Some(dir(2).join(format!("{name}.{ext}"))) }
     pub fn written(p: &Path) { crate::mobile::ask(format!("give:{}", p.display())); }
