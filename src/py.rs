@@ -11,7 +11,7 @@ use vm::{builtins::*, AsObject, PyObjectRef, PyResult, VirtualMachine};
 type R<T> = Result<T, String>;
 /// Seconds a script may take.
 const LONGEST: u64 = 60;
-const FILES: [(&str, &str); 7] = [("base", include_str!("py/base.py")), ("mathutils", include_str!("py/mathutils.py")), ("bmesh", include_str!("py/bmesh.py")), ("bpy", include_str!("py/bpy.py")), ("bpy_ops", include_str!("py/bpy_ops.py")), ("real", include_str!("py/real.py")), ("end", include_str!("py/end.py"))];
+const FILES: [(&str, &str); 8] = [("base", include_str!("py/base.py")), ("mathutils", include_str!("py/mathutils.py")), ("bmesh", include_str!("py/bmesh.py")), ("bpy", include_str!("py/bpy.py")), ("bpy_ops", include_str!("py/bpy_ops.py")), ("real", include_str!("py/real.py")), ("kit", include_str!("py/kit.py")), ("end", include_str!("py/end.py"))];
 
 /// What a script left behind.
 pub struct Made { pub objects: Vec<Object>, pub gone: Vec<u64>, pub steps: Vec<Value>, pub said: String, pub active: Option<u64>, pub length: Option<u32>, pub sky: Option<crate::light::Sky>, /** The scene it started from. */ pub from: Vec<Object>, /** What the script looked up the measurements of. */ pub thing: Option<String> }
@@ -383,6 +383,8 @@ fn work(code: &str, scene: Scene) -> R<Made> {
             #[cfg(test)] let src = src.as_str();
             base.globals.set_item(format!("SRC_{name}").as_str(), vm.ctx.new_str(src).into(), vm).map_err(|e| wrong(vm, e, ""))?;
         }
+        // Reading the kit takes a moment, so only scripts that name it wait for it.
+        base.globals.set_item("USE_KIT", vm.ctx.new_bool(code.contains("kit")).into(), vm).map_err(|e| wrong(vm, e, ""))?;
         run("exec(compile(SRC_base, '<real base>', 'exec'), globals())", "<real>", &base).map_err(|e| wrong(vm, e, ""))?;
         let own = vm.new_scope_with_builtins();
         let _ = own.globals.set_item("__name__", vm.ctx.new_str("__main__").into(), vm);

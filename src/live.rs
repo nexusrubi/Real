@@ -28,6 +28,8 @@ pub struct Live {
     now: f64,
     /// What is being worked on, and how many parts there are.
     pub title: String,
+    /// The part that came last.
+    pub last: u64,
     pub count: usize,
 }
 impl Live {
@@ -58,8 +60,9 @@ impl Live {
                 self.title = o.name.clone();
                 let first = !self.ids.contains_key(&k);
                 o.id = *self.ids.entry(k).or_insert(o.id);
+                self.last = o.id;
                 match self.parts.iter_mut().find(|p| p.id == o.id) { Some(p) => *p = o, None => { if first { self.born.insert(o.id, now); self.count += 1; } self.parts.push(o); } }
-            } else if let Some(id) = self.late.pop_front() { self.hidden.remove(&id); self.born.insert(id, now); self.count += 1; }
+            } else if let Some(id) = self.late.pop_front() { self.hidden.remove(&id); self.last = id; self.born.insert(id, now); self.count += 1; }
         }
         new
     }

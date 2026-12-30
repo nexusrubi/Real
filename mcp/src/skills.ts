@@ -34,11 +34,11 @@ export const SKILLS = new Map<string, Skill>(Object.entries({ map, city, buildin
 /** Names from before, and words an AI is likely to try. */
 const OTHER: Record<string, string> = { creature: "character", person: "character", animal: "character", weapon: "prop", furniture: "interior", room: "interior", maps: "map", level: "map", terrain: "map", car: "vehicle", ship: "aircraft", house: "building", animate: "animation", rig: "rigging", effects: "vfx", texture: "textures", camera: "film", video: "film", text: "logo", sculpt: "sculpting" };
 export const LIST = [...SKILLS].map(([n, s]) => `${n}: ${s.about}`).join("\n");
-/** The skills asked for, or the list of them all. */
-export function learn(names: unknown): { ok: boolean; text: string } {
-  const l = [...new Set((Array.isArray(names) ? names : names ? [names] : []).map((n) => String(n).trim().toLowerCase()).map((n) => (SKILLS.has(n) ? n : Object.hasOwn(OTHER, n) ? OTHER[n] : n)))].slice(0, 5);
+/** The skills asked for, or the list of them all. Code examples are long, so they come only when asked for. */
+export function learn(names: unknown, example = false, extra: Record<string, string> = {}): { ok: boolean; text: string } {
+  const l = [...new Set((Array.isArray(names) ? names : names ? [names] : []).map((n) => String(n).trim().toLowerCase()).map((n) => (SKILLS.has(n) || Object.hasOwn(extra, n) ? n : Object.hasOwn(OTHER, n) ? OTHER[n] : n)))].slice(0, 3);
   if (!l.length) return { ok: true, text: `Skills:\n${LIST}` };
-  const no = l.filter((n) => !SKILLS.has(n));
-  if (no.length) return { ok: false, text: `There is no skill called ${no.join(" or ")}. There are:\n${LIST}` };
-  return { ok: true, text: l.map((n) => SKILLS.get(n)!.text.trim()).join("\n\n\n") };
+  const no = l.filter((n) => !SKILLS.has(n) && !Object.hasOwn(extra, n));
+  if (no.length) return { ok: false, text: `There is no skill called ${no.join(" or ")}. There are: ${[...SKILLS.keys()].join(", ")}` };
+  return { ok: true, text: l.map((n) => { if (Object.hasOwn(extra, n)) return extra[n]; const s = SKILLS.get(n)!.text.trim(); return example ? s : s.replace(/\n[^\n]*\n+```[\s\S]*?```/g, "").replace(/```[\s\S]*?```/g, "").trim(); }).join("\n\n\n") };
 }

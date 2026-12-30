@@ -69,7 +69,7 @@ type R<T> = Result<T, String>;
 
 pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
     match tool {
-        "get_scene" => Ok(Out::Text(describe(ed))),
+        "get_scene" => Ok(Out::Text(match args["object"].as_str() { Some(n) => describe(ed, n), None if ed.scene.objects.len() > 12 => brief(ed), None => describe(ed, "") })),
         "undo" => { ed.undo(); Ok(Out::Text(ed.toast.last().map(|t| t.0.clone()).unwrap_or_default())) }
         "screenshot" => {
             use std::f32::consts::{FRAC_PI_2 as Q, PI};
@@ -86,7 +86,7 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
             glance(ed, args, t)
         }
         "script" => {
-            let scene: Value = serde_json::from_str(&describe(ed)).unwrap_or_default();
+            let scene: Value = serde_json::from_str(&describe(ed, "")).unwrap_or_default();
             let (l, said) = craft::script(args["code"].as_str().ok_or("script needs code")?, &scene)?;
             let said = if said.is_empty() { said } else { format!("\nPrinted:\n{said}") };
             if l.is_empty() { return Ok(Out::Text(format!("The script ran without making any steps.{said}"))); }
@@ -143,7 +143,7 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
                 }
             }
             let across = if l.len() < 5 { l.len().min(2) } else { 3 };
-            Ok(Done { text: format!("Pictures in reading order, {across} to a row: {}. The user's own view didn't move.", names.join(", ")), image: Some(jpeg_of(&craft::sheet(&l, across), 1500)?), what: Made::Text })
+            Ok(Done { text: format!("Pictures in reading order, {across} to a row: {}. The user's own view didn't move.", names.join(", ")), image: Some(jpeg_of(&craft::sheet(&l, across), 1000)?), what: Made::Text })
             })))
         }
         "library" => Ok(Out::Text(library(args["kind"].as_str().unwrap_or("all"), args["name"].as_str())?)),
@@ -190,12 +190,12 @@ fn glance(ed: &mut Editor, args: &Value, t: String) -> R<Out> {
     if args["look"] == false || ed.scene.objects.is_empty() { return Ok(Out::Text(t)); }
     let mut e = craft::double(ed, if ed.scene.objects.iter().any(|o| o.fx.is_some()) { Some(0.6) } else { None });
     Ok(Out::Look(later(move || {
-    let l: Vec<_> = [craft::VIEWS[4], craft::VIEWS[1]].iter().map(|v| { e.cam.view(v.1, if v.0 == "corner" { 0.32 } else { v.2 }); craft::settle(&mut e); craft::frame(&mut e, None); craft::fit(&mut e, None, 1.2, &[v.1]); crate::soft::picture_at(&e.frame(), 600, 500, false) }).collect();
+    let l: Vec<_> = [craft::VIEWS[4], craft::VIEWS[1]].iter().map(|v| { e.cam.view(v.1, if v.0 == "corner" { 0.32 } else { v.2 }); craft::settle(&mut e); craft::frame(&mut e, None); craft::fit(&mut e, None, 1.2, &[v.1]); crate::soft::picture_at(&e.frame(), 430, 360, false) }).collect();
     let c = craft::check(&e, 1.5);
     let mut bad: Vec<String> = c["floating"].as_array().into_iter().flatten().take(8).map(|f| format!("{} floats{}", f["objects"].as_array().map(|o| o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default(), if f["gap"].is_number() { format!(", {} from {}", f["gap"], f["nearest"].as_str().unwrap_or("")) } else { String::new() })).collect();
     bad.extend(c["problems"].as_array().into_iter().flatten().take(8).map(|p| format!("{} {}", p["object"].as_str().unwrap_or(""), p["problem"].as_str().unwrap_or(""))));
     let bad = if bad.is_empty() { "No floating parts or holes.".into() } else { format!("Check: {}.", bad.join("; ")) };
-    Ok(Done { text: format!("{t}\n{bad}\nThe picture shows the whole scene now from the corner and the right."), image: Some(jpeg_of(&craft::sheet(&l, 2), 1210)?), what: Made::Text })
+    Ok(Done { text: format!("{t}\n{bad}\nThe picture shows the whole scene now from the corner and the right."), image: Some(jpeg_of(&craft::sheet(&l, 2), 870)?), what: Made::Text })
     })))
 }
 fn perform(ed: &mut Editor, l: &[Value], word: &str) -> R<String> {
@@ -238,7 +238,7 @@ fn library(kind: &str, name: Option<&str>) -> R<String> {
         let f = |l: Option<Value>| l.ok_or_else(|| format!("there is nothing called \"{n}\" there"));
         return Ok(short(match kind { "textures" => f(crate::tex::preset(n).map(|s| json!(s)))?, "effects" => f(crate::vfx::preset(n).map(|s| json!(s)))?, _ => return Err("with a name, kind must be textures or effects".into()) }).to_string());
     }
-    Ok(json!({ "textures": crate::tex::PRESETS, "sounds": crate::clips::built_in().iter().map(|e| &e.name).collect::<Vec<_>>(), "effects": crate::vfx::PRESETS, "motions": craft::MOTIONS, "hint": "Ask again with kind and name to see every layer of one of them, as a start for your own." }).to_string())
+    Ok(json!({ "textures": crate::tex::PRESETS.to_vec(), "sounds": crate::clips::built_in().iter().map(|e| &e.name).collect::<Vec<_>>(), "effects": crate::vfx::PRESETS, "motions": craft::MOTIONS, "hint": "Ask again with kind and name to see every layer of one of them, as a start for your own." }).to_string())
 }
 
 /// Makes or changes a sound out of recordings. Looks online on another thread for those Real doesn't have.
@@ -384,7 +384,7 @@ pub fn film(mut e: Editor, s: Shoot) -> R<Done> {
     let has = sound.is_some();
     let b = out.finish(sound.as_deref())?;
     let text = format!("Filmed {:.1} seconds{}. The picture shows {} moments from it in order, 3 to a row, one every {:.2} seconds. The film is open in Real, where the user can save it as an MP4. Look for popping, sliding feet, stiff timing and bad framing, fix them and film again.", s.secs, if has { " with sound" } else { ", silent" }, few.len(), n.div_ceil(9).max(1) as f32 / RATE as f32);
-    Ok(Done { text, image: Some(jpeg_of(&craft::sheet(&few, 3), 1500)?), what: Made::Film(b, Ref { name: "Film".into(), frames: small, every: each as f32 / RATE as f32 }) })
+    Ok(Done { text, image: Some(jpeg_of(&craft::sheet(&few, 3), 1000)?), what: Made::Film(b, Ref { name: "Film".into(), frames: small, every: each as f32 / RATE as f32 }) })
 }
 /// All the sounds of an animation, laid over each other where they play.
 pub fn mix(s: &Scene, from: f32, secs: f32, anim: bool) -> Option<Vec<f32>> {
@@ -984,7 +984,27 @@ fn joint(o: &mut Object, at: Option<Vec3>) -> R<()> {
     Ok(())
 }
 
-fn describe(ed: &Editor) -> String {
+/// A big scene in few words, since an AI pays for each one: a line for every kind of thing.
+fn brief(ed: &Editor) -> String {
+    let scene = ed.scene.resting();
+    let r = |v: Vec3| { let f = |x: f32| ((x as f64 * 100.0).round() / 100.0).to_string(); format!("{},{},{}", f(v.x), f(v.y), f(v.z)) };
+    let mut l: Vec<(String, usize, String)> = vec![];
+    for o in &scene.objects {
+        let kind = match o.name.rsplit_once('.') { Some((a, b)) if b.len() == 3 && b.bytes().all(|c| c.is_ascii_digit()) => a, _ => &o.name };
+        if let Some(e) = l.iter_mut().find(|e| e.0 == kind) { e.1 += 1; continue; }
+        let (a, b) = if o.mesh.pos.is_empty() { (Vec3::ZERO, Vec3::ZERO) } else { o.mesh.bounds() };
+        let what = if o.bone.is_some() { "bone".into() } else if o.lamp.is_some() { "light".into() } else if o.fx.is_some() { "effect".into() } else {
+            let m = o.mats.first(); let c = m.map_or([1.0; 4], |m| m.color);
+            format!("{} {}", r((b - a) * o.scale.abs()), m.and_then(|m| m.tex.as_ref()).map_or_else(|| hex([c[0], c[1], c[2]]), |t| t.name.clone()))
+        };
+        l.push((kind.into(), 1, format!("{}{}{} | {what}", if ed.sel.contains(&o.id) { "selected | " } else { "" }, if o.visible { "" } else { "hidden | " }, r(o.pos + o.quat() * ((a + b) * 0.5 * o.scale)))));
+    }
+    let more = l.len().saturating_sub(90);
+    let rows: Vec<String> = l.into_iter().take(90).map(|(n, k, t)| if k > 1 { format!("{n} x{k} | {t}") } else { format!("{n} | {t}") }).collect();
+    format!("{} objects. Name | center | size and color, one line for copies of the same thing. Call again with object for all about one.\n{}{}\nTime of day {:.1}, animation {:.1} s, {} sounds.", scene.objects.len(), rows.join("\n"), if more > 0 { format!("\nand {more} more kinds") } else { String::new() }, scene.sky.time, scene.clip.length as f32 / 60.0, scene.sounds.len())
+}
+/// All about the objects whose name holds `only`.
+fn describe(ed: &Editor, only: &str) -> String {
     let scene = ed.scene.resting();
     let r = |v: Vec3| v.to_array().map(|x| (x as f64 * 1000.0).round() / 1000.0);
     let deg = 180.0 / std::f32::consts::PI;
@@ -997,7 +1017,7 @@ fn describe(ed: &Editor) -> String {
         }
         v
     };
-    let l: Vec<Value> = scene.objects.iter().take(400).map(|o| {
+    let l: Vec<Value> = scene.objects.iter().filter(|o| o.name.contains(only)).take(if only.is_empty() { 400 } else { 20 }).map(|o| {
         if let Some(b) = o.bone { let q = o.quat(); let v = more(o, json!({ "name": o.name, "bone": true, "from": r(o.pos), "to": r(o.pos + q * b) })); return if o.keys.len() > 12 { let mut v = v; v["keys"] = json!(format!("{} keys", o.keys.len())); v } else { v }; }
         if let Some(l) = &o.lamp { return more(o, json!({ "name": o.name, "light": l.kind, "position": r(o.pos), "rotation": r(o.rot * deg), "color": hex(l.color), "brightness": l.power, "range": l.range, "angle": l.angle, "visible": o.visible, "selected": ed.sel.contains(&o.id) })); }
         if let Some(e) = &o.fx { return more(o, json!({ "name": o.name, "position": r(o.pos), "rotation": r(o.rot * (180.0 / std::f32::consts::PI)), "scale": o.even(), "visible": o.visible, "selected": ed.sel.contains(&o.id), "effect": **e })); }
@@ -1013,7 +1033,7 @@ fn describe(ed: &Editor) -> String {
     json!({ "object_count": scene.objects.len(), "lighting": { "time_of_day": k.time, "sun": k.sun, "shadows": k.shadows, "baseplate": k.base }, "animation": { "length": scene.clip.length as f64 / 60.0, "looped": scene.clip.looped }, "sounds": scene.sounds.iter().map(|s| json!({ "name": s.name, "length": s.length, "looped": s.looped, "plays": s.plays, "layers": s.layers.iter().map(|l| &l.name).collect::<Vec<_>>() })).collect::<Vec<_>>(), "references": scene.refs.iter().map(|r| json!({ "name": r.name, "seconds": r.frames.len() as f32 * r.every })).collect::<Vec<_>>(), "objects": l }).to_string()
 }
 
-pub fn jpeg(i: &egui::ColorImage) -> R<String> { jpeg_of(i, 1100) }
+pub fn jpeg(i: &egui::ColorImage) -> R<String> { jpeg_of(i, 800) }
 fn jpeg_of(i: &egui::ColorImage, most: u32) -> R<String> { Ok(base64::engine::general_purpose::STANDARD.encode(jpeg_bytes(i, most)?)) }
 pub fn jpeg_bytes(i: &egui::ColorImage, most: u32) -> R<Vec<u8>> {
     let rgb: Vec<u8> = i.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
@@ -1086,7 +1106,7 @@ mod t {
         // Falling over around its foot takes the hand along.
         let hand = e.scene.objects.iter().find(|o| o.name == "Hand").unwrap();
         assert!(hand.pos.distance(Vec3::new(2.5, 0.0, 0.0)) < 1e-3, "{}", hand.pos);
-        let v: Value = serde_json::from_str(&describe(&e)).unwrap();
+        let v: Value = serde_json::from_str(&describe(&e, "")).unwrap();
         assert_eq!(v["objects"][1]["position"], json!([0.0, 0.0, 2.5]));
         assert_eq!((&v["objects"][1]["attached_to"], &v["objects"][0]["keys"][1]["turn"][1], &v["lighting"]["time_of_day"]), (&json!("Arm"), &json!(90.0), &json!(20.0)));
         assert_eq!(v["objects"][2]["color"], "#FF0000");
@@ -1121,7 +1141,7 @@ mod t {
         assert_eq!(b.mods.len(), 1);
         assert!(b.mats.iter().all(|m| m.color[0] == 1.0 || b.mats.len() > 1));
         for o in &e.scene.objects { e.scene.eval(o).check(); }
-        assert!(describe(&e).contains("\"position\":[9.0,9.0,9.0]"), "{}", describe(&e));
+        assert!(describe(&e, "").contains("\"position\":[9.0,9.0,9.0]"), "{}", describe(&e, ""));
         e.undo();
         assert!(e.scene.objects.is_empty());
     }
@@ -1153,7 +1173,7 @@ mod t {
         let f = e.scene.objects[0].fx.clone().unwrap();
         assert_eq!((f.layers.len(), f.layers[0].rate, f.layers[0].look), (2, 90.0, crate::vfx::Look::Flame));
         assert_eq!(e.scene.objects[1].fx.as_ref().unwrap().layers[0].rate, 500.0);
-        assert!(e.vfx && describe(&e).contains("#2080FF"));
+        assert!(e.vfx && describe(&e, "").contains("#2080FF"));
         go(&mut e, json!([{ "op": "effect", "object": "Torch", "layers": [{ "name": "Embers", "gravity": 3 }] }])).unwrap();
         assert_eq!((e.scene.objects.len(), e.scene.objects[0].fx.as_ref().unwrap().layers[1].gravity, e.scene.objects[0].scale.x), (2, 3.0, 0.5));
         assert!(!e.frame().fx.is_empty() || e.fx_t == 0.0);

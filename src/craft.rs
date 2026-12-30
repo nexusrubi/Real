@@ -247,7 +247,9 @@ pub fn check(ed: &Editor, secs: f32) -> Value {
         let open = ef.values().filter(|f| f.len() == 1).count();
         // Flat things such as leaves and signs are open on purpose.
         let (lo, hi) = m.bounds();
-        if open > 0 && open * 4 < ef.len() && (hi - lo).min_element() > (hi - lo).max_element() * 0.02 { wrong.push(json!({ "object": o.name, "problem": format!("has holes: {open} open edges. Close them, or use Solidify if it is meant to be a thin shell") })); }
+        // So is land, which only shows its top.
+        let land = open > 0 && m.faces.iter().all(|f| m.face_normal(f).z > 0.05);
+        if open > 0 && !land && open * 4 < ef.len() && (hi - lo).min_element() > (hi - lo).max_element() * 0.02 { wrong.push(json!({ "object": o.name, "problem": format!("has holes: {open} open edges. Close them, or use Solidify if it is meant to be a thin shell") })); }
         if open == 0 && m.volume() < -1e-6 && o.scale.min_element() > 0.0 { wrong.push(json!({ "object": o.name, "problem": "is inside out. List face corners counter-clockwise as seen from outside" })); }
         let (isle, n) = m.islands();
         let many = n > 400;

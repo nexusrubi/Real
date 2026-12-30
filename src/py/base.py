@@ -71,6 +71,8 @@ class Random:
         a = int((a or 0) * (1 if isinstance(a, int) else 1000))
         self._s = (abs(a) * 7919 + 104729) % 2147483646 + 1
         for _ in range(4): self.random()
+    def getstate(self): return self._s
+    def setstate(self, s): self._s = s
     def random(self):
         self._s = self._s * 48271 % 2147483647
         return (self._s - 1) / 2147483646
@@ -101,7 +103,7 @@ class Random:
     def triangular(self, a=0.0, b=1.0, c=None): return a + (b - a) * (self.random() + self.random()) / 2
     def getrandbits(self, k): return int(self.random() * 2 ** k)
 _r = Random()
-seed, random, uniform, randint, randrange, choice, choices, shuffle, sample, gauss, normalvariate, triangular, getrandbits = _r.seed, _r.random, _r.uniform, _r.randint, _r.randrange, _r.choice, _r.choices, _r.shuffle, _r.sample, _r.gauss, _r.normalvariate, _r.triangular, _r.getrandbits
+seed, random, uniform, randint, randrange, choice, choices, shuffle, sample, gauss, normalvariate, triangular, getrandbits, getstate, setstate = _r.seed, _r.random, _r.uniform, _r.randint, _r.randrange, _r.choice, _r.choices, _r.shuffle, _r.sample, _r.gauss, _r.normalvariate, _r.triangular, _r.getrandbits, _r.getstate, _r.setstate
 ''')
 _module('functools', '''
 def reduce(f, l, *a):
@@ -346,6 +348,7 @@ _module('bmesh', SRC_bmesh)
 bpy = _module('bpy', SRC_bpy)
 _module('bpy.ops', SRC_bpy_ops)
 _module('real', SRC_real)
+if USE_KIT: _module('kit', SRC_kit); sys.modules['real'].kit = sys.modules['kit']
 _module('bpy_extras')
 _module('bpy_extras.object_utils', 'import bpy\ndef object_data_add(context, data, operator=None, name=None):\n    o = bpy.data.objects.new(name or data.name, data); bpy.context.collection.objects.link(o); return o')
 _module('numpy', 'raise ImportError("numpy isn\'t in Real. Use math, mathutils and lists")') if False else None

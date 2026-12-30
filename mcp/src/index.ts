@@ -2,7 +2,7 @@
 // The key is made by the app, 160 random bits, and picks the room the two meet in.
 import { learn, SKILLS } from "./skills";
 import { DurableObject } from "cloudflare:workers";
-import { INSTRUCTIONS, TOOLS } from "./tools";
+import { INSTRUCTIONS, ops, PYTHON, TOOLS } from "./tools";
 
 interface Env { ROOMS: DurableObjectNamespace<Room> }
 type Reply = { ok: boolean; text: string; image?: string };
@@ -87,7 +87,7 @@ export class Room extends DurableObject<Env> {
       case "tools/call": {
         const name = m.params?.name;
         // how_to is what this was called before, and connected AIs keep the old list for a while.
-        if (name === "skills" || name === "how_to") { const g = learn(m.params?.arguments?.names ?? m.params?.arguments?.topic); return ok({ content: [{ type: "text", text: g.text }], isError: !g.ok }); }
+        if (name === "skills" || name === "how_to") { const a = m.params?.arguments ?? {}; const g = Array.isArray(a.ops) && a.ops.length ? { ok: true, text: ops(a.ops.slice(0, 6).map(String)) } : learn(a.names ?? a.topic, a.example === true, { python: PYTHON }); return ok({ content: [{ type: "text", text: g.text }], isError: !g.ok }); }
         if (!TOOLS.some((t) => t.name === name)) return fail(m.id, -32602, `Unknown tool: ${name}`);
         const args = m.params?.arguments ?? {};
         const r = name === "add_reference" ? await this.reference(args, from) : await this.ask(name, args, from);

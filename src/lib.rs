@@ -1,5 +1,5 @@
 #![allow(clippy::too_many_arguments, float_literal_f32_fallback)]
-mod agent; mod anim; mod live; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers;
+mod agent; mod anim; mod live; mod buddy; mod py; mod proportions; mod camera; mod cmds; mod csg; mod editor; mod files; mod io; mod light; mod link; mod mesh; mod modifiers;
 mod motion; mod pycode; mod doll; mod ops; mod panels; mod prims; mod render; mod scene; mod screens; mod sfx; mod skin; mod drive; mod motor; mod rig; mod clips; mod tex; mod forge; mod craft; mod media; mod video; #[rustfmt::skip] mod aac_tables; mod sculpt; #[cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))] mod soft; mod sound; mod theme; mod timeline; mod vfx; mod viewport;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod mobile;
@@ -765,16 +765,35 @@ impl App {
             y -= q.height() + 8.0;
             ctx.request_repaint();
         }
-        if ed.live.on() && !ed.live.title.is_empty() {
+        if ed.buddy.on() || ed.live.on() && !ed.live.title.is_empty() {
             let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("live")));
-            let g = p.layout_no_wrap(format!("Building  {}", ed.live.title), font(13.0), TEXT);
-            let n = p.layout_no_wrap(format!("{} parts", ed.live.count), font(12.0), DIM);
+            let who = buddy::name(&ed.buddy.who);
+            let building = ed.live.on() && !ed.live.title.is_empty();
+            let g = p.layout_no_wrap(if building { format!("{who} builds  {}", ed.live.title) } else { format!("{who} is thinking") }, font(13.0), TEXT);
+            let n = p.layout_no_wrap(if ed.live.count > 0 { format!("{} parts", ed.live.count) } else { String::new() }, font(12.0), DIM);
             let q = Rect::from_center_size(pos2(r.center().x, r.top() + 30.0), vec2(g.size().x + n.size().x + 58.0, 32.0));
             p.add(cut(q, 9.0, BG, Stroke::new(1.0, Color32::from_rgb(64, 64, 70))));
             p.circle_filled(q.left_center() + vec2(16.0, 0.0), 3.0 + (now as f32 * 6.0).sin().abs(), HOT);
             let (a, b) = (q.left_center() + vec2(28.0, -g.size().y * 0.5), q.right_center() - vec2(n.size().x + 14.0, n.size().y * 0.5));
             p.galley(a, g, TEXT);
             p.galley(b, n, DIM);
+            if ed.buddy.on() {
+                // Ride along with it, or see the whole.
+                let on = ed.buddy.follow;
+                Area::new(Id::new("follow")).order(Order::Foreground).fixed_pos(q.right_top() + vec2(8.0, 0.0)).show(ctx, |ui| {
+                    let (f, s) = ui.allocate_exact_size(vec2(84.0, 32.0), Sense::click());
+                    ui.painter().add(cut(f, 9.0, if on { HOT } else { BG }, Stroke::new(1.0, Color32::from_rgb(64, 64, 70))));
+                    ui.painter().text(f.left_center() + vec2(19.0, 0.0), Align2::CENTER_CENTER, ph::VIDEO_CAMERA, font(15.0), TEXT);
+                    ui.painter().text(f.left_center() + vec2(33.0, 0.0), Align2::LEFT_CENTER, "Follow", font(13.0), TEXT);
+                    if s.on_hover_text("Fly along with the AI while it builds").clicked() { ed.buddy.follow = !on; if on { let l = &ed.scene.objects; if !l.is_empty() { ed.along = None; ed.frame_all(); } } }
+                });
+                if let Some(at) = ed.cam.project(ed.buddy.top(), glam::Vec2::new(r.width(), r.height())) {
+                    let at = r.min + vec2(at.x, at.y);
+                    let t = p.layout_no_wrap(who, font(12.0), TEXT);
+                    let q = Rect::from_center_size(at - vec2(0.0, 14.0), t.size() + vec2(18.0, 8.0));
+                    if r.contains_rect(q) { let c = buddy::color(&ed.buddy.who).map(|c| (c * 255.0) as u8); p.add(cut(q, 7.0, BG, Stroke::new(1.5, Color32::from_rgb(c[0], c[1], c[2])))); p.galley(q.min + vec2(9.0, 4.0), t, TEXT); }
+                }
+            }
         }
         // Busy
         if let Some((n, _)) = self.jobs.first() {
@@ -918,6 +937,7 @@ impl App {
                 self.media.reference(ctx, Some(q.id), name, move || if b.is_empty() { use base64::Engine; let d = d.unwrap_or_default(); base64::engine::general_purpose::STANDARD.decode(d.rsplit(',').next().unwrap_or("").trim()).map_err(|_| "data must be the file in base64".into()) } else { Ok(b) });
                 continue;
             }
+            if self.watching() { let e = &mut self.ed; e.buddy.hello(&q.from, now, &e.cam); }
             let had = self.ed.have();
             let r = if self.ed.modal.is_some() { Err("The user is in the middle of a move. Try again in a moment.".into()) } else { agent::guarded(&mut self.ed, &q.tool, &q.args) };
             if matches!(r, Ok(agent::Out::Look(_))) { self.away.done += 1; self.away.save = Some(std::time::SystemTime::now()); if self.watching() { self.ed.reveal(&had); } self.ed.say("AI changed the scene"); }
@@ -938,9 +958,10 @@ impl App {
         }
         let on = self.watching();
         live::ON.store(on, std::sync::atomic::Ordering::Relaxed);
-        if !on && self.ed.live.on() { self.ed.live.stop(); }
+        if !on { if self.ed.live.on() { self.ed.live.stop(); } self.ed.buddy.stop(); }
         for (id, ok, t, i) in self.media.poll(ctx, &mut self.ed) { self.reply(&id, ok, t, i); }
-        if on && self.ed.live.tick(now) { self.ed.keep_up(); }
+        if on && self.ed.live.tick(now) { if !self.ed.buddy.follow { self.ed.keep_up(); } self.ed.work_on(now); }
+        if on && self.ed.buddy.on() { let busy = self.media.busy() || self.ed.live.on(); let e = &mut self.ed; e.buddy.tick(now, busy, &mut e.cam); ctx.request_repaint(); }
         if self.ed.live.on() { ctx.request_repaint(); } else if on && self.media.busy() { ctx.request_repaint_after(std::time::Duration::from_millis(100)); }
         match (&mut self.ed.ride, &self.road, self.set.mute || self.away.on) {
             (Some(r), Some(d), false) => { let mut g = d.lock().unwrap(); let had = g.map_or(0.0, |n| n.knock); let mut n = r.sim.sound(); n.knock = n.knock.max(had); *g = Some(n); }

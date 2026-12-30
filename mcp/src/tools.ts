@@ -39,7 +39,7 @@ const layer = {
 
 const whole = (d: string) => ({ type: "integer", description: d });
 const yes = (d: string) => ({ type: "boolean", description: d });
-const TEXTURES = ["Brick", "Stone wall", "Cobblestone", "Concrete", "Asphalt", "Planks", "Wood", "Bark", "Grass", "Dirt", "Sand", "Snow", "Rock", "Marble", "Tiles", "Roof tiles", "Brushed metal", "Rusty metal", "Metal plates", "Fabric", "Leather", "Scales", "Fur", "Water", "Lava", "Camo"];
+const TEXTURES = ["Brick", "Stone wall", "Cobblestone", "Concrete", "Asphalt", "Planks", "Wood", "Bark", "Grass", "Dirt", "Sand", "Snow", "Rock", "Marble", "Tiles", "Roof tiles", "Brushed metal", "Rusty metal", "Metal plates", "Fabric", "Leather", "Scales", "Fur", "Water", "Lava", "Camo", "Plaster", "Stucco", "Siding", "White brick", "Concrete blocks", "Sandstone", "Limestone", "Granite", "Terrazzo", "Slate", "Pavement", "Herringbone brick", "Hexagon tiles", "Mosaic", "Checker tiles", "Subway tiles", "Parquet", "Dark wood", "Old planks", "Painted wood", "Plywood", "Bamboo", "Wicker", "Thatch", "Cork", "Birch", "Hedge", "Clover", "Autumn leaves", "Moss", "Mossy rock", "Mud", "Gravel", "Cracked earth", "Ice", "Obsidian", "Crystal", "Coral", "Gold", "Copper", "Steel", "Diamond plate", "Corrugated metal", "Grate", "Chain mail", "Carbon fiber", "Sci-fi panels", "Circuit", "Hazard stripes", "Rubber", "Solar panel", "Windows", "Linen", "Denim", "Knit", "Carpet", "Plaid", "Wallpaper", "Quilted leather", "Paper", "Cardboard", "Skin", "Snake skin", "Crocodile", "Zebra", "Tiger", "Leopard", "Giraffe", "Cow", "Feathers", "Honeycomb", "Night sky", "Clouds", "Slime", "Magma rock"];
 const EFFECTS = ["Fire", "Smoke", "Explosion", "Sparks", "Magic", "Portal", "Aura", "Fountain", "Rain", "Snow", "Fireflies", "Confetti"];
 const VIEWS = ["corner", "front", "right", "back corner", "back", "left", "top", "low"];
 /** One lump of the mesh engine. */
@@ -60,10 +60,17 @@ const section = { type: "object", required: ["at", "size"], additionalProperties
 const paint = {
   type: "object", required: ["kind"], additionalProperties: false,
   properties: {
-    kind: { type: "string", enum: ["Noise", "Grain", "Cells", "Cracks", "Bricks", "BrickTone", "Tiles", "TileTone", "Stripes", "Dots", "Speckle", "Weave", "Scales", "Rings", "Veins", "Fill"], description: "Noise is clouds. Grain is long fibres. Cells gives each stone its own tone and Cracks draws the gaps between them; Bricks and BrickTone, and Tiles and TileTone, pair up the same way with the same scale and seed." },
+    kind: { type: "string", enum: ["Noise", "Grain", "Cells", "Cracks", "Bricks", "BrickTone", "Tiles", "TileTone", "Stripes", "Dots", "Speckle", "Weave", "Scales", "Rings", "Veins", "Fill", "Hex", "HexTone", "Chevron", "ChevronTone", "Check"], description: "Noise is clouds. Grain is long fibres. Cells gives each stone its own tone and Cracks draws the gaps between them; Bricks and BrickTone, and Tiles and TileTone, pair up the same way with the same scale and seed." },
     color: str("Hex color."), scale: pair("Repeats across and up, 1 to 64."), opacity: num("0 to 1."), cover: num("0 to 1, how much of the surface it covers."), sharp: num("0 is a soft edge, 1 a hard one."), warp: num("0 to 1, how much it wobbles."), height: num("Lit as if raised above 0 or sunken below, about -2 to 2."), seed: whole("Another number gives another layout."),
   },
 };
+
+/** One line makes a finished part. Kept short: every connected AI pays for this on each message. */
+const KIT =
+  "import kit: finished, detailed parts in one line. If the import fails, the app is older than 1.1: use real, and tell the user to update. at is (x, y) or (x, y, z), turn in degrees, fronts face -Y. " +
+  "house(at, turn, width, depth, floors, wall='brick|stone|plaster|wood|concrete', roof='#hex', porch, chimneys), shop(at, turn, width, floors, wall, style=0-2, escape, tank), street(length, at, turn, lanes), street_lamp, bench, hydrant, bin, fence(points, height, 'iron|wood|picket', ground), hedge(a, b), " +
+  "tree(at, height, 'oak|birch|pine|palm|dead', 'green|dark|autumn|blossom', seed), rock(at, size, seed, moss=), grass((x0, y0, x1, y1), ground, count, height, keep, flowers=), terrain(size, ground, texture), path(points, width, ground), scatter(objects, area, count, ground, gap=), " +
+  "room((w, d, h), at, wall, floor), sofa(at, turn, length, color), chair, table(at, turn, (w, d, h), round=), shelf, books(at, length), lamp(at, height), plant, wheel(at, radius, width, turn), crate, barrel, well, copy(object, at, turn). ground is a height or your ground(x, y). Mix them with your own parts.";
 
 const step = {
   type: "object",
@@ -199,51 +206,39 @@ export const TOOLS = [
   {
     name: "get_scene",
     title: "Read the scene",
-    description: "List every object in the open Real project with its name, position, rotation, size, color, modifiers and face count.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "What is in the open project. With object, all about the objects with that name.",
+    inputSchema: { type: "object", properties: { object: nameOf("Only this one, in full.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "python",
     title: "Model with Python",
     description:
-      "The best way to build anything detailed: Blender's Python, run inside Real. bpy, bmesh, mathutils and math work as in Blender: meshes, curves, text, materials with Principled BSDF, all usual modifiers and operators, booleans, keyframes. A whole car, house or machine of hundreds of parts fits in one script, and the user watches it grow part by part.\n" +
-      "import real adds shaping tools that save most of the typing. They return ordinary Blender objects:\n" +
-      "real.mat('#7a1020', metallic, roughness, glow, alpha). Give it, or a hex color, as material below.\n" +
-      "Textures, from Real 1.0.10: real.mat('#ffffff', texture='Brick', repeat=1.35, along='X', vary=True). The color tints the preset, repeat is how many units one picture covers, along turns the grain, and vary gives each loose piece another part of it. Or base='#8d8878' and layers=[...] as in the texture op. Use them on every large surface.\n" +
-      "real.copies(name, object, places, materials), from Real 1.0.10: thousands of copies in one light mesh, for leaves, coins, grass, tiles. A place is (x, y, z), or ((x, y, z), degrees, scale, number of the material).\n" +
-      "real.loft(name, sections, material, mirror=True): a skin over cross sections, each a list of [x, y, z]. With mirror they are only the +X half from bottom middle to top middle. For bodies, hulls, wings, bottles, limbs.\n" +
-      "real.body(name, lines, material, along, across, creases, shape): the best start for a car, boat or helmet. One seamless smooth skin drawn with 6 to 9 guide lines, from the sill up to the roof. Each line runs from the middle of the front (x = 0) around the +X side to the middle of the back, all with the same number of points. creases are the numbers of lines that stay sharp, shape(p) can bulge it for fenders.\n" +
-      "s = real.on(body), then s.split(body, outline, side, name, gap, depth, material, sink): cuts a door, hood, tailgate or window out of the skin and gives it back as its own part that follows the same curve, with a real gap. Needs Real 1.0.9, like real.body.\n" +
-      "real.sheet(name, f, across, along, thickness, material): f(u, v) gives [x, y, z] for 0 to 1. For bent sheet metal, hoods, cloth, terrain. real.rib(t, start, end) is a soft step to press ribs and domes into it.\n" +
-      "real.sweep(name, path, profile, material, closed): profile is a radius, a function of 0 to 1 for tapering, or [right, up] points. For pipes, hoses, horns, rails, trims, gutters.\n" +
-      "real.lathe(name, [[radius, height], ...], material, at, axis): rims, tires, lamps, columns, knobs.\n" +
-      "real.plate(name, outline, thickness, axis, at, material, bevel, holes). Outlines are [x, y] for Z, [x, z] for Y, [y, z] for X. real.rect(w, h, radius, at), real.circle(r, at) and real.curve(points, steps, closed) draw them.\n" +
-      "real.cut(object, outline or object, axis, (from, to), at, material): a clean hole.\n" +
-      "s = real.on(body, ...) lays details onto a finished, curved surface: s.panel(outline, side, lift, sink, material, name) for lamps, windows, badges and hatches, s.seam(points, side, width, material) for door gaps, s.trim(points, side, radius, material) for raised strips, s.bolts(points, side, size, material), s.letters(text, at, side, size, material), s.at(u, v, side). side is '-Y' for the front with [x, z] points, '+X' or '-X' with [y, z], '+Z' with [x, y].\n" +
-      "real.box(name, size, at, material, bevel, turn), real.blob(name, size, at, material, power) for cushions, real.mirror(objects) for the other side, real.around(object, count, center, axis), real.join(name, objects), real.follow([(y, width), ...], y) for smooth widths and heights along a body, real.proportions('pickup')['size'] for real measurements.\n" +
-      "The reply has a picture, sizes, mistakes, what print wrote, and, once real.proportions was used, what differs from the real thing. To fix or add something, don't send the script again: give edit with the bits to replace in the last one, and it runs again in place of what it made. It has no files, network or packages, and stops after a minute.",
+      "The best way to build. Blender's Python inside Real: bpy, bmesh, mathutils, math, plus two modules that save most of the typing:\n" + KIT +
+      "\nimport real: shaping tools, each gives a Blender object. mat(hex, metallic, roughness, glow, alpha, texture=, repeat=), box(name, size, at, mat, bevel), plate(name, outline, thickness, axis, at, mat), lathe(name, [[r, h]...], mat, at, axis), sweep(name, path, radius or profile, mat), loft(name, sections, mat, mirror), sheet(name, f(u, v), nu, nv, thickness, mat), body(name, guide lines, mat) for cars and hulls, sculpt(name, shapes, mat) for living things, copies(name, object, places), on(object) for panels, seams, bolts and letters on a surface, join, mirror, around, lighting(time_of_day=, baseplate=). " +
+      "For arguments open skills with python first, unless the kit is enough.\n" +
+      "One script per model. The reply has a small picture and mistakes. To change something send edit with only the bits to replace, never the whole script again.",
     inputSchema: { type: "object", properties: { code: str("The whole script."), edit: { type: "array", minItems: 1, maxItems: 60, items: { type: "object", required: ["find", "replace"], additionalProperties: false, properties: { find: str("Text that is in the last script exactly once."), replace: str("What takes its place. To add parts, find a line and give it back with new lines after it.") } }, description: "Instead of code: changes to the last script." }, look: yes("Set false to skip the picture and check.") }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   },
   {
     name: "skills",
     title: "Open a skill",
-    description: `Skills teach you how a professional does one kind of work in Real: the order of work, real sizes, what makes it look good, mistakes to avoid and code that runs. Open the ones that fit before you start, several at once for bigger jobs: a game map takes map, city and lighting, a walking monster takes character, rigging and animation. They hold no ready-made models.\n${LIST}`,
-    inputSchema: { type: "object", properties: { names: { type: "array", minItems: 1, maxItems: 5, items: { type: "string", enum: [...SKILLS.keys()] }, description: "The skills to open. Leave it out for the list." } }, additionalProperties: false },
+    description: `Short guides on how professionals work: ${[...SKILLS.keys()].join(", ")}. Also python, the full reference of the real module. Open one, or two for a big job, and only when you need it. With ops you get the fields of build steps instead.`,
+    inputSchema: { type: "object", properties: { names: { type: "array", minItems: 1, maxItems: 3, items: { type: "string" }, description: "Leave it out for the list." }, ops: { type: "array", maxItems: 6, items: { type: "string" }, description: "Build ops, such as effect or rig." }, example: yes("Also a long worked example in code, about 4000 tokens.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "proportions",
     title: "Real measurements",
-    description: "Real measurements of cars, pickups, people, animals, furniture and buildings. With compare it measures what you built and says in plain words what is too long, too high or in the wrong place, such as a hood that is too long. Fix those first, since wrong proportions spoil everything on top.",
+    description: "Real measurements of cars, people, animals, furniture and buildings. With compare it says what in the scene is too long or too high.",
     inputSchema: { type: "object", required: ["thing"], properties: { thing: str("Such as pickup, sedan, sports car, suv, person, horse, chair or house."), compare: yes("Measure the scene against it.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "blueprint",
     title: "See a blueprint",
-    description: "Side, front, back side and top drawings to scale on a grid, without perspective, and the size and middle of every part. Shows what is off that a normal picture hides.",
+    description: "Drawings of the sides and top to scale with the size of every part. Only when proportions look off.",
     inputSchema: { type: "object", properties: { object: nameOf("Only this object.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
@@ -251,64 +246,59 @@ export const TOOLS = [
     name: "build",
     title: "Build",
     description:
-      "Add and change objects in Real. Give all the steps for one idea together: they run in order and undo as one. If a step fails, nothing is changed and the reply names the step. " +
-      "Model real meshes: one object can be extruded, scaled, inset, beveled and cut many times. The reply already holds a picture from two sides and lists floating parts and holes, so there is no need to ask for them. Send big batches: one detailed build is much faster than many small ones.",
-    inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array", minItems: 1, maxItems: 200, items: step }, look: yes("Set false to skip the picture and check, when more builds follow at once.") }, additionalProperties: false },
+      "Small changes, and what python has no words for: effects, rigs, lamps, cars. Steps run in order and undo as one. Ops: " + step.properties.op.enum.join(", ") + ". " +
+      "Most take object, name, position, rotation (degrees), size, color, metallic, roughness, glow, opacity. texture takes preset and repeat, light takes light, brightness, range, lighting takes time_of_day, effect takes preset and scale. " +
+      "Before using another op for the first time, ask skills for it with ops, which gives its fields.",
+    inputSchema: { type: "object", required: ["steps"], properties: { steps: { type: "array", minItems: 1, maxItems: 200, items: { type: "object", required: ["op"], properties: { op: { type: "string", enum: step.properties.op.enum } } } }, look: yes("Set false to skip the picture and check, when more builds follow at once.") }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   },
   {
     name: "screenshot",
     title: "See the 3D view",
-    description: "Take a picture of the 3D view. Choosing a view other than current moves the user's camera and frames the whole scene. Give time to freeze animations and particle effects at that moment.",
+    description: "A picture of what the user sees. Give time to stop animations and effects at that moment.",
     inputSchema: { type: "object", properties: { view: { type: "string", enum: ["current", "corner", "front", "back", "left", "right", "top"], default: "current" }, time: num("Seconds into the animation or effects, such as 0.3 for the peak of an explosion. Pauses them there.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "look_around",
     title: "Look from all sides",
-    description: "See the model from several sides in one picture, or from exactly where you like with from and at. The user's own view doesn't move. The best way to check your work.",
+    description: "Look at the scene from other sides, or from exactly where you like with from and at. The user's view doesn't move. python and build already answer with a picture, so use this only when you need another angle.",
     inputSchema: { type: "object", properties: { views: { type: "array", items: { type: "string", enum: VIEWS }, maxItems: 9, description: "Six useful sides by default. Give one for a bigger picture." }, object: nameOf("Fill the picture with this object."), from: vec("Where the camera stands. Give at too."), at: vec("What it looks at."), time: num("Seconds into the animation and effects.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "script",
     title: "Build with a script",
-    description:
-      "Run a short program that makes building steps, for anything with maths, repetition or thousands of parts: spiral stairs, coaster tracks, cities, gears, forests, choreography. The language is Rhai, close to JavaScript. " +
-      "Call step(#{ op: \"add\", shape: \"Cube\", position: [x, y, z] }) with exactly the fields a build step takes, up to 5000 times. Maps start with #{ and text can hold values as `Post ${i}`. " +
-      "There is let, if, while, loop, for i in 0..10, fn, arrays with push and len, and sin, cos, tan, sqrt, abs, floor, PI(), rad(degrees), deg(radians), lerp(a, b, t), rand(), rand(a, b), seed(n) and print. Angles for sin and cos are in radians. scene holds what get_scene gives. Functions can't see variables outside them and get copies of what they are given, so have them return what they make: parts += leg(0.2). " +
-      "Whole-number division drops the rest, so write 1.0 / 3. All steps run at the end, in order, and undo as one; if anything fails nothing changes. Put many repeated parts into one mesh, or use along and scatter, instead of thousands of objects.",
+    description: "Like build, but a short Rhai program calls step(#{ op: \"add\", ... }) up to 5000 times. python is usually better.",
     inputSchema: { type: "object", required: ["code"], properties: { code: str("The program."), look: yes("Set false to skip the picture and check in the reply.") }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   },
   {
     name: "check_model",
     title: "Check for mistakes",
-    description: "Measures the model and lists parts that float without touching anything, with the gap and the nearest part, and meshes with holes or turned inside out. Run it after building and fix what it finds, since small gaps are hard to see in pictures.",
+    description: "Lists parts that float and meshes with holes. python and build already do this.",
     inputSchema: none,
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "roblox_car",
     title: "Get the car's Roblox code",
-    description: "The Luau script that makes the car in the scene drive in Roblox: springs at every wheel, steering, a driver's seat, hood and doors that open, and a bumpy test track. Use the car op first. Give the user the whole script with these steps: export the car as GLB in Real, import it in Studio with Import 3D, put the script in a Script inside the model, press Play. The user can also save it themselves in Real under Export, LUAU. Needs Real 1.0.9.",
+    description: "The Luau script that makes the car in the scene drive in Roblox. Use the car op first. Give the user all of it: export the car as GLB, import it in Studio, put the script inside the model, press Play.",
     inputSchema: none,
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
   {
     name: "find_sounds",
     title: "Find real sounds",
-    description: "Searches real recordings by what they are, such as boots on gravel, metal gate or lion. Some are built in, many more come from free sound libraries. Use the titles in the sound tool.",
+    description: "Searches real recordings by plain words, such as boots on gravel. Use the titles in sound.",
     inputSchema: { type: "object", required: ["words"], properties: { words: str("One to three plain words.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: true },
   },
   {
     name: "sound",
     title: "Make a sound effect",
-    description:
-      "Make or change a sound effect from real recordings, one or several layered. Call find_sounds first. The user hears it, and the reply measures its loudness and tone over time so you can judge it. " +
-      "Give plays to put it into the animation, on the very moments the picture needs, such as each footfall that act reported. It is also heard in recorded videos.",
-    inputSchema: { type: "object", required: ["name"], properties: { name: str("The sound's name. An existing name changes that sound."), recording: str("The main recording, by title or by a few words for it."), layers: { type: "array", items: soundLayer, maxItems: 16 }, start: num("Seconds into the recording to begin."), speed: num("How fast the recording plays. Slower is deeper."), length: num("Seconds, up to 30."), volume: num("0 to 1."), room: num("0 to 1, how much echo is heard."), space: num("0 is a small room, 1 a huge hall or valley."), looped: yes("Runs on without a seam, for engines, rain and wind."), plays: { type: "array", items: { type: "number" }, maxItems: 200, description: "Seconds in the animation when it plays. An empty list takes it out." }, remove: yes("Delete the sound.") }, additionalProperties: false },
+    description: "Make or change a sound from real recordings, one or several layered. Call find_sounds first. plays puts it into the animation at those seconds. The fields of a layer: name, recording, start, speed, volume, muffle, reverse, remove, and more in skills sound.",
+    inputSchema: { type: "object", required: ["name"], properties: { name: str("The sound's name. An existing name changes that sound."), recording: str("The main recording, by title or by a few words for it."), layers: { type: "array", items: { type: "object", required: ["name"] }, maxItems: 16 }, start: num("Seconds into the recording to begin."), speed: num("How fast the recording plays. Slower is deeper."), length: num("Seconds, up to 30."), volume: num("0 to 1."), room: num("0 to 1, how much echo is heard."), space: num("0 is a small room, 1 a huge hall or valley."), looped: yes("Runs on without a seam, for engines, rain and wind."), plays: { type: "array", items: { type: "number" }, maxItems: 200, description: "Seconds in the animation when it plays. An empty list takes it out." }, remove: yes("Delete the sound.") }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
@@ -356,36 +346,42 @@ export const TOOLS = [
   },
 ];
 
+/** The fields of build steps, read out of the schema above. */
+export function ops(l: string[]): string {
+  const P = step.properties as Record<string, any>, all: string[] = P.op.enum, about = String(P.op.description);
+  const text = (v: any): string => [v.enum?.join("|"), v.type === "array" && v.items?.properties ? `list of {${Object.entries(v.items.properties).map(([k, x]) => `${k}: ${text(x)}`).join("; ")}}` : "", v.description ?? (v.enum ? "" : v.type)].filter(Boolean).join(". ");
+  const out = l.map((op) => {
+    if (!all.includes(op)) return `There is no op called ${op}. There are: ${all.join(", ")}.`;
+    const what = new RegExp(`(?:^|\\. )${op}: (.*?)(?=\\. [a-z]+: |$)`).exec(about)?.[1] ?? "";
+    const own = Object.entries(P).filter(([k, v]) => { const m = [...String(v.description ?? "").matchAll(/(?:^|\. )For ([a-z, ]+?)[:.]/g)]; return k !== "op" && (m.length ? m.some((x) => new RegExp(`\\b${op}\\b`).test(x[1])) : k === op || (op === "effect" && k === "layers")); });
+    return `${op}: ${what}\n${own.map(([k, v]) => `- ${k}: ${text(v)}`).join("\n")}`;
+  });
+  return out.join("\n\n");
+}
+/** The whole real module. Only for those who ask. */
+export const PYTHON = KIT + "\n\n" +
+"The best way to build anything detailed: Blender's Python, run inside Real. bpy, bmesh, mathutils and math work as in Blender: meshes, curves, text, materials with Principled BSDF, all usual modifiers and operators, booleans, keyframes. A whole car, house or machine of hundreds of parts fits in one script, and the user watches it grow part by part.\n" +
+      "import real adds shaping tools that save most of the typing. They return ordinary Blender objects:\n" +
+      "real.mat('#7a1020', metallic, roughness, glow, alpha). Give it, or a hex color, as material below.\n" +
+      "Textures, from Real 1.0.10: real.mat('#ffffff', texture='Brick', repeat=1.35, along='X', vary=True). The color tints the preset, repeat is how many units one picture covers, along turns the grain, and vary gives each loose piece another part of it. Or base='#8d8878' and layers=[...] as in the texture op. Use them on every large surface.\n" +
+      "real.copies(name, object, places, materials), from Real 1.0.10: thousands of copies in one light mesh, for leaves, coins, grass, tiles. A place is (x, y, z), or ((x, y, z), degrees, scale, number of the material).\n" +
+      "real.loft(name, sections, material, mirror=True): a skin over cross sections, each a list of [x, y, z]. With mirror they are only the +X half from bottom middle to top middle. For bodies, hulls, wings, bottles, limbs.\n" +
+      "real.body(name, lines, material, along, across, creases, shape): the best start for a car, boat or helmet. One seamless smooth skin drawn with 6 to 9 guide lines, from the sill up to the roof. Each line runs from the middle of the front (x = 0) around the +X side to the middle of the back, all with the same number of points. creases are the numbers of lines that stay sharp, shape(p) can bulge it for fenders.\n" +
+      "s = real.on(body), then s.split(body, outline, side, name, gap, depth, material, sink): cuts a door, hood, tailgate or window out of the skin and gives it back as its own part that follows the same curve, with a real gap. Needs Real 1.0.9, like real.body.\n" +
+      "real.sheet(name, f, across, along, thickness, material): f(u, v) gives [x, y, z] for 0 to 1. For bent sheet metal, hoods, cloth, terrain. real.rib(t, start, end) is a soft step to press ribs and domes into it.\n" +
+      "real.sweep(name, path, profile, material, closed): profile is a radius, a function of 0 to 1 for tapering, or [right, up] points. For pipes, hoses, horns, rails, trims, gutters.\n" +
+      "real.lathe(name, [[radius, height], ...], material, at, axis): rims, tires, lamps, columns, knobs.\n" +
+      "real.plate(name, outline, thickness, axis, at, material, bevel, holes). Outlines are [x, y] for Z, [x, z] for Y, [y, z] for X. real.rect(w, h, radius, at), real.circle(r, at) and real.curve(points, steps, closed) draw them.\n" +
+      "real.cut(object, outline or object, axis, (from, to), at, material): a clean hole.\n" +
+      "s = real.on(body, ...) lays details onto a finished, curved surface: s.panel(outline, side, lift, sink, material, name) for lamps, windows, badges and hatches, s.seam(points, side, width, material) for door gaps, s.trim(points, side, radius, material) for raised strips, s.bolts(points, side, size, material), s.letters(text, at, side, size, material), s.at(u, v, side). side is '-Y' for the front with [x, z] points, '+X' or '-X' with [y, z], '+Z' with [x, y].\n" +
+      "real.box(name, size, at, material, bevel, turn), real.blob(name, size, at, material, power) for cushions, real.mirror(objects) for the other side, real.around(object, count, center, axis), real.join(name, objects), real.follow([(y, width), ...], y) for smooth widths and heights along a body, real.proportions('pickup')['size'] for real measurements.\n" +
+      "The reply has a picture, sizes, mistakes, what print wrote, and, once real.proportions was used, what differs from the real thing. To fix or add something, don't send the script again: give edit with the bits to replace in the last one, and it runs again in place of what it made. It has no files, network or packages, and stops after a minute.";
+
+// Every word here is sent again with every message of every chat, so it stays short.
 export const INSTRUCTIONS =
-  "Real is a 3D modeling app running on the user's computer. Z is up, the front faces -Y, and right is +X. The floor is at z = 0, and positions are object centers, so a 2-unit cube resting on the floor sits at z = 1. " +
-  "Call get_scene before changing an existing scene. " +
-  `There are skills for ${[...SKILLS.keys()].join(", ")}. Open the ones that fit before you start, and review before you say you are done.\\n\\n` +
-  "Build like a skilled 3D modeler. Do not assemble things out of stacked primitives such as cubes, spheres and cylinders. That looks crude, and users have asked for real modeling. Instead:\n" +
-  "0. Before anything bigger than a single simple shape, open the skills that fit with the skills tool, such as map and city, or character, rigging and animation. For anything detailed, get its proportions, and write it in python in one or two long scripts. Build it the way the real one is built, from the inside out: what carries it, what moves it, what people sit on or use, then the skin, then everything fixed to the skin. Aim for 150 to 400 parts on a vehicle or machine: panels with gaps, stepped frames, lamps with lenses inside, vents with blades, bolts, handles, hoses, labels. Never stop at the outer shape.\n" +
-  "1. Plan the silhouette, real proportions and separate parts first. Compare with proportions as soon as the body stands and fix that before adding detail.\n" +
-  "2. With build steps, make each part a real mesh: sculpt for anything alive or natural, loft for bodies that change shape along their length, outline for anything with a drawn shape, lathe for anything round, sweep and pipe for what follows a path, and mesh for custom forms. \n" +
-  "3. Shape it with faces: extrude, then scale the new end (far_only) to taper, and repeat to grow necks, legs, roofs and blades. Inset then extrude inward for windows, panels and sockets.\n" +
-  "4. Cut openings with boolean, and round hard edges with a small Bevel modifier. Use Subsurf for organic forms, Mirror for symmetry, Array for repeats and Solidify for thin shells.\n" +
-  "5. Add the small details that sell it: trims, seams, frames, bolts and thickness on edges, and use texture for brick, wood, stone, metal, fabric and ground instead of flat color.\n" +
-  "6. Every python, build and script answers with a picture and a list of mistakes. Fix what looks wrong: gaps, wrong scale, flat or blocky areas, missing detail. Do at least two rounds.\n" +
-  "Work fast by planning first and then sending a lot at once: the whole model in one large script, then one or two large rounds of detail sent as edits to it. Don't build part by part with a look after each. Fewer calls, more in each, and never less detail.\n" +
-  "For animals, people and creatures, make the whole body as one sculpt of 25 to 80 shapes: ribcage, belly, hips, neck, skull, muzzle, jaw, cheeks, brow, ears with a Cut inside, and for each leg the thigh or shoulder, lower leg, foot and toes, bent where the real animal bends. Study real anatomy and proportions, turn the head and stagger the legs so it isn't stiff, color it with shape colors and Paint, and give it fur if it has any. Make eyes as separate glossy balls set into sockets with a pupil and a small highlight, and add claws, nose, whiskers and teeth. Then rig it and use act, so it walks on real legs.\n" +
-  "If the user or the scene has a reference, call see_reference first and compare your pictures with it.\n" +
-  "Use add only for something that really is a plain primitive, or as a cutter for boolean.\n\n" +
-  "For fire, smoke, magic, weather, explosions and other VFX, use the effect op. Never model them out of meshes. Work like a VFX artist:\n" +
-  "1. Start from the closest preset, then change its layers by name to fit the idea. Presets are about 1 to 3 units across, so set scale to match the scene.\n" +
-  "2. Stack layers with different jobs: a bright glowing core, a softer body, fast stretched sparks and slow smoke without glow.\n" +
-  "3. Change size, color and opacity over life. Hot things go from pale to saturated to dark, and everything should fade out.\n" +
-  "4. Effects point up. Use rotation to aim them, and position to put them at the source, such as the tip of a torch.\n" +
-  "5. Take screenshots at several times, such as 0.1, 0.4 and 1, because one moment says little about an effect. After the last picture, run any build step or tell the user to press play.\n" +
-  "get_scene lists every effect with all its layers and settings.\n\n" +
-  "To animate, work like a character animator:\n" +
-  "1. Build moving parts as separate objects. Attach each to the part it hangs from, hand to forearm to upper arm to torso, and give it a joint where it really bends. Moving a part carries everything attached to it.\n" +
-  "2. Send all the parts' keys in one build. Start loops and end them on the same pose, so they repeat without a jump.\n" +
-  "3. Block the main poses first, then add anticipation before big moves, overshoot after them, and offset the timing of arms, head and tail by a few hundredths of a second so nothing moves in lockstep.\n" +
-  "4. Pick easing on purpose: Sine for living things, Quad In for falling, Back or Elastic Out for snappy arrivals, Bounce Out for landing, Linear for wheels and machines.\n" +
-  "5. Keep feet on the floor and weight believable. Take screenshots at several times from the side and front, then fix the poses.\n" +
-  "6. Use motion for simple loops and arrivals, and follow for anything that travels: trains, cars, birds, cameras' subjects. Then record_video and watch it, since stills hide bad timing.\n" +
-  "7. A vehicle with wheels gets the car op once it is built, then drive for a test. Never animate its wheels or bounce by hand. Film it with chase set to its body, once from the front corner and once low and close to a front wheel to see the springs work. Offer the user its Roblox code.\n\n" +
-  "For sound, call find_sounds for real recordings and layer what really makes the noise: a hit is the strike, the body ringing and bits falling; a car is the engine, the tyres and the wind. Keep some unevenness, a little room, and small things quiet. Never make beeps or 8-bit tones. Play sounds on the very moment something lands; act tells you when feet do.\n\n" +
-  "For mood, use lighting for the time of day and light for lamps, torches, screens and spotlights. Up to 8 lights are drawn at once.";
+  "Real is a 3D modeling app on the user's device. Z is up, the front faces -Y, right is +X, the floor is z = 0. " +
+  "The user pays for every word and picture, so work in few calls: plan silently, write one python script, look at the picture it answers with, fix real mistakes with one edit, then stop and say in a sentence or two what you made. Don't explain plans, don't repeat code in the chat, don't take extra pictures, and open a skill only when you don't know how. More rounds only if the user asks. " +
+  "Use the kit for everything it has, and your own shaping for the main thing the user asked for. " +
+  "Quality comes from the right proportions, separate parts with gaps, trims, beveled edges and textures on large surfaces, not from stacked cubes. " +
+  "Fire, smoke and magic: the effect op. Living things: real.sculpt, then rig and act. Vehicles: real.body and kit.wheel, then the car op. " +
+  "If the scene isn't empty and the user means something in it, call get_scene first. If they gave a reference, call see_reference first.";

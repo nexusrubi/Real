@@ -18,6 +18,11 @@ assert.ok(!r.isError && r.content[0].text.includes("wheelbase") && r.content[0].
 r = await c.callTool({ name: "skills", arguments: {} });
 const folders = readdirSync(new URL("skills", import.meta.url));
 assert.ok(folders.length > 20 && folders.every((n) => r.content[0].text.includes(`${n}: `)), "every skill is listed");
+assert.ok(JSON.stringify((await c.listTools()).tools).length + c.getInstructions().length < 19000, "what every AI pays for on each message stays small");
+r = await c.callTool({ name: "skills", arguments: { ops: ["effect", "rig"] } });
+assert.ok(r.content[0].text.includes("rate: Particles") && r.content[0].text.includes("- bones:"));
+assert.ok((await c.callTool({ name: "skills", arguments: { names: ["python"] } })).content[0].text.includes("real.loft"));
+assert.ok(!(await c.callTool({ name: "skills", arguments: { names: ["prop"] } })).content[0].text.includes("```") && (await c.callTool({ name: "skills", arguments: { names: ["prop"], example: true } })).content[0].text.includes("```"));
 for (const n of folders) { const x = await c.callTool({ name: "skills", arguments: { names: [n] } }); assert.ok(!x.isError && x.content[0].text.length > 500, n); }
 assert.ok((await c.callTool({ name: "skills", arguments: { names: ["nope"] } })).isError);
 // AIs that connected earlier still know it by this name.
