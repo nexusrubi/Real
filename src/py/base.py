@@ -348,7 +348,10 @@ _module('bmesh', SRC_bmesh)
 bpy = _module('bpy', SRC_bpy)
 _module('bpy.ops', SRC_bpy_ops)
 _module('real', SRC_real)
-if USE_KIT: _module('kit', SRC_kit); sys.modules['real'].kit = sys.modules['kit']
+if USE_PARTS:
+    P_ = _module('parts', SRC_parts); P_ = sys.modules['parts']
+    for n_ in ('make', 'headlight', 'taillight', 'grille', 'pocket', 'arch', 'seat', 'cabin', 'dashboard', 'steering_wheel', 'copy', 'THINGS'): setattr(sys.modules['real'], n_, getattr(P_, n_))
+    sys.modules['real'].spread = P_.scatter
 _module('bpy_extras')
 _module('bpy_extras.object_utils', 'import bpy\ndef object_data_add(context, data, operator=None, name=None):\n    o = bpy.data.objects.new(name or data.name, data); bpy.context.collection.objects.link(o); return o')
 _module('numpy', 'raise ImportError("numpy isn\'t in Real. Use math, mathutils and lists")') if False else None

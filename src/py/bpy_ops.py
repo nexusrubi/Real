@@ -193,15 +193,17 @@ def join():
     a = context._active; l = [o for o in context.selected_objects if o is not a and o.type in ('MESH', 'CURVE', 'FONT')]
     if a is None: raise RuntimeError('join needs an active object')
     if not isinstance(a.data, bpy.Mesh): _bake(a, a._bm())
-    b = a.data._b(); i = a.matrix_world.inverted_safe()
+    i = a.matrix_world.inverted_safe(); flat = lambda m: [float(x) for r in m for x in r]; parts = [{'mesh': a.data._raw(), 'm': flat(Matrix.Identity(4)), 'at': []}]
     for o in l:
         # Blender drops the modifiers of the others. Here their result is kept, so nothing goes missing.
-        c = o._evaluated_bm(); m = i @ o.matrix_world; c.transform(m); f = c._flat(); at = {}
-        if m.is_negative: f['f'] = [x[::-1] for x in f['f']]; f.pop('uv', None)
-        for k, x in enumerate(o.data.materials):
-            if x not in a.data.materials: a.data.materials.append(x)
-            at[k] = next(q for q, y in enumerate(a.data.materials) if y is x)
-        f['m'] = [at.get(q, 0) for q in f['m']]; b._read(f); data.objects.remove(o)
+        at = []
+        for x in o.data.materials:
+            q = next((q for q, y in enumerate(a.data.materials) if y is x), None)
+            if q is None: a.data.materials.append(x); q = len(a.data.materials) - 1
+            at.append(q)
+        parts.append({'mesh': o.data._raw() if isinstance(o.data, bpy.Mesh) and not len(o.modifiers) else o._evaluated_bm()._flat(), 'm': flat(i @ o.matrix_world), 'at': at or [0]})
+    a.data._keep(_real.call('gather', {'parts': parts}))
+    for o in l: data.objects.remove(o)
 @_op('object')
 def duplicate(linked=False, mode='TRANSLATION'):
     was = context.selected_objects; new = {}

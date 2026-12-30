@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 pub const SIZE: usize = 1024;
 pub const MAX_LAYERS: usize = 16;
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub enum Kind { /** Clouds. */ Noise, /** Long fibres. */ Grain, /** Each cell one tone. */ Cells, /** The lines between cells. */ Cracks, /** The gaps of offset blocks. */ Bricks, /** Each offset block one tone. */ BrickTone, /** The gaps of a square grid. */ Tiles, TileTone, Stripes, Dots, /** Fine specks. */ Speckle, /** Over and under threads. */ Weave, /** Overlapping rounded rows: roofs, fish, dragons. */ Scales, /** Growth rings, stretched along the plank. */ Rings, /** Ridges like marble veins. */ Veins, Fill, /** The gaps of six-sided cells. */ Hex, /** Each six-sided cell one tone. */ HexTone, /** The gaps of boards laid in arrows. */ Chevron, /** Each of those boards one tone. */ ChevronTone, /** Every other square. */ Check }
+pub enum Kind { /** Clouds. */ Noise, /** Long fibres. */ Grain, /** Each cell one tone. */ Cells, /** The lines between cells. */ Cracks, /** The gaps of offset blocks. */ Bricks, /** Each offset block one tone. */ BrickTone, /** The gaps of a square grid. */ Tiles, TileTone, Stripes, Dots, /** Fine specks. */ Speckle, /** Over and under threads. */ Weave, /** Overlapping rounded rows: roofs, fish, dragons. */ Scales, /** Growth rings, stretched along the plank. */ Rings, /** Ridges like marble veins. */ Veins, Fill, /** The gaps of six-sided cells. */ Hex, /** Each six-sided cell one tone. */ HexTone, /** The gaps of boards laid in arrows. */ Chevron, /** Each of those boards one tone. */ ChevronTone, /** Every other square. */ Check, /** Thin scrapes, mostly level. */ Scratch }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Layer {
@@ -136,46 +136,64 @@ fn mask(l: &Layer, u: f32, v: f32) -> f32 {
             if l.kind == Kind::ChevronTone { cut(id) } else { 1.0 - step(l.cover * 0.12, l.cover * 0.12 + soft * 0.12, d) }
         }
         Kind::Check => if ((u * kx).floor() + (v * ky).floor()).rem_euclid(2.0) < 1.0 { 1.0 } else { 0.0 },
+        Kind::Scratch => {
+            let (x, y) = (u * kx, v * ky); let (i, j) = (x.floor() as i32, y.floor() as i32); let mut m = 0.0f32;
+            for dj in -1..=1 { for di in -1..=1 {
+                let c = ((i + di).rem_euclid(kx as i32), (j + dj).rem_euclid(ky as i32));
+                let q = h(c.0, c.1, s + 2); if q > l.cover { continue; }
+                let (a, b) = ((h(c.0, c.1, s + 3) - 0.5) * 1.3 + if h(c.0, c.1, s + 4) > 0.86 { 1.4 } else { 0.0 }, 0.25 + 0.7 * h(c.0, c.1, s + 6));
+                let (dx, dy) = (x - (i + di) as f32 - h(c.0, c.1, s + 7), y - (j + dj) as f32 - h(c.0, c.1, s + 8));
+                let (t, w) = (dx * a.cos() + dy * a.sin(), dy * a.cos() - dx * a.sin());
+                let e = 1.0 - (t.abs() / b).min(1.0);
+                m = m.max(e.sqrt() * (1.0 - step(0.004, 0.012 + soft * 0.05, w.abs())) * (0.35 + 0.65 * h(c.0, c.1, s + 10)));
+            } }
+            m
+        }
         Kind::Veins => { let w = fbm(u, v, kx, ky, s); 1.0 - step(0.0, 0.02 + l.cover * 0.12 * (1.2 - l.sharp), (w - 0.5).abs()) }
     }.clamp(0.0, 1.0)
 }
-fn rgb(s: &str) -> Vec3 { let n = u32::from_str_radix(s.trim().trim_start_matches('#'), 16).unwrap_or(0x808080); Vec3::new((n >> 16 & 255) as f32, (n >> 8 & 255) as f32, (n & 255) as f32) / 255.0 }
+fn rgb(s: &str) -> Vec3 { let s = s.trim().trim_start_matches('#'); let n = u32::from_str_radix(s.get(..6).unwrap_or(s), 16).unwrap_or(0x808080); Vec3::new((n >> 16 & 255) as f32, (n >> 8 & 255) as f32, (n & 255) as f32) / 255.0 }
 
 impl Texture {
     pub fn check(&mut self) -> Result<(), String> {
-        for c in std::iter::once(&self.base).chain(self.layers.iter().map(|l| &l.color)) { let k = c.trim_start_matches('#'); if k.len() != 6 || !k.chars().all(|c| c.is_ascii_hexdigit()) { return Err(format!("color must look like #C0392B, not {c}")); } }
+        // The base may end in two more digits for how solid it is: 00 leaves only what the layers paint, as a decal does.
+        for (i, c) in std::iter::once(&self.base).chain(self.layers.iter().map(|l| &l.color)).enumerate() { let k = c.trim_start_matches('#'); if (k.len() != 6 && !(i == 0 && k.len() == 8)) || !k.chars().all(|c| c.is_ascii_hexdigit()) { return Err(format!("color must look like #C0392B, not {c}")); } }
         if self.layers.len() > MAX_LAYERS { return Err(format!("a texture can have {MAX_LAYERS} layers at most")); }
         let f = |v: &mut f32, a: f32, b: f32| *v = if v.is_finite() { v.clamp(a, b) } else { a };
         f(&mut self.roughness, 0.0, 1.0); f(&mut self.metallic, 0.0, 1.0); f(&mut self.size, 0.01, 1e4);
         for l in &mut self.layers { for k in &mut l.scale { f(k, 1.0, 128.0); } f(&mut l.opacity, 0.0, 1.0); f(&mut l.cover, 0.0, 1.0); f(&mut l.sharp, 0.0, 1.0); f(&mut l.warp, 0.0, 4.0); f(&mut l.height, -4.0, 4.0); }
         Ok(())
     }
-    /// The finished picture as a JPEG.
+    fn solid(&self) -> f32 { self.base.trim_start_matches('#').get(6..8).and_then(|s| u8::from_str_radix(s, 16).ok()).map_or(1.0, |a| a as f32 / 255.0) }
+    /// The finished picture as a JPEG, or as a PNG where parts of it can be seen through.
     pub fn draw(&self) -> Vec<u8> {
         let n = SIZE;
         let base = rgb(&self.base).powf(2.2);
         let l: Vec<(&Layer, Vec3)> = self.layers.iter().map(|l| (l, rgb(&l.color).powf(2.2))).collect();
         let cpu = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8);
-        let rows: Vec<(Vec3, f32)> = std::thread::scope(|s| (0..cpu).map(|c| { let l = &l; s.spawn(move || {
+        let clear = self.solid();
+        let rows: Vec<(Vec3, f32, f32)> = std::thread::scope(|s| (0..cpu).map(|c| { let l = &l; s.spawn(move || {
             let mut o = Vec::with_capacity(n * n / cpu + n);
             for y in n * c / cpu..n * (c + 1) / cpu { for x in 0..n {
                 let (u, v) = (x as f32 / n as f32, 1.0 - y as f32 / n as f32);
-                let (mut k, mut z) = (base, 0.0);
-                for (l, c) in l { let m = mask(l, u, v); k = k.lerp(*c, m * l.opacity); z += m * l.height; }
-                o.push((k, z));
+                let (mut k, mut z, mut a) = (base, 0.0, clear);
+                for (l, c) in l { let m = mask(l, u, v); let o = m * l.opacity; let b = o + a * (1.0 - o); if b > 1e-4 { k = k.lerp(*c, o / b); } a = b; z += m * l.height; }
+                o.push((k, z, a));
             } }
             o
         }) }).collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect());
         let at = |x: usize, y: usize| rows[(y % n) * n + x % n].1;
-        let mut im = image::RgbImage::new(n as u32, n as u32);
+        let mut im = image::RgbaImage::new(n as u32, n as u32);
         for y in 0..n { for x in 0..n {
             // Lit from the upper left, as pictures of real walls and floors usually are.
             let (dx, dy) = (at(x + 1, y) - at(x + n - 1, y), at(x, y + 1) - at(x, y + n - 1));
             let k = (1.0 + (dx + dy) * 1.6).clamp(0.35, 1.7);
             let c = (rows[y * n + x].0 * k).clamp(Vec3::ZERO, Vec3::ONE).powf(1.0 / 2.2) * 255.0;
-            im.put_pixel(x as u32, y as u32, image::Rgb([c.x as u8, c.y as u8, c.z as u8]));
+            im.put_pixel(x as u32, y as u32, image::Rgba([c.x as u8, c.y as u8, c.z as u8, (rows[y * n + x].2 * 255.0) as u8]));
         } }
         let mut b = vec![];
+        if clear < 1.0 { let _ = im.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png); return b; }
+        let im = image::DynamicImage::ImageRgba8(im).to_rgb8();
         let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut b, 88).encode_image(&im);
         b
     }
@@ -303,7 +321,7 @@ pub fn shared(label: &str, t: &Texture, have: impl Iterator<Item = std::sync::Ar
 /// A texture asked for on one material of a mesh.
 #[derive(Clone, PartialEq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Want { pub preset: Option<String>, #[serde(default)] pub paint: Vec<Layer>, pub base: Option<String>, pub repeat: Option<f32>, /** The direction boards, grain and rows of brick run up along. */ pub along: Option<usize>, /** Every loose piece gets a part of the picture of its own. */ #[serde(default)] pub vary: bool }
+pub struct Want { pub preset: Option<String>, #[serde(default)] pub paint: Vec<Layer>, pub base: Option<String>, pub repeat: Option<f32>, /** The direction boards, grain and rows of brick run up along. */ pub along: Option<usize>, /** One picture over the whole object, from its bottom left corner to its top right one. */ #[serde(default)] pub fit: bool, /** Every loose piece gets a part of the picture of its own. */ #[serde(default)] pub vary: bool }
 impl Want {
     pub fn texture(&self) -> Result<Texture, String> {
         let mut t = match &self.preset { Some(p) => preset(p).ok_or_else(|| format!("there is no texture called \"{p}\". There are: {}", PRESETS.join(", ")))?, None => Texture::default() };
@@ -319,6 +337,7 @@ impl Want {
         let mut root: Vec<u32> = if self.vary { (0..m.pos.len() as u32).collect() } else { vec![] };
         fn top(r: &mut [u32], mut i: u32) -> u32 { while r[i as usize] != i { r[i as usize] = r[r[i as usize] as usize]; i = r[i as usize]; } i }
         if self.vary { for f in &m.faces { for w in f.v.windows(2) { let (a, b) = (top(&mut root, w[0]), top(&mut root, w[1])); root[a.max(b) as usize] = a.min(b); } } }
+        let (lo, hi) = m.bounds(); let (lo, hi) = (lo * k, hi * k);
         for i in 0..m.faces.len() {
             if m.faces[i].mat != mat { continue; }
             let n = (m.face_normal(&m.faces[i]) / k).normalize_or_zero(); let a = n.abs();
@@ -327,6 +346,11 @@ impl Want {
             let up = match self.along { Some(u) if u != side => u, Some(_) => (side + 1) % 3, None => if side == 2 { 1 } else { 2 } };
             let (u, s) = (Vec3::AXES[up], Vec3::AXES[side] * n[side].signum()); let r = u.cross(s);
             let off = if self.vary { let t = top(&mut root, m.faces[i].v[0]) as i32; Vec2::new(h(t, 1, 5), h(t, 2, 5)) } else { Vec2::splat(0.5) };
+            if self.fit {
+                let part = |p: Vec3, a: Vec3| { let (l, h) = (lo.dot(a), hi.dot(a)); let (l, h) = (l.min(h), l.max(h)); (p.dot(a) - l) / (h - l).max(1e-6) };
+                m.faces[i].uv = m.faces[i].v.iter().map(|v| { let p = m.pos[*v as usize] * k; Vec2::new(part(p, r), part(p, u)) * 0.998 + 0.001 }).collect();
+                continue;
+            }
             let uv = m.faces[i].v.iter().map(|v| { let p = m.pos[*v as usize] * k; Vec2::new(p.dot(r), p.dot(u)) / size + off }).collect();
             m.faces[i].uv = uv;
         }

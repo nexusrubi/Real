@@ -4,10 +4,29 @@ use egui::{Key, KeyboardShortcut, Modifiers};
 use egui_phosphor::regular as ph;
 use glam::Vec2;
 
+/// Finished things: name, picture, what real.make gets, and half their width.
+pub const MAKES: [(&str, &str, &str, f32); 16] = [
+    ("Sedan", ph::CAR, "'sedan'", 1.2),
+    ("Sports car", ph::CAR_PROFILE, "'sports', color='#d8a90f', rim='#1f2022'", 1.2),
+    ("SUV", ph::JEEP, "'suv', color='#2f4a3a'", 1.3),
+    ("Off-roader", ph::JEEP, "'offroad', color='#c9a227', rim='#2b2d30'", 1.3),
+    ("Pickup", ph::TRUCK, "'pickup', color='#1f3f66'", 1.3),
+    ("Van", ph::VAN, "'van', color='#e2e4e6'", 1.3),
+    ("Wheel", ph::TIRE, "'wheel'", 0.3),
+    ("Car interior", ph::SEATBELT, "'cabin'", 0.9),
+    ("House", ph::HOUSE, "'house'", 5.0),
+    ("Shop", ph::STOREFRONT, "'shop'", 4.0),
+    ("Oak tree", ph::TREE, "'tree'", 2.5),
+    ("Room", ph::DOOR, "'room'", 3.0),
+    ("Sofa", ph::COUCH, "'sofa'", 1.3),
+    ("Table", ph::TABLE, "'table'", 0.9),
+    ("Chair", ph::CHAIR, "'chair'", 0.4),
+    ("Shelf", ph::BOOKS, "'shelf'", 0.7),
+];
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum C {
     New, Open, Save, SaveAs, Import, Export, Menu, Undo, Redo, Search, AddMenu, Fps, Sound, Music, Link, Python, Keys, Vfx, Effect(u8), FxPlay, Anim, AddKey, Attach, Detach, Record, Sfx, AddRef, VideoMove, Refs, Lamp(bool), Base, Shadows, Lighting,
-    Add(Prim), Text, Dup, Delete, DelV, DelE, DelF, Dissolve, DissolveFlat, Join, SepLoose, Separate, Hide, Unhide, Apply, ApplyMods, OriginCenter, OriginCursor, CursorSel, CursorZero,
+    Add(Prim), Make(u8), Text, Dup, Delete, DelV, DelE, DelF, Dissolve, DissolveFlat, Join, SepLoose, Separate, Hide, Unhide, Apply, ApplyMods, OriginCenter, OriginCursor, CursorSel, CursorZero,
     Smooth, Flat, Sub, Union, Inter, AddMod(u8), Tab, Sculpt, ObjMode, SV, SE, SF, All, None, Invert, Grow, Shrink, Linked, Bounds, NonManifold, BoxSel,
     Move, Rotate, Scale, Extrude, ExtrudeEach, Inset, Bevel, BevelV, Loop, Knife, Subdivide, Bridge, Fill, GridFill, FillHoles, Connect, MergeC, MergeF, MergeL, MergeAll, MergeD, Split, Tri, Quads, Poke, FlipN, RecalcN, Fatten, SmoothV, ToSphere, Random, Spin, Slice,
     Remesh, UvSmart, UvBox, UvView, UvCyl, UvSphere, UvWin,
@@ -39,6 +58,7 @@ pub fn table() -> &'static [Cmd] {
         add(C::Keys, "Keyboard shortcuts", ph::KEYBOARD, "Edit", ANY, Some((n, K::F1)));
         for p in Prim::ALL { add(C::Add(p), p.name(), prim_icon(p), "Add", ANY, None); }
         add(C::Text, "Text", ph::TEXT_T, "Add", ANY, None);
+        for (i, m) in MAKES.iter().enumerate() { add(C::Make(i as u8), m.0, m.1, "Add", ANY, None); }
         add(C::Lamp(false), "Light", ph::LIGHTBULB, "Add", ANY, None);
         add(C::Lamp(true), "Spotlight", ph::FLASHLIGHT, "Add", ANY, None);
         for (i, n) in crate::vfx::PRESETS.iter().enumerate() { add(C::Effect(i as u8), n, fx_icon(n), "Effects", ANY, None); }

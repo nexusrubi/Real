@@ -18,13 +18,13 @@ def _hex(c):
     if isinstance(c, str): c = c.lstrip('#'); c = [int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)]; return tuple(x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in c)
     return tuple(c)[:3]
 _FINISH = {'Marble': (0, .15), 'Tiles': (0, .2), 'Water': (0, .08), 'Brushed metal': (1, .35), 'Rusty metal': (.5, .7), 'Metal plates': (.8, .45), 'Leather': (0, .55), 'Scales': (0, .45), 'Wood': (0, .6), 'Planks': (0, .7), 'Plaster': (0, 0.95), 'Stucco': (0, 0.97), 'Siding': (0, 0.7), 'White brick': (0, 0.85), 'Concrete blocks': (0, 0.93), 'Sandstone': (0, 0.92), 'Limestone': (0, 0.9), 'Granite': (0, 0.35), 'Terrazzo': (0, 0.25), 'Slate': (0, 0.75), 'Pavement': (0, 0.93), 'Herringbone brick': (0, 0.9), 'Hexagon tiles': (0, 0.2), 'Mosaic': (0, 0.25), 'Checker tiles': (0, 0.15), 'Subway tiles': (0, 0.12), 'Parquet': (0, 0.45), 'Dark wood': (0, 0.5), 'Old planks': (0, 0.95), 'Painted wood': (0, 0.7), 'Plywood': (0, 0.7), 'Bamboo': (0, 0.45), 'Wicker': (0, 0.8), 'Thatch': (0, 0.98), 'Cork': (0, 0.95), 'Birch': (0, 0.8), 'Hedge': (0, 0.95), 'Clover': (0, 0.95), 'Autumn leaves': (0, 0.95), 'Moss': (0, 0.98), 'Mossy rock': (0, 0.95), 'Mud': (0, 0.4), 'Gravel': (0, 0.95), 'Cracked earth': (0, 0.97), 'Ice': (0, 0.08), 'Obsidian': (0, 0.08), 'Crystal': (0, 0.08), 'Coral': (0, 0.85), 'Gold': (1, 0.25), 'Copper': (1, 0.4), 'Steel': (1, 0.4), 'Diamond plate': (1, 0.35), 'Corrugated metal': (0.8, 0.5), 'Grate': (0.9, 0.45), 'Chain mail': (1, 0.35), 'Carbon fiber': (0.2, 0.25), 'Sci-fi panels': (0.5, 0.4), 'Circuit': (0.1, 0.5), 'Hazard stripes': (0.1, 0.6), 'Rubber': (0, 0.9), 'Solar panel': (0.4, 0.12), 'Windows': (0.2, 0.3), 'Linen': (0, 0.95), 'Denim': (0, 0.95), 'Knit': (0, 0.98), 'Carpet': (0, 0.99), 'Plaid': (0, 0.95), 'Wallpaper': (0, 0.9), 'Quilted leather': (0, 0.45), 'Paper': (0, 0.95), 'Cardboard': (0, 0.95), 'Skin': (0, 0.55), 'Snake skin': (0, 0.4), 'Crocodile': (0, 0.45), 'Zebra': (0, 0.9), 'Tiger': (0, 0.92), 'Leopard': (0, 0.92), 'Giraffe': (0, 0.92), 'Cow': (0, 0.92), 'Feathers': (0, 0.9), 'Honeycomb': (0, 0.3), 'Night sky': (0, 0.9), 'Clouds': (0, 0.95), 'Slime': (0, 0.1), 'Magma rock': (0, 0.9)}
-def mat(color=None, metallic=None, roughness=None, glow=0.0, alpha=1.0, name=None, texture=None, repeat=None, base=None, layers=None, along=None, vary=False):
+def mat(color=None, metallic=None, roughness=None, glow=0.0, alpha=1.0, name=None, texture=None, repeat=None, base=None, layers=None, along=None, vary=False, fit=False):
     """A material. color is a hex string or linear rgb. The same values give the same material.
-    texture is a preset such as 'Brick', layers are paint layers of your own over it or over base. repeat is the real size of one repeat, along is the axis its rows or grain stand up along, vary gives each loose piece another part of it. color then tints it."""
+    texture is a preset such as 'Brick', layers are paint layers of your own over it or over base. repeat is the real size of one repeat, along is the axis its rows or grain stand up along, vary gives each loose piece another part of it, fit lays one picture over the whole object. color then tints it."""
     if hasattr(color, 'node_tree'): return color
     t = None
     if texture or layers or base:
-        t = {'preset': texture, 'paint': [dict(l) for l in layers or ()], 'base': base, 'repeat': repeat, 'along': None if along is None else 'XYZ'.index(along[-1].upper()), 'vary': bool(vary)}
+        t = {'preset': texture, 'paint': [dict(l) for l in layers or ()], 'base': base, 'repeat': repeat, 'along': None if along is None else 'XYZ'.index(along[-1].upper()), 'vary': bool(vary), 'fit': bool(fit)}
         f = _FINISH.get(texture, (0, .9)); metallic = f[0] if metallic is None else metallic; roughness = f[1] if roughness is None else roughness
         if color is None: color = '#ffffff'
     metallic = 0.0 if metallic is None else metallic; roughness = .5 if roughness is None else roughness
@@ -288,10 +288,12 @@ class Surface:
         q = [p[k] for p, _ in self.hits(near, side)]; e = 0.06; cut(body, outline, side, (min(q) - e, max(q) + 0.3) if side[0] == '+' else (min(q) - 0.3, max(q) + e))
         w, h = max(us) - min(us), max(vs) - min(vs); return self.panel(_inset(outline, gap), side, -sink, depth + sink, material if material is not None else body.data.materials[0], name, bevel, cells=(max(1, min(48, int(w / .028) + 1)), max(1, min(48, int(h / .028) + 1))))
     def panel(self, outline, side='-Y', lift=0.004, sink=0.01, material=None, name='Panel', bevel=0.0, around=None, holes=(), cells=None):
-        """A plate with any outline that follows the surface: badges, lamps, plates, pads, hatches, windows. lift: how far it stands out, sink: how far it goes in."""
+        """A plate with any outline that follows the surface: badges, lamps, plates, pads, hatches, windows. lift: how far it stands out, sink: how far it goes in. holes: outlines to leave open."""
         s = self; outline = [tuple(p) for p in outline]; k = 57.3 / 0.9 if around else 1; w = (max(p[0] for p in outline) - min(p[0] for p in outline)) / k; h = max(p[1] for p in outline) - min(p[1] for p in outline)
         c = min(0.05 if min(w, h) > 0.05 else 0.06, max(w, h) / 8); nu, nv = cells or (max(1, min(40, int(math.ceil(w / c)))), max(1, min(40, int(math.ceil(h / c)))))
-        return s._lay(_cells(outline, nu, nv), side, lift, sink, material, name, bevel, around)
+        o = s._lay(_cells(outline, nu, nv), side, lift, sink, material, name, bevel, around)
+        for h in holes: cut(o, h, side)
+        return o
     def _lay(self, cells, side, lift, sink, material, name, bevel, around):
         s = self; ids, pts, fs = {}, [], []
         for q in cells:

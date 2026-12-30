@@ -244,12 +244,17 @@ pub fn check(ed: &Editor, secs: f32) -> Value {
         m.transform(o.mat());
         tris += m.tri_count();
         let ef = m.edge_faces();
-        let open = ef.values().filter(|f| f.len() == 1).count();
+        // Counted for each loose piece: gap lines, labels and leaves are open on purpose, and a cut may leave a crack nobody sees.
+        let open = {
+            let (isle, n) = m.islands(); let mut c = vec![(0usize, 0usize); n];
+            for f in ef.values() { let k = &mut c[isle[m.faces[f[0] as usize].v[0] as usize] as usize]; k.1 += 1; if f.len() == 1 { k.0 += 1; } }
+            c.iter().filter(|(o, a)| o * 4 < *a && o * 100 > *a).map(|x| x.0).sum::<usize>()
+        };
         // Flat things such as leaves and signs are open on purpose.
         let (lo, hi) = m.bounds();
         // So is land, which only shows its top.
         let land = open > 0 && m.faces.iter().all(|f| m.face_normal(f).z > 0.05);
-        if open > 0 && !land && open * 4 < ef.len() && (hi - lo).min_element() > (hi - lo).max_element() * 0.02 { wrong.push(json!({ "object": o.name, "problem": format!("has holes: {open} open edges. Close them, or use Solidify if it is meant to be a thin shell") })); }
+        if open > 0 && !land && (hi - lo).min_element() > (hi - lo).max_element() * 0.02 { wrong.push(json!({ "object": o.name, "problem": format!("has holes: {open} open edges. Close them, or use Solidify if it is meant to be a thin shell") })); }
         if open == 0 && m.volume() < -1e-6 && o.scale.min_element() > 0.0 { wrong.push(json!({ "object": o.name, "problem": "is inside out. List face corners counter-clockwise as seen from outside" })); }
         let (isle, n) = m.islands();
         let many = n > 400;

@@ -231,7 +231,7 @@ def _oak(name, height, seed, greens, bark, leaves):
     real.copies(name + ' leaves', leaf, places, greens)
 _GREEN = {'green': ('#5c8a35', '#74a03f', '#8fb650', '#4a7a30'), 'dark': ('#3c6b34', '#4f8240', '#2f5a2c', '#5e9149'), 'autumn': ('#c9772c', '#b9502a', '#d9a33a', '#a13d22'), 'blossom': ('#f0b9c8', '#e79ab0', '#f7d5dd', '#dc7f9b')}
 def tree(at=(0, 0), height=6, kind='oak', color='green', seed=1, leaves=70, turn=0):
-    """A tree with real branches and thousands of leaves. kind: oak, birch, pine, palm, dead. color: green, dark, autumn, blossom. For a forest make 3 and copy them with kit.copy."""
+    """A tree with real branches and thousands of leaves. kind: oak, birch, pine, palm, dead. color: green, dark, autumn, blossom. For a forest make 3 and copy them with real.copy."""
     was = _was(); rnd = random.Random(seed); greens = [M(k, 0, .75) for k in _GREEN.get(color, _GREEN['green'])]; bark = M({'birch': '#e8e4da', 'palm': '#c2a888'}.get(kind, '#d9c9b4'), texture='Birch' if kind == 'birch' else 'Bark', repeat=1.1, along='Z')
     if kind == 'pine':
         greens = [M(k, 0, .85) for k in ('#2f5a3a', '#3b6b42', '#27482f')]; real.sweep('b', [(0, 0, -.1), (rnd.uniform(-.05, .05), 0, height * .5), (0, 0, height)], lambda t: height * .024 * (1 - t * .93) * (1 + .6 * math.exp(-t * 16)), bark, sides=10); P = []; n = int(height * 7)
@@ -299,10 +299,11 @@ def hedge(a, b, height=.9, width=.6):
     L = math.dist(a, b); o = real.blob('Hedge', (L, width, height), ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, height / 2), M('#c7d6b4', texture='Hedge', repeat=.9), 7, 40); rnd = random.Random(L)
     for v in o.data.vertices: v.co = [c + rnd.uniform(-.022, .022) for c in v.co]
     o.rotation_euler[2] = math.atan2(b[1] - a[1], b[0] - a[0]); return o
-def wheel(at=(0, 0, .35), radius=.35, width=.245, turn=0, rim='#a9adb3', caliper='#b3161b', brakes=True):
-    """A finished car wheel with tread, spokes, bolts, drilled disc and caliper. The axle runs along X with the outside to +X; use turn=180 for the other side. Make one and use kit.copy for the rest."""
+def wheel(at=(0, 0, .35), radius=.35, width=.245, turn=0, rim='#a9adb3', caliper='#b3161b', brakes=True, style='sport'):
+    """A finished wheel. style: sport has thin spokes over a drilled disc and caliper, offroad has chunky lugs, a deep dish and a bolted ring. The axle runs along X with the outside to +X; use turn=180 for the other side. Make one and use real.copy for the rest."""
     was = _was(); at_ = at
-    R, W, RIM = .35, .245, .235                                   # tire radius, tire width, rim radius. The axle runs along X, the outside is +X
+    rough = style == 'offroad'; brakes = brakes and not rough
+    R, W, RIM = .35, .245, .205 if rough else .235                                   # tire radius, tire width, rim radius. The axle runs along X, the outside is +X
     rubber = real.mat('#1b1b1c', 0, .86, base='#ffffff', repeat=.2, layers=[{'kind': 'Speckle', 'color': '#cfcfcf', 'scale': [8, 8], 'opacity': .35, 'cover': .1}]); soft = real.mat('#141415', 0, .7); alloy = real.mat(rim, 1, .2); face = real.mat('#e4e6ea', 1, .12); steel = real.mat('#9a9da1', 1, .32); cast = real.mat('#55585c', .8, .62); red = real.mat(caliper, .2, .28); black = real.mat('#121314', .3, .4); white = real.mat('#c9c9c6', 0, .7)
     h = W / 2
     tire = [(RIM - .006, -h + .035), (RIM + .008, -h + .016), (RIM + .03, -h + .004), (RIM + .058, -h), (RIM + .085, -h + .004), (R - .018, -h + .017), (R - .008, -h + .03), (R - .0075, h - .03), (R - .018, h - .017), (RIM + .085, h - .004), (RIM + .058, h), (RIM + .03, h - .004), (RIM + .008, h - .016), (RIM - .006, h - .035), (RIM - .012, h - .06), (RIM - .012, -h + .06)]
@@ -316,44 +317,67 @@ def wheel(at=(0, 0, .35), radius=.35, width=.245, turn=0, rim='#a9adb3', caliper
                 t = a + lean * (x - (x0 + x1) / 2); edge = max(0, abs(x) - (h - .045)); q = r - edge * edge * 9 - (.0012 if r == top and (x == x0 or x == x1) else 0); V.append((x, q * math.sin(t), q * math.cos(t)))
         return V, [(3, 2, 1, 0), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]
     V, F = [], []
-    ribs = [(-h + .008, -.066, 72, 1.4), (-.058, -.024, 60, -2.6), (-.017, .017, 60, 0), (.024, .058, 60, 2.6), (.066, h - .008, 72, -1.4)]
-    for x0, x1, n, lean in ribs:
+    def add(x0, x1, a0, a1, lean, top=R): v, f = block(x0, x1, a0, a1, lean, top); m = len(V); V.extend(v); F.extend([tuple(j + m for j in q) for q in f])
+    if rough:                                                     # big lugs: two staggered middle rows and shoulders that wrap down the sidewall
+        n = 30
         for i in range(n):
-            a = 2 * math.pi * i / n; gap = .0045 / R
-            if lean == 0 and i % 2: gap = .001
-            for k in range(2):                                    # a sipe, a thin cut, splits each block
-                b0, b1 = a + gap / 2 + k * (math.pi / n), a + (k + 1) * (math.pi / n) - (gap / 2 if k else .0016 / R); v, f = block(x0, x1, b0, b1, lean); m = len(V); V += v; F += [tuple(j + m for j in q) for q in f]
+            a = 2 * math.pi * i / n; g = 2 * math.pi / n
+            add(-.052, -.006, a + g * .10, a + g * .74, 1.6, R + .004); add(.006, .052, a + g * .60, a + g * 1.24, 1.6, R + .004)
+            for q in (-1, 1):
+                l = .5 if q > 0 else 0; long = .60 if i % 2 else .48; x0, x1 = sorted((q * .064, q * (h + .002))); add(x0, x1, a + g * l, a + g * (l + long), -q * .5, R + .004); r0, r1 = R - (.060 if i % 2 else .044), R - .006; m = len(V)
+                for x in (q * (h - .012), q * (h + .006)):
+                    for r in (r0, r1):
+                        for t in (a + g * l, a + g * (l + long)): V.append((x, r * math.sin(t), r * math.cos(t)))
+                F.extend([(m, m + 1, m + 3, m + 2), (m + 4, m + 6, m + 7, m + 5), (m, m + 4, m + 5, m + 1), (m + 2, m + 3, m + 7, m + 6), (m, m + 2, m + 6, m + 4), (m + 1, m + 5, m + 7, m + 3)])
+    else:
+        for x0, x1, n, lean in [(-h + .008, -.066, 60, 1.4), (-.058, -.024, 48, -2.6), (-.017, .017, 48, 0), (.024, .058, 48, 2.6), (.066, h - .008, 60, -1.4)]:
+            for i in range(n): a = 2 * math.pi * i / n; gap = (.0045 if lean or i % 2 == 0 else .0015) / R; add(x0, x1, a + gap / 2, a + 2 * math.pi / n - gap / 2, lean)
     me = bpy.data.meshes.new('Tread'); me.from_pydata(V, [], F); me.materials.append(soft); o = bpy.data.objects.new('Tread', me); bpy.context.collection.objects.link(o)
     bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:]); bm.to_mesh(me); bm.free()
     for r, w in ((RIM + .024, .0016), (RIM + .034, .001), (RIM + .094, .0014)): real.lathe('Sidewall ring', [(r - .002, 0), (r - .0012, w), (r + .0012, w), (r + .002, 0), (r - .002, 0)], soft, (h - .0035, 0, 0), 'X', steps=128)
     # Rim: barrel with lips and a drop center, then ten twin spokes with real depth, polished on the face.
     real.lathe('Barrel', [(RIM - .002, -h + .03), (RIM + .008, -h + .03), (RIM + .009, -h + .036), (RIM - .006, -h + .042), (RIM - .012, -.05), (RIM - .034, -.03), (RIM - .034, .01), (RIM - .012, .035), (RIM - .008, h - .046), (RIM + .009, h - .036), (RIM + .009, h - .029), (RIM + .002, h - .026), (RIM - .008, h - .032), (RIM - .017, h - .05), (RIM - .02, .03), (RIM - .042, .01), (RIM - .042, -.032), (RIM - .02, -.055), (RIM - .012, -h + .034), (RIM - .002, -h + .03)], alloy, axis='X', steps=120, smooth=30)
     real.lathe('Lip', [(RIM + .0025, 0), (RIM + .0095, -.002), (RIM + .0085, .003), (RIM + .002, .0035), (RIM - .004, .001), (RIM + .0025, 0)], face, (h - .029, 0, 0), 'X', steps=120)
-    def spoke(a):
-        out = []
-        for side in (-1, 1):
-            secs = []
-            for i in range(15):
-                t = i / 14; r = .052 + t * (RIM - .07); off = side * (.0085 + .021 * t ** 1.5); wd = .0125 - .0035 * math.sin(t * math.pi) + .004 * t ** 6; x = h - .058 + .016 * math.sin(t * 1.9) - .012 * t ** 5; dp = .034 - .012 * t
-                prof = [(x - dp, -wd * .72), (x - .006, -wd * 1.0), (x - .0015, -wd * .86), (x, -wd * .66), (x, wd * .66), (x - .0015, wd * .86), (x - .006, wd * 1.0), (x - dp, wd * .72)]
-                secs.append([(px, (off + q) * math.cos(a) + r * math.sin(a), -(off + q) * math.sin(a) + r * math.cos(a)) for px, q in prof])
-            s = real.loft('Spoke', secs, [alloy, face], smooth=25); 
-            for f in s.data.polygons: f.material_index = 1 if f.normal.x > .93 else 0
-            out.append(s)
-        return out
-    sp = []
-    for i in range(5): sp += spoke(2 * math.pi * i / 5) + spoke(2 * math.pi * (i + .5) / 5)
-    real.lathe('Center', [(0, h - .062), (.03, h - .062), (.031, h - .057), (.036, h - .054), (.058, h - .052), (.072, h - .058), (.074, h - .075), (.068, h - .11), (0, h - .11)], alloy, axis='X', steps=80)
-    real.lathe('Cap', [(0, .0075), (.02, .0065), (.0265, .003), (.028, 0), (0, 0)], black, (h - .059, 0, 0), 'X'); real.lathe('Cap ring', [(.0268, 0), (.03, .0005), (.0292, .004), (.0272, .0038), (.0268, 0)], face, (h - .0595, 0, 0), 'X')
-    for i in range(5):
-        a = 2 * math.pi * (i + .25) / 5; y, z = .045 * math.sin(a), .045 * math.cos(a); real.lathe('Bolt seat', [(.0135, .001), (.0115, .0014), (.0102, -.008), (0, -.008)], black, (h - .0525, y, z), 'X', steps=24)
-        real.lathe('Bolt', [(0, .0105), (.0062, .0105), (.0078, .009), (.0078, -.004), (0, -.004)], steel, (h - .053, y, z), 'X', steps=6, smooth=0)
+    if rough:
+        # A deep dish with eight windows, a hub with a cap, and a clamped ring with bolts all around.
+        x = h - .075; hole = [[(r * math.cos(t), r * math.sin(t)) for r, t in ((.086, c - .15), (RIM - .040, c - .24), (RIM - .034, c - .08), (RIM - .034, c + .08), (RIM - .040, c + .24), (.086, c + .15), (.080, c))] for c in [math.tau * i / 8 for i in range(8)]]
+        real.plate('Dish', real.circle(RIM - .012, (0, 0), 72), .016, 'X', (x, 0, 0), alloy, .004, holes=hole + [real.circle(.036, (0, 0), 32)]); real.lathe('Dish back', [(0, 0), (RIM - .02, 0), (RIM - .02, .006), (0, .006)], black, (x - .07, 0, 0), 'X', steps=48)
+        for i in range(8): a = math.tau * (i + .5) / 8; real.loft('Rib', [[(x + .014 + d * k, r * math.sin(a) + e * w_ * math.cos(a), r * math.cos(a) - e * w_ * math.sin(a)) for d, e in ((-.004, -1), (.012, -.6), (.012, .6), (-.004, 1))] for r, w_, k in ((.055, .018, 1), (.12, .013, 1), (RIM - .022, .017, .6))], alloy, smooth=30)
+        real.lathe('Hub ring', [(.034, 0), (.062, 0), (.062, .014), (.056, .020), (.040, .020), (.034, .014), (.034, 0)], alloy, (x + .008, 0, 0), 'X', steps=48); real.lathe('Cap', [(0, 0), (.032, 0), (.032, .034), (.026, .042), (0, .044)], black, (x + .006, 0, 0), 'X', steps=36)
+        for i in range(6): a = math.tau * i / 6; real.lathe('Lug nut', [(0, .026), (.0065, .026), (.0085, .022), (.0085, 0), (0, 0)], steel, (x + .012, .072 * math.sin(a), .072 * math.cos(a)), 'X', steps=6, smooth=0)
+        real.lathe('Clamp ring', [(RIM - .024, 0), (RIM + .012, 0), (RIM + .013, .010), (RIM + .008, .016), (RIM - .018, .016), (RIM - .024, .010), (RIM - .024, 0)], alloy, (h - .034, 0, 0), 'X', steps=96); P, G = [], []
+        for i in range(24):                                       # the ring's bolts, as one mesh
+            a = math.tau * i / 24; c = (0, (RIM - .005) * math.sin(a), (RIM - .005) * math.cos(a)); m = len(P)
+            for e in (h - .021, h - .010): P += [(e, c[1] + .0062 * math.sin(math.tau * j / 6), c[2] + .0062 * math.cos(math.tau * j / 6)) for j in range(6)]
+            G += [tuple(m + 6 + j for j in range(5, -1, -1)), tuple(m + j for j in range(6))] + [(m + j, m + 6 + j, m + 6 + (j + 1) % 6, m + (j + 1) % 6) for j in range(6)]
+        me = bpy.data.meshes.new('Ring bolts'); me.from_pydata(P, [], G); me.materials.append(steel); o = bpy.data.objects.new('Ring bolts', me); bpy.context.collection.objects.link(o); bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:]); bm.to_mesh(me); bm.free()
+    else:
+        def spoke(a):
+            out = []
+            for side in (-1, 1):
+                secs = []
+                for i in range(15):
+                    t = i / 14; r = .052 + t * (RIM - .07); off = side * (.0085 + .021 * t ** 1.5); wd = .0125 - .0035 * math.sin(t * math.pi) + .004 * t ** 6; x = h - .058 + .016 * math.sin(t * 1.9) - .012 * t ** 5; dp = .034 - .012 * t
+                    prof = [(x - dp, -wd * .72), (x - .006, -wd * 1.0), (x - .0015, -wd * .86), (x, -wd * .66), (x, wd * .66), (x - .0015, wd * .86), (x - .006, wd * 1.0), (x - dp, wd * .72)]
+                    secs.append([(px, (off + q) * math.cos(a) + r * math.sin(a), -(off + q) * math.sin(a) + r * math.cos(a)) for px, q in prof])
+                s = real.loft('Spoke', secs, [alloy, face], smooth=25); 
+                for f in s.data.polygons: f.material_index = 1 if f.normal.x > .93 else 0
+                out.append(s)
+            return out
+        sp = []
+        for i in range(5): sp += spoke(2 * math.pi * i / 5) + spoke(2 * math.pi * (i + .5) / 5)
+        real.lathe('Center', [(0, h - .062), (.03, h - .062), (.031, h - .057), (.036, h - .054), (.058, h - .052), (.072, h - .058), (.074, h - .075), (.068, h - .11), (0, h - .11)], alloy, axis='X', steps=80)
+        real.lathe('Cap', [(0, .0075), (.02, .0065), (.0265, .003), (.028, 0), (0, 0)], black, (h - .059, 0, 0), 'X'); real.lathe('Cap ring', [(.0268, 0), (.03, .0005), (.0292, .004), (.0272, .0038), (.0268, 0)], face, (h - .0595, 0, 0), 'X')
+        for i in range(5):
+            a = 2 * math.pi * (i + .25) / 5; y, z = .045 * math.sin(a), .045 * math.cos(a); real.lathe('Bolt seat', [(.0135, .001), (.0115, .0014), (.0102, -.008), (0, -.008)], black, (h - .0525, y, z), 'X', steps=24)
+            real.lathe('Bolt', [(0, .0105), (.0062, .0105), (.0078, .009), (.0078, -.004), (0, -.004)], steel, (h - .053, y, z), 'X', steps=6, smooth=0)
     real.sweep('Valve', [(h - .055, 0, RIM - .012), (h - .03, 0, RIM - .034), (h - .02, 0, RIM - .037)], .0032, black)
 
+    if not brakes: real.lathe('Drum', [(0, -.1), (.12, -.1), (.13, -.09), (.13, 0), (0, 0)], cast, axis='X', steps=40); return _made('Wheel', was, at_, turn, (width / .245, radius / .35, radius / .35))
     # Behind it: a vented disc with drilled rows and a wavy edge of slots, its bell, a six piston caliper, hub.
-    rows = [real.circle(.0036, (r * math.cos(a), r * math.sin(a)), 10) for k in range(18) for j, r in enumerate((.108, .124, .14, .156)) for a in [2 * math.pi * (k + j * .24) / 18]]
-    for x in (-.004, .016): real.plate('Disc', real.circle(.172, (0, 0), 96), .008, 'X', (x, 0, 0), steel, .001, holes=[real.circle(.092, (0, 0), 64)] + rows)
-    real.join('Vanes', [real.box('v', (.012, .07, .004), (.010, .132 * math.sin(a), .132 * math.cos(a)), cast, 0, (math.degrees(-a) + 65, 0, 0)) for a in [2 * math.pi * i / 40 for i in range(40)]])
+    rows = [real.circle(.0036, (r * math.cos(a), r * math.sin(a)), 10) for k in range(12) for j, r in enumerate((.112, .134, .156)) for a in [2 * math.pi * (k + j * .33) / 12]]
+    for x in (-.004, .016): real.plate('Disc', real.circle(.172, (0, 0), 72), .008, 'X', (x, 0, 0), steel, 0, holes=[real.circle(.092, (0, 0), 48)] + (rows if x > 0 else []))
+    real.join('Vanes', [real.box('v', (.017, .07, .004), (.010, .132 * math.sin(a), .132 * math.cos(a)), cast, 0, (math.degrees(-a) + 65, 0, 0)) for a in [2 * math.pi * i / 40 for i in range(40)]])
     real.lathe('Bell', [(.095, .02), (.095, .026), (.078, .028), (.074, .05), (.03, .052), (0, .052), (0, .02)], cast, axis='X', steps=72); real.lathe('Hub', [(0, -.1), (.05, -.1), (.062, -.03), (.062, .03), (0, .03)], cast, axis='X')
     cal = [[(x, r * math.sin(a), r * math.cos(a)) for x, r in ((-.034, .1), (-.036, .166), (-.02, .189), (.032, .189), (.048, .166), (.046, .1), (.028, .097), (.028, .176), (-.012, .176), (-.012, .097))] for a in [math.radians(62 + 56 * i / 12) for i in range(13)]]
     real.loft('Caliper', cal, red, bevel=.003); 
@@ -516,3 +540,354 @@ def scatter(objects, area, count, ground=0, scale=(.8, 1.25), gap=2, keep=None, 
         if any(math.dist((x, y), q) < gap for q in at) or keep and not keep(x, y): continue
         k = len(at); at.append((x, y)); o = l[k] if k < len(l) else copy(l[k % len(l)], (0, 0)); s = rnd.uniform(*scale); o.location = (x, y, _level(ground, x, y)); o.rotation_euler = (0, 0, rnd.uniform(0, 6.283)); o.scale = (s * l[k % len(l)].scale[0] if k < len(l) else s,) * 3; out.append(o)
     return out
+
+# ---------------------------------------------------------------- Shaping: the pieces a real vehicle is made of
+V = Vector
+def facing(o, at, d):
+    """Stands something made around Z at `at`, with its Z pointing along d."""
+    d = V(d).normalized(); x = V((0, 0, 1)).cross(d); x = x.normalized() if x.length > 1e-4 else V((1, 0, 0)); y = d.cross(x); a = V(at)
+    o.matrix_world = Matrix(((x.x, y.x, d.x, a.x), (x.y, y.y, d.y, a.y), (x.z, y.z, d.z, a.z), (0, 0, 0, 1))); return o
+def turned(name, profile, material, at, d, steps=36): return facing(real.lathe(name, profile, material, steps=steps), at, d)
+_OUT = {'-Y': V((0, -1, 0)), '+Y': V((0, 1, 0)), '+X': V((1, 0, 0)), '-X': V((-1, 0, 0)), '+Z': V((0, 0, 1))}
+def _ccw(o, side):
+    a = sum(o[i - 1][0] * o[i][1] - o[i][0] * o[i - 1][1] for i in range(len(o))); return list(o) if a > 0 else list(o)[::-1]
+def _mesh(name, pts, faces, material, smooth=30):
+    me = bpy.data.meshes.new(name); me.from_pydata([tuple(p) for p in pts], [], faces); me.materials.append(M(material) if isinstance(material, str) else material); me._angle = float(smooth); o = bpy.data.objects.new(name, me); bpy.context.collection.objects.link(o); return o
+def pocket(s, body, outline, side, depth=.12, material=None, cover=None, shrink=.9, seal=True, name='Pocket'):
+    """Cuts a hole in a body and lines it: walls going in, a back, a clear cover flush with the body and a rubber seal. For lamps, intakes, vents and screens. Gives a function that finds a place inside: place(u, v, how deep)."""
+    outline = _ccw(outline, side); d = _OUT[side]; dark = material or M('#17191b', .3, .4); fine = real._fine(outline, .04, True); e = [p for p, n in s.hits(fine, side)]
+    if cover: s.split(body, outline, side, name + ' cover', .0025, .005, cover, .002)
+    else: s.split(body, outline, side, name + ' gone', .002, .004, dark, .002); bpy.data.objects.remove(bpy.data.objects[max((o.name for o in bpy.data.objects if o.name.startswith(name + ' gone')), key=lambda n: (len(n), n))])
+    n = len(e); c = sum(e, V((0, 0, 0))) / n; k = []
+    for p in e: q = c + (p - c) * shrink; k.append(p - d * depth + (q - p) - d * (q - p).dot(d))
+    # The outside of the lining is a thin wall too, so it is closed.
+    m = sum(k, V((0, 0, 0))) / n; e = [p - d * .003 for p in e]; I = e + k + [m]; mid = c - d * depth * .4; O = [p + (p - mid).normalized() * .004 for p in I]; N = len(I)
+    F = [(i, (i + 1) % n, (i + 1) % n + n, i + n) for i in range(n)] + [(i + n, (i + 1) % n + n, 2 * n) for i in range(n)]
+    a, b, g = I[0], I[1], I[1 + n]; flip = (b - a).cross(g - a).dot(mid - a) < 0
+    if flip: F = [t[::-1] for t in F]
+    R = [(i, i + N, (i + 1) % n + N, (i + 1) % n) for i in range(n)]
+    _mesh(name, I + O, F + [tuple(i + N for i in t[::-1]) for t in F] + (R if not flip else [t[::-1] for t in R]), dark, 40)
+    if seal: s.trim(outline, side, .006, M('#0c0d0e', 0, .7), name + ' seal', True, flat=.8)
+    return lambda u, v, deep=0: s.at(u, v, side) - d * deep
+def _span(o, v):
+    """How far an outline reaches from side to side at height v."""
+    x = []
+    for a, b in zip(o, o[1:] + o[:1]):
+        if (a[1] <= v) != (b[1] <= v): x.append(a[0] + (b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]))
+    return (min(x), max(x)) if len(x) > 1 else None
+def headlight(s, body, outline, side='-Y', kind='led', depth=.13, lit=1.0):
+    """A whole headlight sunk into a body: dark housing, chrome bowls with glass projector lenses, a light tube, cooling fins, an amber cell and a clear cover that follows the body. kind: led, projector, round, truck. s = real.on(body) from before the first cut."""
+    o = _ccw(outline, side); us, vs = [p[0] for p in o], [p[1] for p in o]; w, h = max(us) - min(us), max(vs) - min(vs); inn = 1 if abs(min(us)) < abs(max(us)) else -1; d = _OUT[side]
+    chrome, dark, glass, led, amber, black = M('#d5d9dc', 1, .08), M('#1a1c1f', .4, .35), M('#9fb4c4', .1, .02, 0, .45), M('#f3f8ff', 0, .2, 1.5 * lit), M('#e8871e', .1, .2), M('#0b0c0d', .2, .3)
+    at = pocket(s, body, o, side, depth, dark, M('#e6eef2', 0, .02, 0, .10), .9, name='Headlight')
+    def lens(u, v, r):
+        c = at(u, v, depth * .52)
+        turned('Reflector', [(r * .45, -r * .55), (r * .72, -r * .42), (r * .92, -r * .12), (r, r * .28), (r * 1.06, r * .28), (r * .98, -r * .2), (r * .76, -r * .52), (r * .45, -r * .62), (r * .45, -r * .55)], chrome, c, d, 40)
+        turned('Lens ring', [(r * .62, 0), (r * .74, .0), (r * .76, r * .16), (r * .70, r * .24), (r * .62, r * .2), (r * .62, 0)], black, c, d, 40)
+        turned('Lens', [(0, -r * .1), (r * .62, -r * .1), (r * .63, r * .1), (r * .55, r * .3), (r * .38, r * .45), (r * .18, r * .53), (0, r * .55)], glass, c, d, 36); turned('Light source', [(0, -r * .4), (r * .36, -r * .4), (r * .36, -r * .14), (0, -r * .14)], led, c, d, 20)
+    n = {'round': 1, 'truck': 2, 'projector': 2, 'led': 3}.get(kind, 2); tall = h > w * .8
+    if kind == 'round' or w < h * 1.25 and not tall: lens((min(us) + max(us)) / 2, (min(vs) + max(vs)) / 2, min(w, h) * .40)
+    else:
+        for i in range(n):
+            if tall:
+                v = min(vs) + h * (i + .5) / n; q = _span(o, v); t = .36 if w > h * .7 else .5; u = q[0] + (q[1] - q[0]) * (t if inn > 0 else 1 - t); lens(u, v, min(h / n * .41, (q[1] - q[0]) * .34))
+                if t < .5:
+                    for j in range(4): e = q[0] + (q[1] - q[0]) * ((.68 + j * .045) if inn > 0 else (.32 - j * .045)); facing(real.box('Reflector step', (w * .036, h / n * .62, .02), (0, 0, 0), chrome, .003), at(e, v, depth * (.62 - j * .05)), d)
+                continue
+            t = (.17 + .27 * i) if n == 3 else (.24 + .34 * i); u = (min(us) + w * t) if inn > 0 else (max(us) - w * t); q = sorted(p for p in [min(vs) + h * j / 24 for j in range(25)] if (lambda a: a and a[0] < u < a[1])(_span(o, p)))
+            if len(q) > 2: lens(u, (q[0] + q[-1]) / 2, max(.014, min((q[-1] - q[0]) * .36, w * .125)))
+        # Fins and the amber cell at the outer end.
+        for i in range(6):
+            t = .82 + i * .022; u = (min(us) + w * t) if inn > 0 else (max(us) - w * t); q = [p for p in [min(vs) + h * j / 24 for j in range(25)] if (lambda a: a and a[0] < u < a[1])(_span(o, p))]
+            if len(q) > 6: real.sweep('Amber cell', [at(u, q[2], depth * .4), at(u, q[-3], depth * .4)], .0045, amber, sides=8)
+    if kind != 'round':
+        ring = [p for p in real._fine(real._inset(o, min(w, h) * .09), .02, True)]; low = min(vs) + h * (.42 if kind == 'led' else 2); run = [at(u, v, .022) for u, v in ring if v <= low] if kind == 'led' else [at(u, v, .022) for u, v in ring if v >= max(vs) - h * .45 or (abs(u) < min(abs(min(us)), abs(max(us))) + w * .18)]
+        far = [i for i in range(1, len(run)) if (run[i] - run[i - 1]).length > .06]; run = run[far[0]:] + run[:far[0]] if far else run
+        if len(run) > 3: real.sweep('Light tube', run, min(.0075, h * .06), led, sides=10); real.sweep('Tube bed', [p - d * .010 for p in run], min(.012, h * .09), black, sides=8)
+def taillight(s, body, outline, side='+Y', depth=.07, lit=.5):
+    """A rear lamp sunk into a body: dark housing, a loop of light, rows of red cells, a white and an amber part, all under a red cover."""
+    o = _ccw(outline, side); us, vs = [p[0] for p in o], [p[1] for p in o]; w, h = max(us) - min(us), max(vs) - min(vs); d = _OUT[side]; red, glow, white, amber = M('#8d0d10', .2, .18), M('#ff2418', 0, .2, 1.1 * lit), M('#e9eef0', .1, .1), M('#d97a18', .1, .2)
+    at = pocket(s, body, o, side, depth, M('#1b0c0d', .3, .35), M('#a80f14', .05, .03, 0, .34), .92, name='Tail lamp'); ring = [at(u, v, .018) for u, v in real._fine(real._inset(o, min(w, h) * .13), .02, True)]; real.sweep('Tail tube', ring, min(.007, h * .06), glow, closed=True, sides=10)
+    a = real._inset(o, min(w, h) * .27); nx, ny = max(3, int(w / .028)), max(1, int(h / .034))
+    for j in range(ny):
+        v = min(p[1] for p in a) + (max(p[1] for p in a) - min(p[1] for p in a)) * (j + .5) / ny; q = _span(a, v)
+        if q:
+            for i in range(nx): u = q[0] + (q[1] - q[0]) * (i + .5) / nx; k = (q[1] - q[0]) / nx * .42; m = white if ny > 1 and j == 0 else amber if ny > 2 and j == 1 else red; facing(real.box('Cell', (k * 2, min(.024, h / ny * .55), .012), (0, 0, 0), m, .003), at(u, v, depth * .55), d)
+def grille(s, body, outline, side='-Y', kind='bars', depth=.07, frame=None, color=None, count=0):
+    """An opening with real depth: a dark back, bars, mesh or honeycomb that follows the nose, and a frame. kind: bars, upright, mesh, honeycomb, open."""
+    o = _ccw(outline, side); us, vs = [p[0] for p in o], [p[1] for p in o]; w, h = max(us) - min(us), max(vs) - min(vs); fr = frame or M('#1a1b1d', .5, .25); m = color or M('#131416', .4, .35); at = pocket(s, body, o, side, depth, M('#08090a', .1, .8), None, .96, False, 'Grille')
+    if kind == 'bars':
+        for i in range(count or max(2, int(h / .035))):
+            v = min(vs) + h * (i + .5) / (count or max(2, int(h / .035))); q = _span(o, v)
+            if q and q[1] - q[0] > .04: n = max(4, int((q[1] - q[0]) / .05)); real.sweep('Bar', [at(q[0] + (q[1] - q[0]) * j / n, v, .016) for j in range(n + 1)], real.rect(.022, .011, .004) , m, sides=8)
+    elif kind != 'open':
+        turn = [(p[1], p[0]) for p in o]; g = .026 if kind == 'mesh' else .034 if kind == 'honeycomb' else .05
+        if kind == 'honeycomb':
+            # Six sided cells as one sheet: each wall is drawn once.
+            r = g * .58; done = set(); dx, dy = r * 1.732, r * 1.5
+            for j in range(int(h / dy) + 2):
+                for i in range(int(w / dx) + 2):
+                    c = (min(us) + i * dx + (dx / 2 if j % 2 else 0), min(vs) + j * dy)
+                    for k in (0, 1, 2):
+                        a, b = [(c[0] + r * math.sin(math.pi / 3 * t), c[1] + r * math.cos(math.pi / 3 * t)) for t in (k, k + 1)]
+                        if real._within(o, *a) and real._within(o, *b): done.add((a, b))
+            _wires(s, side, done, .0032, .012, m)
+        else:
+            L = set()
+            for i in range(1, int(w / g) + 1):
+                u = min(us) + w * i / (int(w / g) + 1); q = _span(turn, u)
+                if q: L.add(((u, q[0]), (u, q[1])))
+            if kind == 'mesh':
+                for i in range(1, int(h / g) + 1):
+                    v = min(vs) + h * i / (int(h / g) + 1); q = _span(o, v)
+                    if q: n = max(1, int((q[1] - q[0]) / .06)); [L.add(((q[0] + (q[1] - q[0]) * j / n, v), (q[0] + (q[1] - q[0]) * (j + 1) / n, v))) for j in range(n)]
+            _wires(s, side, L, .0028 if kind == 'mesh' else .007, .012, m)
+    s.trim(o, side, .009, fr, 'Grille frame', True, flat=.8); return at
+def _wires(s, side, lines, r, deep, material):
+    """Many thin square bars as one mesh."""
+    L = list(lines); d = _OUT[side]; p = [h[0] - d * deep for h in s.hits([q for l in L for q in l], side)]; P, F = [], []
+    for i in range(0, len(p), 2):
+        a, b = p[i], p[i + 1]; t = (b - a).normalized(); n = t.cross(d).normalized() * r; k = d * r * 1.6; m = len(P)
+        for e in (a, b): P += [e + n + k, e - n + k, e - n - k, e + n - k]
+        F += [(m, m + 1, m + 5, m + 4), (m + 1, m + 2, m + 6, m + 5), (m + 2, m + 3, m + 7, m + 6), (m + 3, m, m + 4, m + 7), (m + 3, m + 2, m + 1, m), (m + 4, m + 5, m + 6, m + 7)]
+    if P: _mesh('Mesh', P, F, material, 20)
+def arch(body, at, radius, side=1, depth=.34, flare=.014, material=None, lip=None, clear=0):
+    """A round wheel arch: cuts the body, lines the well and adds a lip that stands out. at is the middle of the wheel."""
+    x, y, z = at; s = real.on(body); k = '+X' if side > 0 else '-X'; ang = [math.radians(-28 + 236 * i / 40) for i in range(41)]
+    ring = [(y + math.cos(a) * radius * 1.012, z + math.sin(a) * radius * 1.012) for a in ang if z + math.sin(a) * radius > clear + .01]; s.trim(ring, k, flare, lip or M('#17181a', .1, .55), 'Arch lip', flat=.55, lift=-.001, step=.03)
+    real.cut(body, real.circle(radius, (y, z), 64), 'X', (x - .22, x + .30) if side > 0 else (x - .30, x + .22))
+    P, F = [], []; X = [x + side * .10 - side * depth, x + side * .075]; m = len(ang)
+    for t in (0, .006):
+        for q in X: P += [(q, y + math.cos(a) * (radius + .004 + t), z + math.sin(a) * (radius + .004 + t)) for a in ang]
+    for i in range(m - 1): F += [(i, i + 1, m + i + 1, m + i), (2 * m + i, 3 * m + i, 3 * m + i + 1, 2 * m + i + 1), (i, 2 * m + i, 2 * m + i + 1, i + 1), (m + i, m + i + 1, 3 * m + i + 1, 3 * m + i)]
+    F += [(0, m, 3 * m, 2 * m), (m - 1, 3 * m - 1, 4 * m - 1, 2 * m - 1)]; o = _mesh('Wheel well', P, F, material or M('#111213', 0, .85)); bm = bmesh.new(); bm.from_mesh(o.data); bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:]); bm.to_mesh(o.data); bm.free()
+
+# ---------------------------------------------------------------- Inside a vehicle
+def _hide(color): return M('#ffffff', 0, .52, base=color, repeat=.15, layers=[{'kind': 'Cracks', 'color': '#000000', 'scale': [60, 60], 'opacity': .16, 'cover': .12, 'height': -.3}, {'kind': 'Noise', 'color': '#000000', 'scale': [5, 5], 'opacity': .12, 'cover': .5}])
+def _rug(color): return M('#ffffff', 0, .97, base=color, repeat=.12, layers=[{'kind': 'Speckle', 'color': '#000000', 'scale': [30, 30], 'opacity': .5, 'cover': .5}, {'kind': 'Speckle', 'color': '#8a8c90', 'scale': [36, 36], 'opacity': .18, 'cover': .4}])
+def seat(at=(0, 0, 0), turn=0, color='#2b2c2f', stitch='#8d8f92', sport=False, width=.52, belt=True):
+    """A car seat with bolsters, sewn channels, headrest, rails, levers and belt buckle. at is the floor under its middle, it faces -Y."""
+    was = _was(); at_ = at; hide, thread, plas = _hide(color), M(stitch, 0, .6), M('#17181a', 0, .55); steel = M('#8d9094', 1, .3); w = width / 2; b = .055 if sport else .036
+    def ring(y, z, hw, th, bol, up, fw):          # a cross section: hollow in the middle, bolsters at the sides
+        p = [(-hw, -.3), (-hw * 1.02, .35), (-hw * .93, 1), (-hw * .78, 1), (-hw * .60, .25), (-hw * .3, .06), (0, 0), (hw * .3, .06), (hw * .60, .25), (hw * .78, 1), (hw * .93, 1), (hw * 1.02, .35), (hw, -.3), (hw * .8, -1), (0, -1), (-hw * .8, -1)]; out = []
+        for x, k in p: t = bol * k if k >= 0 else th * k; out.append((x, y + fw[0] * t, z + fw[1] * t))
+        return out
+    c = [(-.27, .335, .86, .030, .3), (-.265, .365, .94, .055, .5), (-.22, .385, 1, .085, .7), (-.10, .375, 1, .10, 1), (.05, .355, 1, .10, 1), (.17, .345, .97, .09, .9), (.22, .345, .93, .07, .6)]
+    real.loft('Cushion', [ring(y, z, w * k, th, b * q, 0, (0, 1)) for y, z, k, th, q in c], hide, smooth=50)
+    k = [(.36, .93, .06, .5), (.42, 1, .085, 1), (.55, 1.02, .095, 1.25), (.70, .98, .09, 1.2), (.82, .88, .075, .7), (.90, .74, .06, .3), (.935, .62, .035, .1)]; lean = lambda z: .20 + (z - .36) * .36
+    real.loft('Backrest', [ring(lean(z), z, w * q, th, b * j, 0, (-.94, .34)) for z, q, th, j in k], hide, smooth=50)
+    y = lean(1.06); real.blob('Headrest', (.27, .10, .17), (0, y - .01, 1.055), hide, 3.2, 24); [real.sweep('Headrest post', [(x, lean(.90), .90), (x, y, 1.02)], .006, steel, sides=8) for x in (-.06, .06)]
+    for i in range(5): yy = -.20 + i * .085; zz = .385 - max(0, yy + .22) * .10; real.sweep('Stitch', [(x * w, yy, zz + .003 + abs(x) ** 2 * b * .55) for x in (-.55, -.3, 0, .3, .55)], .0032, thread if sport else plas, sides=6)
+    for i in range(6): z = .46 + i * .075; real.sweep('Stitch', [(x * w, lean(z) - .002 - abs(x) ** 2 * b * .55, z) for x in (-.55, -.3, 0, .3, .55)], .0032, thread if sport else plas, sides=6)
+    for q in (-1, 1):
+        real.sweep('Piping', real.curve([(q * w * .80, -.265, .372 + b * .35), (q * w * .84, -.15, .385 + b), (q * w * .84, .05, .36 + b), (q * w * .80, .17, .35 + b * .9)], 4), .0035, thread, sides=6); real.sweep('Piping', real.curve([(q * w * .84, lean(.43) - b * .95, .43), (q * w * .86, lean(.56) - b * 1.2, .57), (q * w * .82, lean(.71) - b * 1.12, .73), (q * w * .72, lean(.84) - b * .6, .85)], 4), .0035, thread, sides=6)
+        real.box('Seat rail', (.035, .52, .035), (q * w * .72, 0, .035), steel, .004); real.box('Side shield', (.03, .42, .10), (q * w * .98, .02, .27), plas, .012)
+        for yy in (-.17, .17): real.box('Seat leg', (.028, .05, .22), (q * w * .72, yy, .15), plas, .004)
+    turned('Recline wheel', [(0, 0), (.035, 0), (.035, .014), (.028, .02), (0, .02)], plas, (w + .012, .17, .30), (1, 0, 0), 20)
+    if belt: real.box('Buckle', (.022, .035, .09), (-w - .02, .12, .42), plas, .005, (-12, 0, 0)); real.box('Buckle button', (.018, .024, .008), (-w - .02, .111, .466), M('#c0141a', 0, .4), .002, (-12, 0, 0)); real.sweep('Buckle strap', [(-w - .02, .16, .22), (-w - .02, .13, .38)], .008, plas, sides=6)
+    return _made('Seat', was, at_, turn)
+def steering_wheel(at=(0, 0, 0), radius=.185, tilt=24, color='#1a1b1d', accent='#a9adb2', sport=False):
+    """A steering wheel with a fat rim, spokes, airbag pad, buttons, paddles and stalks on its column. It faces +Y, to the driver."""
+    was = _was(); at_ = at; hide, plas, met = _hide(color), M('#141517', 0, .5), M(accent, 1, .25); R = radius
+    rim = [(math.cos(a) * R, 0, max(math.sin(a) * R, -R * (.86 if sport else 2))) for a in [math.tau * i / 64 for i in range(64)]]; real.sweep('Rim', rim, real.circle(.0155, steps=12, squash=.85), hide, closed=True, up=(0, 1, 0), smooth=60)
+    for a in (-8, 188): real.loft('Spoke', [[(t * math.cos(math.radians(a)) + y * 0, -.010 + d - .022 * (1 - t / R), t * math.sin(math.radians(a)) + z) for d, z in ((0, -h), (.014, -h * .7), (.014, h * .7), (0, h), (-.008, h * .7), (-.008, -h * .7))] for t, h, y in ((R * .3, .034, 0), (R * .62, .024, 0), (R * .97, .017, 0))], plas, smooth=40)
+    real.loft('Lower spoke', [[(x, -.012 + d - .02 * (1 - t / R), -t) for x, d in ((-h, 0), (-h * .7, .012), (h * .7, .012), (h, 0), (h * .7, -.008), (-h * .7, -.008))] for t, h in ((R * .3, .04), (R * .6, .024), (R * (.84 if sport else .97), .03))], met, smooth=40)
+    real.blob('Airbag pad', (R * .92, .06, R * .72), (0, -.012, -.004), hide, 3.4, 28); turned('Emblem', [(0, 0), (.020, 0), (.020, .002), (.017, .004), (0, .004)], met, (0, .0165, 0), (0, 1, 0), 28)
+    for q in (-1, 1):
+        real.plate('Button pad', real.rect(.046, .034, .008, (q * R * .60, -.004)), .008, 'Y', (0, -.004, 0), plas, .002)
+        for i in range(4): real.box('Button', (.016, .004, .010), (q * R * .60 + (-.010 if i % 2 else .010), .0055, (-.012 if i < 2 else .004)), M('#26282b', 0, .4), .0015)
+        real.box('Paddle', (.040, .005, .062), (q * R * .60, -.036, .02), plas, .002, (0, q * 12, 0)); real.sweep('Stalk', [(q * .03, -.075, .01), (q * .13, -.068, .025), (q * .165, -.064, .03)], .0075, plas, sides=10)
+    turned('Column', [(0, 0), (.044, 0), (.050, .05), (.052, .16), (.04, .36), (0, .36)], plas, (0, -.03, -.005), (0, -1, -.05), 24); return _tilt(was, at_, tilt)
+def _tilt(was, at, tilt): o = _made('Steering wheel', was); o.matrix_world = Matrix.Translation(tuple(at)) @ Matrix.Rotation(math.radians(tilt), 4, 'X'); return o
+def dashboard(at=(0, 0, 0), width=1.42, driver=1, color='#1b1c1f', trim='#8f9296', wood=None, screen=True, lit=1.0):
+    """A dashboard: padded top, driver's hood with gauges, center screen, vents with blades, climate knobs, glove box, trim line. at is the middle of its front edge toward the seats, at the height of its top. It faces +Y."""
+    was = _was(); hide, plas, met, dark = _hide(color), M('#151618', 0, .55), M(trim, 1, .28), M('#050607', .1, .12); w = width / 2; deco = M(wood, 0, .3, texture='Oak planks', repeat=.7) if wood else met; dx = driver * w * .52
+    secs = []
+    for i in range(25):
+        x = -w + width * i / 24; c = max(0, 1 - ((x - dx) / .25) ** 2); up = .042 * c ** .5 if c else 0; e = (abs(x) / w) ** 6; f = -.055 * e
+        secs.append([(x, y + (f if y > -.2 else 0), z) for y, z in ((-.62, .03), (-.30, .012 + up * .4), (-.12, .012 + up), (-.045, .004 + up), (-.030, -.014 + up), (-.045, -.032 + up * .7), (-.080, -.080), (-.052, -.125), (-.012, -.150), (-.010, -.185), (-.060, -.235), (-.09, -.36), (-.20, -.40), (-.62, -.38))])
+    real.loft('Dash', secs, hide, smooth=38)
+    # The trim runs the whole width and carries the vents.
+    y0 = lambda x: -.055 * (abs(x) / w) ** 6
+    real.sweep('Trim line', [(x, y0(x) - .008, -.168) for x in [-w * .97 + w * 1.94 * i / 24 for i in range(25)]], real.rect(.020, .010, .004), deco, up=(0, 0, 1))
+    def vent(x, vw, h=.058):
+        z, y = -.104, y0(x) - .052; real.plate('Vent box', real.rect(vw, h, .010, (x, z)), .03, 'Y', (0, y, 0), dark, .002); real.sweep('Vent frame', [(x + a, y + .032, z + b) for a, b in real.rect(vw, h, .010)], .004, met, closed=True, up=(0, 1, 0), sides=8)
+        for i in range(4): real.box('Vent blade', (vw - .012, .012, .0035), (x, y + .032, z - h / 2 + h * (i + .7) / 4.4), plas, .001, (18, 0, 0))
+        real.box('Vent tab', (.012, .012, .010), (x, y + .038, z), met, .002)
+    for x in (-w * .88, w * .88, -.10, .10): vent(x, .14 if abs(x) > .2 else .15)
+    # Gauges under the hood, or a wide screen in the middle.
+    y = y0(dx) - .060; real.plate('Cluster', real.rect(.34, .105, .02, (dx, -.040)), .014, 'Y', (0, y, 0), dark, .003); ink, need = M('#dfe8f0', 0, .4, .9 * lit), M('#ff3a24', 0, .4, 1.2 * lit)
+    for q in (-1, 1):
+        cx, cz, r = dx + q * .095, -.040, .046; turned('Gauge ring', [(r - .004, 0), (r, 0), (r, .008), (r - .003, .009), (r - .004, 0)], met, (cx, y + .014, cz), (0, 1, 0), 36); P, F = [], []
+        for i in range(19): a = math.radians(225 - 270 * i / 18); k = r * (.70 if i % 3 == 0 else .80); t = .0011; n = len(P); c, sn = math.cos(a), math.sin(a); P += [(cx - (c * a_ - sn * b_), y + .0148 + e_, cz + sn * a_ + c * b_) for e_ in (0, .0012) for a_, b_ in ((k, -t), (r * .9, -t), (r * .9, t), (k, t))]; F += [(n, n + 1, n + 2, n + 3), (n + 7, n + 6, n + 5, n + 4), (n, n + 4, n + 5, n + 1), (n + 1, n + 5, n + 6, n + 2), (n + 2, n + 6, n + 7, n + 3), (n + 3, n + 7, n + 4, n)]
+        _mesh('Gauge marks', P, [f[::-1] for f in F], ink); real.sweep('Needle', [(cx, y + .018, cz), (cx + q * r * .55, y + .018, cz + r * .5)], .0013, need, sides=6); turned('Needle hub', [(0, 0), (.007, 0), (.006, .004), (0, .005)], plas, (cx, y + .015, cz), (0, 1, 0), 16)
+    real.plate('Trip screen', real.rect(.058, .07, .004, (dx, -.040)), .002, 'Y', (0, y + .013, 0), M('#2c5f86', 0, .3, .7 * lit), .0005)
+    if screen:
+        real.plate('Screen', real.rect(.29, .165, .012, (0, .060)), .012, 'Y', (0, -.045, 0), dark, .003); real.box('Screen foot', (.10, .05, .05), (0, -.06, -.01), plas, .006); f = -.0325
+        for a, b, ww, hh, c, g in ((-.085, .066, .10, .125, '#1d4a63', .5), (.052, .102, .155, .052, '#24506b', .5), (.014, .040, .078, .056, '#5a2d56', .5), (.096, .040, .070, .056, '#2f5c48', .5)): real.plate('Screen tile', real.rect(ww, hh, .006, (a, b)), .0012, 'Y', (0, f, 0), M(c, 0, .3, g * lit), .0003)
+        real.sweep('Map road', [(-.12, f + .002, .015), (-.10, f + .002, .05), (-.07, f + .002, .07), (-.055, f + .002, .12)], .0018, ink, sides=6); real.sweep('Map way', [(-.13, f + .002, .09), (-.10, f + .002, .05), (-.045, f + .002, .035)], .0012, need, sides=6)
+    real.plate('Climate panel', real.rect(.30, .052, .01, (0, -.222)), .012, 'Y', (0, -.056, 0), dark, .002)
+    for x in (-.112, .112): turned('Knob', [(0, 0), (.021, 0), (.021, .014), (.018, .018), (0, .018)], plas, (x, -.045, -.222), (0, 1, 0), 28); turned('Knob ring', [(.0195, 0), (.023, 0), (.023, .005), (.0195, .005), (.0195, 0)], met, (x, -.045, -.222), (0, 1, 0), 28)
+    for i in range(6): real.box('Climate key', (.022, .005, .016), (-.0625 + i * .025, -.042, -.222), plas, .002)
+    gx = -driver * w * .52; real.plate('Glove box', real.rect(w * .74, .13, .016, (gx, -.285)), .014, 'Y', (0, -.078, 0), hide, .004); real.box('Glove latch', (.07, .010, .016), (gx, -.062, -.245), met, .003); return _made('Dashboard', was, at)
+def cabin(at=(0, 0, .30), length=2.3, width=1.5, height=1.1, rows=2, color='#2b2c2f', stitch='#8d8f92', trim='#8f9296', wood=None, driver=1, sport=False, lit=1.0, carpet='#1c1d1f'):
+    """A whole vehicle interior: carpet floor with tunnel, dashboard, steering wheel, pedals, front seats, console with shifter and cup holders, rear bench, belts and mirror. at is the middle of the floor at the firewall, which is its front end; it reaches `length` toward +Y. driver=1 sits at +X."""
+    was = _was(); w = width / 2; plas, met, rug = M('#151618', 0, .55), M(trim, 1, .28), _rug(carpet); hide = _hide(color); low = min(1, height / 1.21); height = max(height, 1.21); dz = .68; sx = driver * w * .52
+    real.loft('Floor', [[(-w, y, .0), (-w, y, .03), (-.17, y, .03), (-.11, y, .15 + r), (.11, y, .15 + r), (.17, y, .03), (w, y, .03), (w, y, 0)] for y, r in ((0, .12), (.35, .05), (length * .7, .02), (length, .02))], rug, smooth=25)
+    dashboard((0, .52, dz), width * .98, driver, trim=trim, wood=wood, lit=lit); steering_wheel((sx, .70, dz - .035), .185, 24, accent=trim, sport=sport)
+    real.plate('Firewall', [(-w, .02), (w, .02), (w, dz), (-w, dz)], .02, 'Y', (0, .02, 0), plas, .002)
+    for i, (x, pw) in enumerate(((.10, .045), (-.02, .075))): real.box('Pedal', (pw, .012, .11 if i == 0 else .06), (sx - driver * x, .25, .16), met, .004, (-28, 0, 0)); real.sweep('Pedal arm', [(sx - driver * x, .235, .17), (sx - driver * x, .16, .34), (sx - driver * x, .10, .42)], .009, plas, sides=8); [real.box('Pedal rib', (pw * .8, .005, .004), (sx - driver * x, .258 + k * .009, .16 - k * .017), plas, .001, (-28, 0, 0)) for k in (-1, 0, 1)]
+    a = seat((w * .52, 1.13, .03), 0, color, stitch, sport); copy(a, (-w * .52, 1.13, .03))
+    # Console between the seats.
+    real.loft('Console', [[(-k, y, .05), (-k, y, z - .012), (-k + .012, y, z), (k - .012, y, z), (k, y, z - .012), (k, y, .05)] for y, z, k in ((.44, .36, .115), (.60, .32, .11), (.95, .30, .10), (1.0, .36, .10), (1.40, .37, .10), (1.44, .33, .095))], plas, smooth=25)
+    real.box('Armrest', (.185, .40, .045), (0, 1.20, .388), hide, .016); real.plate('Console trim', real.rect(.165, .40, .03, (0, .77)), .006, 'Z', (0, 0, .312), M(wood, 0, .3, texture='Oak planks', repeat=.7) if wood else M('#0c0d0e', .2, .15), .002); real.lathe('Shift boot', [(.045, 0), (.034, .02), (.022, .05), (.012, .075), (0, .075)], hide, (0, .72, .314), steps=20); real.sweep('Shift rod', [(0, .72, .36), (0, .725, .425)], .006, met, sides=10); real.blob('Shift knob', (.042, .056, .062), (0, .727, .445), hide, 3, 20)
+    for x in (-.038, .038): real.lathe('Cup holder', [(.036, .003), (.040, .003), (.040, .010), (.035, .010), (.035, -.0), (.036, .003)], met, (x, .90, .308), steps=28); real.lathe('Cup base', [(0, .0), (.035, .0), (.035, .004), (0, .004)], plas, (x, .90, .312), steps=24)
+    # Belts from the pillar to the seat.
+    for q in (-1, 1):
+        x = q * w * .93; real.box('Belt guide', (.02, .05, .07), (x, 1.42, height * .80), plas, .005); real.sweep('Belt', [(x - q * .012, 1.42, height * .80 - .02), (x - q * .014, 1.40, .42), (x - q * .02, 1.36, .10)], real.rect(.044, .002, .0005), M('#1b1c1e', 0, .85), up=(1, 0, 0))
+    if rows > 1:
+        y = min(length - .38, 2.05); bw = w * 1.72
+        def b(y_, z, k, th): return [(-bw / 2 * k, y_, z - th), (-bw / 2 * k, y_, z - .02), (-bw / 2 * k * .96, y_, z), (-bw * .16, y_, z - .012), (0, y_, z + .004), (bw * .16, y_, z - .012), (bw / 2 * k * .96, y_, z), (bw / 2 * k, y_, z - .02), (bw / 2 * k, y_, z - th)]
+        real.loft('Rear cushion', [b(y - .28, .34, .95, .06), b(y - .25, .385, 1, .13), b(y - .05, .38, 1, .13), b(y + .20, .36, .98, .13)], hide, smooth=50)
+        def r(z, k, th): yy = y + .15 + (z - .34) * .34; return [(-bw / 2 * k, yy + th, z), (-bw / 2 * k, yy + .02, z), (-bw / 2 * k * .96, yy, z), (-bw * .16, yy + .012, z), (0, yy - .004, z), (bw * .16, yy + .012, z), (bw / 2 * k * .96, yy, z), (bw / 2 * k, yy + .02, z), (bw / 2 * k, yy + th, z)]
+        top = min(.90, height * .80); real.loft('Rear backrest', [r(.36, .97, .10), r(.5, 1, .11), r(top - .12, 1, .10), r(top - .02, .97, .07), r(top, .94, .03)], hide, smooth=50)
+        real.box('Bench base', (bw * .94, .42, .28), (0, y - .02, .16), plas, .01)
+        for x in (-bw * .32, 0, bw * .32):
+            if height > .98: real.blob('Rear headrest', (.23, .085, .13), (x, y + .17 + (top - .34) * .34, top + .055), hide, 3.2, 20)
+        for x in (-bw * .17, bw * .17): real.sweep('Rear seam', [(x, y - .24, .378), (x, y, .372), (x, y + .13, .366)], .003, M(stitch, 0, .6), sides=6); real.sweep('Rear seam', [(x, y + .15 + (z - .34) * .34 + .008, z) for z in (.40, .55, top - .03)], .003, M(stitch, 0, .6), sides=6)
+    return _made('Cabin', was, at, 0, (1, 1, low))
+
+# ---------------------------------------------------------------- Whole vehicles
+# length, width, height, clearance, wheelbase, front overhang, tire radius, tire width, hood front, hood back, belt, then distances from the nose: windshield foot, windshield top, roof end, rear glass foot; then trunk height, tail height, roof width
+_CARS = {
+    'sedan':  (4.80, 1.86, 1.44, .16, 2.86, .86, .345, .235, .74, .97, .99, 1.42, 2.20, 3.28, 4.12, 1.10, 1.07, 1.18),
+    'coupe':  (4.62, 1.90, 1.33, .13, 2.74, .86, .350, .255, .72, .92, .95, 1.50, 2.26, 2.95, 4.08, 1.04, 1.03, 1.12),
+    'sports': (4.52, 1.96, 1.21, .11, 2.65, .98, .350, .285, .60, .82, .87, 1.36, 2.18, 2.70, 3.92, .97, .96, 1.10),
+    'hatch':  (4.25, 1.80, 1.47, .15, 2.63, .83, .325, .215, .78, .99, 1.01, 1.28, 1.98, 3.72, 4.10, 1.08, 1.02, 1.18),
+    'suv':    (4.86, 1.98, 1.76, .22, 2.92, .89, .385, .265, .96, 1.12, 1.16, 1.34, 2.04, 4.24, 4.66, 1.22, 1.14, 1.34),
+    'offroad':(4.55, 1.96, 1.90, .28, 2.80, .80, .420, .290, 1.10, 1.20, 1.24, 1.42, 1.78, 4.30, 4.48, 1.30, 1.24, 1.42),
+    'pickup': (5.80, 2.02, 1.92, .27, 3.62, .96, .410, .280, 1.10, 1.24, 1.29, 1.58, 2.34, 3.70, 3.92, 1.30, 1.30, 1.38),
+    'van':    (5.30, 2.00, 2.10, .18, 3.20, .92, .350, .235, .96, 1.16, 1.18, 1.05, 1.95, 4.98, 5.16, 1.25, 1.15, 1.62)}
+def car(at=(0, 0), turn=0, style='sedan', color='#8f1518', rim='#a9adb3', inside='#2b2c2f', stitch=None, black_roof=False, lights=True, name=None):
+    """A whole finished car with an interior. style: sedan, coupe, sports, hatch, suv, offroad, pickup, van. It gives the parts back as a dict: body, wheels (front right, front left, rear right, rear left as seen from the driver), so the car op can drive it."""
+    if style not in _CARS: raise ValueError('style is one of ' + ', '.join(_CARS))
+    L, W, H, CL, WB, FO, R, TW, HF, HR, BE, WF, WT, RR, RB, DK, TL, RW = _CARS[style]; was = _was(); w = W / 2; Y = lambda d: d - L / 2; box = style in ('offroad',); sport = style in ('sports', 'coupe'); lit = 1.0 if lights else .15; tough = style in ('offroad', 'suv', 'pickup')
+    paint = M(color, .35, .16); trim, gloss, rub, chrome, dark = M('#17181a', .1, .5), M('#0b0c0d', .3, .10), M('#0e0f10', 0, .7), M('#cfd3d6', 1, .12), M('#0d0e0f', .1, .8); glass = M('#1a2126', .1, .02, 0, .52)
+    yf, yr = Y(FO), Y(FO + WB); mid = (RR + WT) / 2; nose = .4 if box else 1.0; bed = style == 'pickup'
+    # Guide lines from the sill to the roof. Every column of points is one place along the car, from the middle of the nose around the side to the middle of the tail.
+    D = [0, 0, .14 * nose + .03, .42, FO, max(WF - .02, FO + .12), (WF + WT) / 2, WT, mid, RR, (RR + RB) / 2, min(RB + .03, L - .42), min((RB + L) / 2 + .03, L - .27), L - .13, L, L]; Dt = list(D); D[9] = min(RR, L - .85); D[10] = min(D[10], L - .62); D[8] = (WT + D[9]) / 2
+    Du = Dt[:11] + [RB + .03, (RB + L) / 2 + .03 if L - RB > .3 else RB + .06]; end_ = lambda d, k: max(d, Du[12] + k * .018)
+    def low(z, x, front, back, wide=1.0):
+        fx = [0, .52, .90 if not box else .95, .985, 1, 1, 1, 1, 1, 1, 1, 1, .995, .93, .52, 0]; return [(w * x * k, Y(d + (front if i < 2 else front * .7 if i == 2 else 0) + (.03 * nose if i == 1 else 0) - (back if i > 13 else back * .7 if i == 13 else 0) - (.03 if i == 14 else 0)), z(i) if callable(z) else z) for i, (d, k) in enumerate(zip(D, fx))]
+    up = lambda a, b, c: (lambda i: a + (b - a) * min(1, max(0, (i - 1) / 4)) if i < 6 else b + (c - b) * max(0, (i - 9) / 5))
+    l0 = low(CL + .02, .925, .10, .10); l1 = low(CL + (.10 if not tough else .14), .985, .02, .03); l2 = low(up((CL + HF) * .52, (CL + BE) * .52, (CL + TL) * .52), .985, 0, 0); l3 = low(up(HF - .10, BE - .15, TL - .13), .998, .02, .02); l4 = low(up(HF, BE, TL), .955 if not box else .975, .05 * nose + .02, .035)
+    xs = [0, .50, .80, .84, .84, .84, (.84 + RW / W) / 2, RW / W, RW / W + .02, RW / W, (.80 + RW / W) / 2, .80, .80, .78, .50, 0]; hz = lambda d: HF + .03 + (HR - HF - .02) * min(1, d / WF) ** .7; rise = [0, 0, 0, 0, 0, 0, (H - .055 + HR) / 2 + .02, H - .055, H - .035, H - .06, (H - .06 + DK) / 2 + .015, DK, (DK + TL) / 2 + .005, TL + .012, TL + .01, TL + .01]
+    dd = [.10 * nose + .03, .11 * nose + .03, .19 * nose + .03, .45] + Du[4:13] + [end_(L - .16, 1), end_(L - .09, 2), end_(L - .085, 2.3)]; l5 = [(w * k, Y(d), rise[i] if i > 5 else hz(d)) for i, (k, d) in enumerate(zip(xs, dd))]
+    de = [.20, .22, .30, .52, D[4], WF - .05, (WF + WT) / 2 - .10, WT - .10, mid, RR + .05, (RR + RB) / 2 + .05, RB + .05, Du[12] + .01, end_(L - .20, 1), end_(L - .16, 2), end_(L - .15, 2.3)]
+    top = [hz(d) + .035 for d in de[:6]] + [(H - .01 + HR) / 2 + .03, H - .012, H, H - .02, (H - .02 + DK) / 2 + .02, DK + .015, (DK + TL) / 2 + .02, TL + .025, TL + .02, TL + .02]; l6 = [(0, Y(d), z) for d, z in zip(de, top)]
+    fl = .055 if style == 'sports' else .035 if not box else .0
+    def swell(p):
+        if fl and abs(p[0]) > w * .6 and p[2] < BE + .02:
+            for y in (yf, yr): k = math.exp(-((p[1] - y) / (R * 1.35)) ** 2) * max(0, min(1, (p[2] - CL) / .25)) * fl * (1.25 if y == yr else 1); p[0] += k if p[0] > 0 else -k
+            if not tough: q = (p[2] - (CL + BE) * .47) / .14; p[0] -= (1 if p[0] > 0 else -1) * .020 * math.exp(-q * q) * max(0, 1 - ((p[1] - (yf + yr) / 2) / (WB * .42)) ** 4)       # the hollow along the doors
+        return p
+    body = real.body('Body', [l0, l1, l2, l3, l4, l5, l6], paint, 7, 6, (3, 4) if not box else (1, 3, 4, 5), swell, .02, 32)
+    # Inside, the shell is lined, so no paint shows from the seats.
+    body.data.materials.append(M('#1d1e20', 0, .85))
+    half = len(body.data.vertices) // 2           # the outer skin's corners come first
+    for p in body.data.polygons:
+        if min(p.vertices) >= half: p.material_index = 1
+    s = real.on(body); f, b = '-Y', '+Y'; SIDE = (('+X', 1), ('-X', -1))
+    mir = lambda l: list(l) + [(-x, y) for x, y in reversed(l) if abs(x) > 1e-6]
+    # Glass first: windshield, rear window, side windows.
+    c0, c1 = .84 * w, RW / 2; WS = mir([(0, Y(WF + .03)), (c0 * .55, Y(WF + .05)), (c0 - .05, Y(WF + .12)), (c1 - .045, Y(WT - .06)), (0, Y(WT - .12))]); s.split(body, WS, '+Z', 'Windshield', .004, .006, glass, .005); s.trim(WS, '+Z', .009, rub, 'Windshield seal', True, flat=.5)
+    if RB - RR > .3 and not bed: RG = mir([(0, Y(RR + .10)), (c1 - .06, Y(RR + .07)), (w * .74, Y(RB - .05)), (0, Y(RB - .01))]); s.split(body, RG, '+Z', 'Rear window', .004, .006, glass, .005); s.trim(RG, '+Z', .009, rub, 'Rear seal', True, flat=.5)
+    else: zt = H - .14; RG = mir([(0, DK + .10 if not bed else BE + .08), (w * .68, DK + .11 if not bed else BE + .08), (c1 * .92, zt - .02), (0, zt)]); s.split(body, RG, b, 'Rear window', .004, .006, glass, .005); s.trim(RG, b, .009, rub, 'Rear seal', True, flat=.5)
+    two = style in ('coupe', 'sports'); pb = WF + (1.38 if two else 1.26) + (.12 if style == 'van' else 0); zb, zt = BE + .035, H - (.125 if H > 1.3 else .115); a0 = WF + (.42 if not box else .22); a1 = WT + (.10 if not box else .06)
+    def win(p): return [(Y(d), z) for d, z in p]
+    wins = [('Front window', win([(a0, zb), (pb, zb + .005), (pb, zt), (a1 + .10, zt - .005), (a1 - .04, zt - .05)]))]
+    if two: wins.append(('Quarter window', win([(pb + .06, zb + .01), (RR + .52, zb + .035), (RR + .06, zt - .045), (pb + .06, zt - .005)])))
+    else:
+        pc = min(pb + .06 + (.98 if style != 'pickup' else .86), RR - .02 if style in ('sedan', 'pickup') else 9); wins.append(('Rear door window', win([(pb + .06, zb + .005), (pc, zb + .02), (min(pc, RR + .02), zt - .02), (pb + .06, zt)])))
+        if style == 'sedan': wins.append(('Quarter window', win([(pc + .05, zb + .03), (RR + .40, zb + .045), (RR + .05, zt - .06), (pc + .05, zt - .03)])))
+        elif style not in ('pickup',): wins.append(('Rear side window', win([(pc + .06, zb + .02), (RB - .14, zb + .05), (RR - .04, zt - .05), (pc + .06, zt - .02)])))
+    for k, q in SIDE:
+        for n, o in wins:
+            if max(p[0] for p in o) - min(p[0] for p in o) > .12: s.split(body, o, k, n, .004, .005, glass, .005); s.trim(o, k, .008, rub if tough else gloss, 'Window seal', True, flat=.5)
+        lo, hi = wins[0][1][0][0] - .06, max(p[0] for p in wins[-1][1]) + .02; s.trim([(lo, zb - .018), (hi, max(p[1] for p in wins[-1][1][:2]) - .018)], k, .007, chrome if style in ('sedan', 'suv') else gloss, 'Belt trim', flat=.6)
+    # Nose: lamps, grille, bumper openings.
+    hw = w * .985; lz = HF - (.075 if not tough else .13); lh = {'sports': .085, 'coupe': .095, 'sedan': .105, 'hatch': .125, 'suv': .13, 'van': .16}.get(style, .19); gw = {'sports': .0, 'sedan': .44, 'coupe': .46, 'suv': .50, 'pickup': .56, 'offroad': .50, 'van': .42, 'hatch': .40}[style]
+    for q in (1, -1):
+        if box: o = real.circle(.105, (q * w * .74, HF - .20), 32); headlight(s, body, o, f, 'round', .12, lit)
+        elif style == 'pickup': headlight(s, body, [(q * x, z) for x, z in ((w * .62, lz - .15), (w * .90, lz - .13), (w * .90, lz + .07), (w * .62, lz + .07))], f, 'truck', .14, lit)
+        else: headlight(s, body, [(q * x, z) for x, z in ((w * .50, lz - lh * .50), (w * .72, lz - lh * .62), (w * .90, lz - lh * .45), (w * .925, lz + lh * .42), (w * .80, lz + lh * .40), (w * .54, lz + lh * .10))], f, 'led' if not style == 'hatch' else 'projector', .12, lit)
+    gz = HF - .10; low0 = CL + .15
+    if gw and box:
+        for i in range(-3, 4): grille(s, body, real.rect(.062, .26, .03, (i * .105, HF - .20)), f, 'open', .05, paint)
+    elif gw: gh = {'sedan': .20, 'coupe': .15, 'suv': .27, 'pickup': .30, 'van': .16, 'hatch': .12}[style]; o = mir([(0, gz - gh), (gw * .72, gz - gh), (gw, gz - gh * .30), (gw * .96, gz + .02), (0, gz + .025)]); grille(s, body, o, f, 'honeycomb' if style in ('coupe', 'hatch') else 'bars' if style != 'suv' else 'mesh', .07, chrome if style in ('sedan', 'pickup') else gloss, gloss); c = s.at(0, gz - gh * .42, f); turned('Badge', [(0, 0), (.050, 0), (.050, .008), (.044, .012), (.040, .009), (0, .009)], chrome, c + V((0, .012, 0)), (0, -1, 0), 40); turned('Badge middle', [(0, 0), (.036, 0), (.030, .005), (0, .006)], gloss, c + V((0, .003, 0)), (0, -1, 0), 32)
+    else: s.panel(real.circle(.036, (0, HF - .035), 28), f, .004, .003, chrome, 'Badge', .001)
+    top = (gz - gh - .055) if gw and not box else HF - (.17 if not box else .42); bot = CL + (.075 if not box else .10)
+    if top - bot > .06: o = mir([(0, bot), (w * .50, bot), (w * .60, bot + (top - bot) * .5), (w * .52, top), (0, top)]); grille(s, body, o, f, 'mesh' if not tough else 'bars', .08, trim)
+    for q in (1, -1):
+        if not box: o = [(q * x, z) for x, z in ((w * .68, bot + .01), (w * .86, bot + .03), (w * .88, min(lz - lh * .5 - .07, top + .02)), (w * .74, top - .02))]; grille(s, body, o, f, 'upright' if sport else 'open', .07, trim); c = s.at(q * w * .78, (bot + top) / 2, f) + V((0, .03, 0)); turned('Fog lamp', [(0, -.01), (.030, -.01), (.036, 0), (.036, .008), (.030, .010), (0, .013)], M('#dfe8ee', .3, .06, .25 * lit), c, (0, -1, 0), 28); turned('Fog ring', [(.035, -.004), (.042, -.004), (.042, .010), (.035, .012), (.035, -.004)], chrome, c, (0, -1, 0), 28)
+    lip = [s.at(x, CL + .035, f) for x in [w * .72 * (i / 12 - 1) for i in range(25)]]; real.sweep('Front lip', [p + V((0, -.004, -.012)) for p in lip], [(-.030, -.010), (.030, -.012), (.034, .0), (.02, .010), (-.030, .008)], trim if not sport else gloss, up=(0, 0, 1))
+    # Tail: lamps, plate, bumper, exhaust.
+    tz = TL - (.10 if not tough else .14)
+    for q in (1, -1):
+        if style in ('suv', 'hatch', 'van', 'pickup', 'offroad'): o = [(q * x, z) for x, z in ((w * .72, tz - .20), (w * .90, tz - .20), (w * .915, tz + .06), (w * .70, tz + .06))]
+        else: o = [(q * x, z) for x, z in ((w * .34, tz - .012), (w * .70, tz - .052), (w * .90, tz - .055), (w * .915, tz + .035), (w * .70, tz + .038), (w * .36, tz + .028))]
+        taillight(s, body, o, b, .07, lit)
+    pz = (CL + TL) * .50 + (.06 if tough else 0); s.panel(real.rect(.56, .17, .02, (0, pz)), b, -.004, .012, trim, 'Plate recess', .003); s.panel(real.rect(.50, .115, .012, (0, pz)), b, .012, .004, M('#e4e6e3', 0, .35), 'Plate', .002); s.letters('REAL 01', (0, pz), b, .062, M('#1c2a44', 0, .5), .014); s.bolts([(x, pz + .038) for x in (-.18, .18)], b, .010, chrome, 'round', 'Plate bolts'); s.panel(real.circle(.036, (0, TL - .055), 28), b, .005, .003, chrome, 'Badge', .001)
+    o = mir([(0, CL + .055), (w * .70, CL + .055), (w * .76, CL + .15), (w * .60, CL + .19), (0, CL + .19)]); s.panel(o, b, .006, .004, trim, 'Diffuser', .003); [s.trim([(x * w * .16, CL + .06), (x * w * .16, CL + .18)], b, .008, trim, 'Diffuser fin', lift=.018) for x in range(-3, 4)] if sport else None; s.seam([(-w * .90, CL + .30), (0, CL + .295), (w * .90, CL + .30)], b, .005, rub, 'Bumper seam')
+    for q in ((1, -1) if not tough else (1,)): c = s.at(q * w * .60, CL + .105, b); turned('Exhaust tip', [(.034, -.14), (.040, -.14), (.042, .030), (.038, .036), (.035, .030), (.034, -.14)], chrome, c, (0, 1, .02), 32); turned('Exhaust inside', [(0, -.10), (.034, -.10), (.034, -.09), (0, -.09)], dark, c, (0, 1, .02), 24)
+    # Hood, trunk or bed, doors: every one is its own part with a real gap.
+    HO = mir([(0, Y(.235)), (w * .55, Y(.25)), (w * .76, Y(.36)), (w * .80, Y(WF - .16)), (w * .50, Y(WF - .045)), (0, Y(WF - .06))]); s.split(body, HO, '+Z', 'Hood', .005, .016, paint)
+    for q in (1, -1): s.trim([(q * w * .30, Y(.34)), (q * w * .42, Y(WF - .20))], '+Z', .013, paint, 'Hood crease', lift=-.004, flat=.45); s.trim([(q * .02 - .20, Y(WF - .01 + .05)), (q * .02 + .28, Y(WF + .13))] if q > 0 else [(-.62, Y(WF + .05)), (-.10, Y(WF + .10))], '+Z', .007, rub, 'Wiper', lift=.012)
+    if bed:
+        o = real.rect(W * .74, L - RB - .24, .03, (0, Y((RB + L) / 2 + .02))); y0, y1 = Y(RB + .14), Y(L - .10); s.split(body, o, '+Z', 'Bed cut', .002, .01, dark); bpy.data.objects.remove(bpy.data.objects['Bed cut']); s.trim(o, '+Z', .016, trim, 'Bed rail', True, flat=.6); z0 = CL + .42; line = M('#1b1c1e', 0, .8); xx = W * .37
+        real.box('Bed floor', (xx * 2 + .02, y1 - y0 + .02, .02), (0, (y0 + y1) / 2, z0), line, .003); [real.box('Bed rib', (.05, y1 - y0 - .04, .018), (x * .16, (y0 + y1) / 2, z0 + .016), line, .006) for x in range(-4, 5)]; [real.box('Bed side', (.02, y1 - y0 + .02, DK - z0), (q * xx, (y0 + y1) / 2, (DK + z0) / 2), line, .003) for q in (1, -1)]; [real.box('Bed end', (xx * 2, .02, DK - z0), (0, y, (DK + z0) / 2), line, .003) for y in (y0, y1)]
+        s.seam([(-w * .70, CL + .34), (-w * .70, TL - .02), (w * .70, TL - .02), (w * .70, CL + .34)], b, .007, rub, 'Tailgate gap')
+    elif L - RB > .3: o = mir([(0, Y(RB + .06)), (w * .74, Y(RB + .05)), (w * .76, Y(L - .19)), (0, Y(L - .115))]); s.split(body, o, '+Z', 'Trunk lid', .005, .016, paint)
+    else: s.seam([(-w * .68, CL + .30), (-w * .68, TL + .02), (-w * .64, DK + .02)], b, .006, rub, 'Hatch gap'); s.seam([(w * .68, CL + .30), (w * .68, TL + .02), (w * .64, DK + .02)], b, .006, rub, 'Hatch gap')
+    if style in ('sports', 'coupe'): z = [s.at(x, Y(L - .17), '+Z') for x in [w * .74 * (i / 10 - 1) for i in range(21)]]; real.sweep('Spoiler', [p + V((0, .02, .012)) for p in z], [(-.055, -.014), (.045, .016), (.050, .024), (-.04, .004)], gloss, up=(0, 0, 1))
+    ar = R + (.055 if not tough else .075); d0 = max(FO + ar + .05, WF - .06 if style != 'van' else 0); end = FO + WB; doors = [(d0, pb + .03)] + ([] if two else [(pb + .03, end - .02)]); zlo = CL + (.12 if not tough else .16)
+    for k, q in SIDE:
+        for i, (a, e) in enumerate(doors):
+            o = [(Y(a), zlo), (Y(e - (0 if i == 0 else ar * .86 + .06)), zlo), (Y(e - (0 if i == 0 else ar * .62 + .04)), zlo + .20), (Y(e), min(BE - .10, R + ar + .12)), (Y(e), BE + .012), (Y(a), BE + .004)]
+            if i == 0: o = [(Y(a), zlo), (Y(e), zlo), (Y(e), BE + .012), (Y(a), BE + .004)]
+            s.split(body, o, k, 'Door', .0045, .016, paint); hy, hz_ = Y(e - .17), BE - .085; s.panel(real.rect(.20, .052, .024, (hy, hz_)), k, .002, .002, gloss, 'Handle cup'); p = [s.at(hy + d, hz_, k, l) for d, l in ((-.095, .006), (-.075, .030), (.075, .030), (.095, .006))]; real.sweep('Handle', real.curve(p, 5), real.circle(.012, steps=12, squash=.7), paint if not tough else trim)
+        s.seam([(Y(pb + .03), BE + .02), (Y(pb + .03), zt + .01)], k, .008, rub, 'Pillar gap'); s.panel([(Y(FO + ar * 1.0 + .015), CL + .02), (Y(FO + WB - ar - .015), CL + .02), (Y(FO + WB - ar - .025), CL + .085), (Y(FO + ar + .025), CL + .085)], k, .010, .004, trim, 'Side skirt', .003)
+        # Mirror: arm, shell, glass, turn signal.
+        c = s.at(Y(a0 - .03), BE + .045, k); m = c + V((q * .155, -.01, .045)); real.loft('Mirror arm', [[tuple(p + V((0, y, z))) for y, z in ((-.03, -.010), (.03, -.010), (.03, .010), (-.03, .010))] for p in (c - V((q * .01, 0, 0)), c + V((q * .06, -.003, .005)), m + V((-q * .04, 0, -.045)))], gloss); real.blob('Mirror shell', (.21, .11, .135), m, paint, 3.2, 30); real.blob('Mirror base', (.20, .105, .05), m + V((0, .004, -.046)), gloss, 3.4, 24); real.plate('Mirror glass', real.rect(.165, .098, .03, (m.x, m.z + .003)), .005, 'Y', (0, m.y + .049, 0), M('#b9c5cd', 1, .03), .001); real.sweep('Mirror signal', [m + V((q * (.02 + .016 * i), -.054 + .0016 * i * i, .0)) for i in range(5)], .004, M('#e8871e', 0, .2, .3 * lit), sides=8)
+    if black_roof: s.panel(mir([(0, Y(WT - .06)), (c1 - .05, Y(WT - .01)), (c1 - .05, Y(RR - .01)), (0, Y(RR + .05))]), '+Z', .002, .002, gloss, 'Black roof')
+    if style in ('suv', 'offroad', 'van'):
+        for q in (1, -1): p = [s.at(q * (c1 - .10), Y(WT + .22 + (RR - WT - .40) * i / 8), '+Z') for i in range(9)]; real.sweep('Roof rail', [p[0]] + [a + V((0, 0, .045)) for a in p[1:-1]] + [p[-1]], .013, chrome if style == 'suv' else trim, sides=12)
+    fin = s.at(0, Y(RR - .10), '+Z'); real.loft('Fin antenna', [[(x * k, fin.y + y0 * 1.0, fin.z - .004 + z) for x, y0 in ((-.022, -.06 + z), (0, -.075 + z * 1.6), (.022, -.06 + z), (.020, .05), (-.020, .05))] for z, k in ((0, 1), (.03, .55), (.055, .16))], paint)
+    # Arches, wheels, floor, cabin.
+    for y in (yf, yr):
+        for k, q in SIDE: arch(body, (q * (w - .10), y, R), ar, q, .36, .016 if tough else .008, None, trim if tough else paint, CL)
+    wl = wheel((w - TW / 2 - .005 + (.018 if fl else 0), yf, R), R, TW, 0, rim, style='offroad' if box or style == 'pickup' else 'sport'); x = wl.location.x; ws = [wl, copy(wl, (-x, yf, R), 180), copy(wl, (x, yr, R)), copy(wl, (-x, yr, R), 180)]
+    real.box('Floor pan', (W * .80, L * .88, .03), (0, 0, CL + .05), dark, .006); real.sweep('Exhaust pipe', [(w * .30, yf + .5, CL + .02), (w * .30, yr - .5, CL + .02), (w * .60 if not tough else w * .6, yr + .35, CL + .06), (w * .60, Y(L - .16), CL + .10)], .028, M('#77797c', 1, .4), sides=14)
+    for y in (yf, yr): real.sweep('Axle', [(-x + .10, y, R), (x - .10, y, R)], .032, trim, sides=14)
+    fz = CL + .075; rows = 1 if two and style == 'sports' else 2; cabin((0, Y(WF + .12), fz), (RR if not bed else RR - .05) - WF + (.28 if style == 'sedan' else .05 if bed else 0), W * .80, H - fz - .03, rows, inside, stitch or '#8d8f92', sport=sport, lit=lit)
+    # Door cards and the headliner close the view in.
+    card, cloth_ = _hide(inside), M('#6f7174', 0, .9)
+    for k, q in SIDE:
+        for i, (a, e) in enumerate(doors):
+            a = max(a, WF + .2); e = e if i == 0 else min(e, end - ar * .98); n = 7; P = []
+            for t in (.055, .070): P += [s.at(Y(a + .05 + (e - a - .10) * j / n), z, k) - V((q * t, 0, 0)) for z in (fz + .18, BE - .30, BE - .02) for j in range(n + 1)]
+            m = 3 * (n + 1); F = [(j + r * (n + 1), j + 1 + r * (n + 1), j + 1 + (r + 1) * (n + 1), j + (r + 1) * (n + 1)) for r in (0, 1) for j in range(n)]; E_ = [j for j in range(n + 1)] + [2 * n + 1, 3 * n + 2] + [2 * (n + 1) + j for j in range(n - 1, -1, -1)] + [n + 1]; F = F + [tuple(v + m for v in t[::-1]) for t in F] + [(E_[(j + 1) % len(E_)], E_[j], E_[j] + m, E_[(j + 1) % len(E_)] + m) for j in range(len(E_))]
+            _mesh('Door card', P, F if q > 0 else [t[::-1] for t in F], card); c = s.at(Y((a + e) / 2 + .04), BE - .24, k) - V((q * .10, 0, 0)); real.box('Door armrest', (.075, .40, .045), c, card, .014); real.sweep('Door pull', [c + V((-q * .02, -.14, .02)), c + V((-q * .03, -.12, .05)), c + V((-q * .03, .02, .05)), c + V((-q * .02, .04, .02))], .009, chrome, sides=10); turned('Speaker', [(0, 0), (.075, 0), (.075, .006), (.066, .010), (0, .007)], trim, s.at(Y(a + .22), fz + .30, k) - V((q * .066, 0, 0)), (-q, 0, 0), 32)
+    real.box('Inside mirror', (.20, .025, .06), (0, Y(WT - .04), H - .13), rub, .010); real.sweep('Mirror stem', [(0, Y(WT - .04), H - .11), (0, Y(WT - .08), H - .045)], .007, rub, sides=8)
+    # One object for the car and four wheels, so it can be moved, driven and edited.
+    hold = {o.name for o in ws}; l = [o for o in list(bpy.data.objects) if o.name not in was and o.type == 'MESH' and o.name not in hold]; bpy.context.view_layer.update(); o = real.join(name or style.capitalize(), l); o.name = name or style.capitalize(); o.data.transform(o.matrix_world); T = Matrix.Translation(tuple(at) + (0,) * (3 - len(at))) @ Matrix.Rotation(math.radians(turn), 4, 'Z'); o.matrix_world = T
+    for i, x in enumerate(ws): x.name = o.name + ' wheel ' + ('FL', 'FR', 'RL', 'RR')[i]; x.matrix_world = T @ x.matrix_world; x.parent = o; x.matrix_parent_inverse = o.matrix_world.inverted()
+    return {'body': o, 'wheels': ws}
+
+THINGS = {n: globals()[n] for n in ('car', 'wheel', 'cabin', 'seat', 'dashboard', 'steering_wheel', 'house', 'shop', 'street', 'street_lamp', 'bench', 'hydrant', 'bin', 'fence', 'hedge', 'tree', 'rock', 'grass', 'terrain', 'path', 'crate', 'barrel', 'well', 'sofa', 'table', 'chair', 'books', 'shelf', 'lamp', 'plant', 'floorboards', 'room')}
+def make(thing, *a, **k):
+    """A finished, detailed thing in one line, for example make('car', (0, 0), style='suv')."""
+    t = str(thing).strip().lower().replace(' ', '_')
+    if t in _CARS: k.setdefault('style', t); t = 'car'
+    if t not in THINGS: raise ValueError('Real can make: ' + ', '.join(sorted(THINGS)) + '. ' + ', '.join(_CARS) + ' are cars.')
+    return THINGS[t](*a, **{n: tuple(v) if isinstance(v, list) and n != 'points' else v for n, v in k.items()})

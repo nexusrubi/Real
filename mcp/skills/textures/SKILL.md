@@ -13,12 +13,15 @@ Flat color on a wall, floor, roof or ground looks unfinished. Give every large s
 4. along='X', 'Y' or 'Z' turns grain and rows. Wood grain runs along the length of a board, always. A post is along Z, a floorboard along its long side.
 5. vary=True gives every loose piece another part of the picture. Use it for planks, stones, tiles, books and logs, so no two look alike.
 6. Use three tints of one texture instead of one: three woods for a chest, four stones for a wall. Pick one at random for each part.
-7. Your own recipe: base and layers, from large to small. Kinds: Noise, Grain, Cells, Cracks, Bricks, BrickTone, Tiles, TileTone, Stripes, Dots, Speckle, Weave, Scales, Rings, Veins, Fill. First Noise at scale 3 to 5 for uneven tone, then the pattern, then Speckle at 20 to 30 for grit. cover is how much of it shows, sharp its edge, warp bends it, and height makes light catch it: above 0 sticks out, below 0 sinks in.
+7. Your own recipe: base and layers, from large to small. Kinds: Noise, Grain, Cells, Cracks, Bricks, BrickTone, Tiles, TileTone, Stripes, Dots, Speckle, Weave, Scales, Rings, Veins, Fill, Hex, HexTone, Chevron, ChevronTone, Check, Scratch. First Noise at scale 3 to 5 for uneven tone, then the pattern, then Speckle at 20 to 30 for grit. cover is how much of it shows, sharp its edge, warp bends it, and height makes light catch it: above 0 sticks out, below 0 sinks in.
 8. Recipes that work:
    cloth: Weave at 24, opacity 0.8, height 0.5, then soft Noise at 4.
    mossy stone: Noise, Speckle, then green Noise at 3, cover 0.4, sharp 0.55, warp 0.7.
    old iron: base #3a3b3d, Noise at 7, then brown Noise at 5 with cover 0.22.
    pavement: TileTone, Noise, then Tiles with cover 0.06, sharp 0.9 and height -0.9.
+   worn paint: a dark base, soft Noise at 3, light Scratch at 8 with cover 0.4 and sharp 0.9, Speckle at 9 with cover 0.03 for chips.
+   decals (Real 1.1 or newer): base '#00000000' is see-through, so only the layers show. fit=True lays one picture over the whole object.
+   Keep things clean: no dirt, rust or mud unless the user asks for it.
 9. Big ground shows its repeats. Break it up with tufts, stones, patches, paths and a second material.
 10. A texture never replaces shape. Bricks can be a picture, but sills, corner stones, frames, seams and gaps are modeled.
 11. Leave textures off for glass, chrome, car paint and anything smaller than a hand.

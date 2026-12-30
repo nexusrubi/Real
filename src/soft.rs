@@ -296,21 +296,34 @@ pub fn picture_at(f: &Frame, w: usize, h: usize, fine: bool) -> egui::ColorImage
                         let u = [0, 1, 2].map(|i| at(i, 6).truncate() * Vec2::new(im[0].width() as f32, im[0].height() as f32));
                         ((u[1] - u[0]).perp_dot(u[2] - u[0]).abs() / (s[1] - s[0]).perp_dot(s[2] - s[0]).abs().max(1e-6)).max(1e-6).log2() * 0.5
                     }).clamp(0.0, 12.0);
+                    // Which way the picture runs across the surface, per unit of it.
+                    let run = im.and_then(|_| {
+                        let (p, u) = ([0, 1, 2].map(|i| o.model.transform_point3(at(i, 0))), [0, 1, 2].map(|i| at(i, 6).truncate()));
+                        let (e, g, a, b) = (p[1] - p[0], p[2] - p[0], u[1] - u[0], u[2] - u[0]); let d = a.perp_dot(b);
+                        (d.abs() > 1e-9).then(|| ((e * b.y - g * a.y) / d, (g * a.x - e * b.x) / d))
+                    });
                     fill([0, 1, 2].map(|i| m * at(i, 0).extend(1.0)), bw, bh, &rows, |x, y, z, s| {
                         let i = (y - rows.start) * bw + x;
                         if z > dep[i] { return; }
                         let mix = |k: usize| at(0, k) * s.x + at(1, k) * s.y + at(2, k) * s.z;
                         let p = o.model.transform_point3(mix(0));
                         let v = if f.cam.ortho { -fwd } else { (eye - p).normalize_or(-fwd) };
-                        let n = (nm * mix(3)).normalize_or(v);
+                        let mut n = (nm * mix(3)).normalize_or(v);
                         let back = n.dot(v) < 0.0;
-                        let (mut a, uv) = (Vec4::from(mt.color), mix(6).truncate());
-                        if let Some(im) = im { let k = (size as usize).min(im.len() - 1); let n = (k + 1).min(im.len() - 1); a *= dab(&im[k], uv).lerp(dab(&im[n], uv), size.fract()); }
-                        if a.w < 0.05 { return; }
+                        let (mut a, uv) = (Vec4::from(mt.color), mix(6).truncate()); let (mut ta, mut tr, mut face) = (1.0f32, 0.0f32, Vec3::ZERO);
+                        if let Some(im) = im { let k = (size as usize).min(im.len() - 1); let n = (k + 1).min(im.len() - 1);  let q = dab(&im[k], uv).lerp(dab(&im[n], uv), size.fract()); a = (a.xyz() * q.xyz()).extend(a.w); ta = q.w;
+                            // The bright and dark of a picture stand a few millimeters apart, so light catches its grain.
+                            let l = |q: Vec4| (q.x + q.y + q.z) * 0.33; tr = 0.5 - l(q);
+                            if let Some((t, b)) = run { let e = 1.0 / im[k].width() as f32; let (du, dv) = ((l(dab(&im[k], uv + Vec2::new(e, 0.0))) - l(dab(&im[k], uv - Vec2::new(e, 0.0)))) / (2.0 * e), (l(dab(&im[k], uv + Vec2::new(0.0, e))) - l(dab(&im[k], uv - Vec2::new(0.0, e)))) / (2.0 * e));
+                                face = (t * (du / t.length_squared().max(1e-9)) + b * (dv / b.length_squared().max(1e-9))) * 0.0025; face *= (0.6 / face.length().max(1e-4)).min(1.0); }
+                        }
+                        n = (n - face * if back { -1.0 } else { 1.0 }).normalize_or(n);
+                        if a.w * ta < 0.02 { return; }
                         let col3 = a.xyz();
+                        let mt = Material { roughness: mt.roughness * (1.0 + tr * 0.5), tex: None, name: String::new(), ..mt };
                         let mut c = l.lit(&mt, col3, &mut a.w, p, if back { -n } else { n }, v);
                         if back { c *= 0.8; }
-                        col[i] = col[i].lerp(c, if solid && im.is_none() { 1.0 } else { a.w });
+                        col[i] = col[i].lerp(c, if solid && im.is_none() { 1.0 } else { a.w * ta });
                         if solid { dep[i] = z; }
                     });
                 }

@@ -269,7 +269,8 @@ class Mesh(_ID):
     calc_normals = calc_normals_split = free_normals_split = calc_tangents = update
     def clear_geometry(self): self._b().clear()
     def transform(self, m, **k):
-        self._b().transform(m)
+        if isinstance(self._src, dict) and not self._cuts and not m.is_negative: self._keep(_real.call('gather', {'parts': [{'mesh': self._src, 'm': [float(x) for r in m for x in r], 'at': []}]}))
+        else: self._b().transform(m)
     def flip_normals(self): [f.normal_flip() for f in self._b().faces]
     def copy(self):
         m = data.meshes.new(self.name); r = self._raw() if self._cuts or isinstance(self._src, dict) else None

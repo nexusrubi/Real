@@ -10,7 +10,7 @@ static PASTED: Mutex<Option<String>> = Mutex::new(None);
 pub fn pasted(s: String) { *PASTED.lock().unwrap() = Some(s); }
 
 #[derive(Default)]
-pub struct Code { pub open: bool, text: String, read: bool, said: String, bad: bool, rx: Option<Receiver<Result<py::Made, String>>> }
+pub struct Code { pub open: bool, text: String, read: bool, said: String, bad: bool, /** Whether the Add menu asked for it. */ making: bool, rx: Option<Receiver<Result<py::Made, String>>> }
 
 pub const EXAMPLES: [(&str, &str); 3] = [("Spiral stairs", include_str!("py/stairs.py")), ("City block", include_str!("py/city.py")), ("Twisted tower", include_str!("py/tower.py"))];
 const WORDS: [&str; 24] = ["import", "from", "as", "def", "return", "for", "in", "while", "if", "elif", "else", "and", "or", "not", "with", "class", "try", "except", "lambda", "break", "continue", "pass", "True", "False"];
@@ -49,6 +49,16 @@ impl App {
         self.code.rx = Some(py::run(self.code.text.clone(), self.ed.scene.resting())); self.code.said.clear();
         if let Some(f) = place() { let _ = std::fs::write(f, &self.code.text); }
     }
+    /// Builds a finished thing from the Add menu, next to what is there already.
+    pub(crate) fn make(&mut self, i: usize) {
+        if self.code.rx.is_some() { self.ed.err("Still building the last one"); return; }
+        if self.ed.modal.is_some() { self.ed.confirm(); }
+        let (name, _, what, half) = crate::cmds::MAKES[i];
+        let x = self.ed.scene.bounds(&|o| o.visible).map_or(0.0, |b| b.1.x + half + 0.6);
+        let z = if what == "'wheel'" { ", 0.35" } else { "" };
+        self.code.rx = Some(py::run(format!("import real\nreal.make({}, at=({x:.2}, 0{z}){})\n", what.split(", ").next().unwrap(), what.split_once(", ").map_or(String::new(), |r| format!(", {}", r.1))), self.ed.scene.resting()));
+        self.code.making = true; self.code.said.clear(); self.ed.say(&format!("Building: {name}"));
+    }
     pub(crate) fn code_window(&mut self, ctx: &Context) {
         if let Some(rx) = &self.code.rx {
             match rx.try_recv() {
@@ -57,6 +67,7 @@ impl App {
                     self.code.rx = None; let r = r.unwrap_or_else(|_| Err("Python stopped working. Try again.".into()));
                     let r = r.and_then(|m| agent::kept(&mut self.ed, |ed| agent::python_now(ed, &m, &json!({ "look": false, "by": "user" }))));
                     self.code.bad = r.is_err(); if r.is_ok() { self.ed.frame_all(); } if r.is_ok() && small(ctx) { self.code.open = false; } self.code.said = match r { Ok(d) => d.text, Err(e) => e };
+                    if std::mem::take(&mut self.code.making) && self.code.bad { let e = self.code.said.clone(); self.ed.err(&e); }
                 }
             }
         }

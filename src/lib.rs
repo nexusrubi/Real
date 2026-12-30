@@ -378,6 +378,7 @@ impl App {
             C::Music => self.music_open = true,
             C::Link => self.link_open = !self.link_open,
             C::Python => { self.sheet = None; self.code.open ^= true; }
+            C::Make(i) => { self.sheet = None; self.make(i as usize); }
             C::Lighting => self.sun_open = !self.sun_open,
             C::Record => { self.sheet = None; self.media.film_open ^= true; },
             C::Sfx => { self.sheet = None; self.media.sounds_open ^= true; },

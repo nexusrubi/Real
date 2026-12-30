@@ -79,6 +79,8 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
             if let Some(t) = args.get("time").filter(|t| !t.is_null()) { ed.fx_t = t.as_f64().filter(|t| (0.0..=600.0).contains(t)).ok_or("time must be from 0 to 600 seconds")?; ed.fx_play = false; if ed.anim { let n = ed.scene.clip.length as f32; let f = ed.fx_t as f32 * crate::anim::FPS; ed.seek(if f > n { f % n } else { f }); } }
             Ok(Out::Shot)
         }
+        // A build that makes finished things runs as a script, so the app stays quick meanwhile.
+        "build" if made(args).is_some() => { let mut a = args.clone(); a["code"] = made(args).unwrap().into(); run(ed, "python", &a) }
         "build" => {
             let l = args["steps"].as_array().ok_or("build needs a list of steps")?;
             if l.is_empty() || l.len() > 200 { return Err("Give between 1 and 200 steps. For more, use script".into()); }
@@ -156,6 +158,13 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
     }
 }
 
+/// The script for a build with `make` steps in it: those come first, then the others in their order.
+fn made(args: &Value) -> Option<String> {
+    let l = args["steps"].as_array()?;
+    if !l.iter().any(|s| s["op"] == "make") { return None; }
+    let text = serde_json::to_string(&Value::Array(l.clone()).to_string()).ok()?;
+    Some(format!("import real, json\nfor s in json.loads({text}):\n    op = s.pop('op', '')\n    if op == 'make': real.make(s.pop('thing', ''), **s.pop('options', {{}}), **s.pop('settings', {{}}), **s)\n    else: real.step(op, **s)\n"))
+}
 /// Takes over what a script made, as one step to undo, and shows it.
 pub fn python_now(ed: &mut Editor, m: &crate::py::Made, args: &Value) -> R<Done> {
     let (was, at) = (ed.anim, ed.at);

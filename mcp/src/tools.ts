@@ -60,17 +60,19 @@ const section = { type: "object", required: ["at", "size"], additionalProperties
 const paint = {
   type: "object", required: ["kind"], additionalProperties: false,
   properties: {
-    kind: { type: "string", enum: ["Noise", "Grain", "Cells", "Cracks", "Bricks", "BrickTone", "Tiles", "TileTone", "Stripes", "Dots", "Speckle", "Weave", "Scales", "Rings", "Veins", "Fill", "Hex", "HexTone", "Chevron", "ChevronTone", "Check"], description: "Noise is clouds. Grain is long fibres. Cells gives each stone its own tone and Cracks draws the gaps between them; Bricks and BrickTone, and Tiles and TileTone, pair up the same way with the same scale and seed." },
+    kind: { type: "string", enum: ["Noise", "Grain", "Cells", "Cracks", "Bricks", "BrickTone", "Tiles", "TileTone", "Stripes", "Dots", "Speckle", "Weave", "Scales", "Rings", "Veins", "Fill", "Hex", "HexTone", "Chevron", "ChevronTone", "Check", "Scratch"], description: "Noise is clouds. Grain is long fibres. Cells gives each stone its own tone and Cracks draws the gaps between them; Bricks and BrickTone, and Tiles and TileTone, pair up the same way with the same scale and seed. Scratch is thin scrapes." },
     color: str("Hex color."), scale: pair("Repeats across and up, 1 to 64."), opacity: num("0 to 1."), cover: num("0 to 1, how much of the surface it covers."), sharp: num("0 is a soft edge, 1 a hard one."), warp: num("0 to 1, how much it wobbles."), height: num("Lit as if raised above 0 or sunken below, about -2 to 2."), seed: whole("Another number gives another layout."),
   },
 };
 
-/** One line makes a finished part. Kept short: every connected AI pays for this on each message. */
-const KIT =
-  "import kit: finished, detailed parts in one line. If the import fails, the app is older than 1.1: use real, and tell the user to update. at is (x, y) or (x, y, z), turn in degrees, fronts face -Y. " +
-  "house(at, turn, width, depth, floors, wall='brick|stone|plaster|wood|concrete', roof='#hex', porch, chimneys), shop(at, turn, width, floors, wall, style=0-2, escape, tank), street(length, at, turn, lanes), street_lamp, bench, hydrant, bin, fence(points, height, 'iron|wood|picket', ground), hedge(a, b), " +
-  "tree(at, height, 'oak|birch|pine|palm|dead', 'green|dark|autumn|blossom', seed), rock(at, size, seed, moss=), grass((x0, y0, x1, y1), ground, count, height, keep, flowers=), terrain(size, ground, texture), path(points, width, ground), scatter(objects, area, count, ground, gap=), " +
-  "room((w, d, h), at, wall, floor), sofa(at, turn, length, color), chair, table(at, turn, (w, d, h), round=), shelf, books(at, length), lamp(at, height), plant, wheel(at, radius, width, turn), crate, barrel, well, copy(object, at, turn). ground is a height or your ground(x, y). Mix them with your own parts.";
+/** One line makes a finished thing. Kept short: every connected AI pays for this on each message. */
+const MAKE =
+  "Finished, detailed things are built in (Real 1.1 or newer; in an older app shape them yourself): real.make(thing, at, turn, ...) in python, or a make step in build. at is (x, y) or (x, y, z), turn in degrees, fronts face -Y. " +
+  "Cars with doors, lamps, glass and a full interior: make('sedan|coupe|sports|hatch|suv|offroad|pickup|van', at, turn, color=, rim=, inside=, black_roof=) gives {'body', 'wheels'}. wheel(at, radius, width, turn, rim=, style='sport|offroad'), cabin(at, length, width, height, rows, color, sport=), seat, dashboard, steering_wheel. " +
+  "house(at, turn, width, depth, floors, wall='brick|stone|plaster|wood|concrete', roof='#hex', porch, chimneys), shop(at, turn, width, floors, wall, style=0-2, escape, tank), street(length, at, turn, lanes), street_lamp, bench, hydrant, bin, fence(points, height, 'iron|wood|picket'), hedge(a, b), " +
+  "tree(at, height, 'oak|birch|pine|palm|dead', 'green|dark|autumn|blossom', seed), rock(at, size, seed, moss=), grass((x0, y0, x1, y1), ground, count, height, keep, flowers=), terrain(size, ground, texture), path(points, width, ground), " +
+  "room((w, d, h), at, wall, floor), sofa(at, turn, length, color), chair, table(at, turn, (w, d, h), round=), shelf, books(at, length), lamp(at, height), plant, crate, barrel, well. ground is a height or your ground(x, y). real.copy(object, at, turn) repeats one, real.spread(objects, area, count, ground, gap=) scatters them. " +
+  "For a vehicle of your own shape: s = real.on(body), then real.headlight(s, body, outline, '-Y', 'led|projector|truck|round'), real.taillight(s, body, outline, '+Y'), real.grille(s, body, outline, '-Y', 'bars|upright|mesh|honeycomb'), real.pocket for any lined opening, real.arch(body, wheel middle, radius, side=1 or -1). They cut in with real depth: never lay flat shapes on for lamps, grilles or wheels, and always give it a cabin.";
 
 const step = {
   type: "object",
@@ -79,8 +81,9 @@ const step = {
   properties: {
     op: {
       type: "string",
-      enum: ["mesh", "outline", "lathe", "pipe", "add", "text", "edit", "faces", "modifier", "boolean", "duplicate", "delete", "sculpt", "loft", "sweep", "along", "scatter", "texture", "effect", "rig", "act", "attach", "animate", "motion", "follow", "car", "drive", "light", "lighting"],
+      enum: ["mesh", "outline", "lathe", "pipe", "add", "text", "edit", "faces", "modifier", "boolean", "duplicate", "delete", "sculpt", "loft", "sweep", "along", "scatter", "texture", "effect", "rig", "act", "attach", "animate", "motion", "follow", "car", "drive", "light", "lighting", "make"],
       description:
+        "make: a finished thing with all its detail, such as a car, wheel, house, tree or sofa; give thing and options. " +
         "mesh: your own vertices and faces, the main way to build. outline: draw a flat outline with points and give it thickness, for walls, blades, panels and logos. " +
         "lathe: spin a profile around the up axis, for vases, wheels, barrels and columns. pipe: a round tube along a path of vertices, for cables, limbs, handles and branches. " +
         "add: a plain primitive, only for something that really is one or as a cutter for boolean. text: 3D letters. edit: move, resize or recolor an object. " +
@@ -96,6 +99,8 @@ const step = {
         "drive: a test drive of that car as animation, with the wheels, springs, body roll, engine and suspension sound worked out for real. act picks the course. car and drive need Real 1.0.9. " +
         "light: a lamp or spotlight. Give object to change an existing one. lighting: the sun, time of day, shadows and baseplate.",
     },
+    thing: str("For make: sedan, coupe, sports, hatch, suv, offroad, pickup, van, wheel, cabin, seat, dashboard, steering_wheel, house, shop, street, street_lamp, bench, tree, rock, room, sofa, table, chair, shelf, lamp, plant and more."),
+    options: { type: "object", description: "For make: such as {\"at\": [0, 0], \"turn\": 90, \"color\": \"#8f1518\"}." },
     object: str("The object to act on, by name. Needed by every op that changes an existing object."),
     name: str("Name for the new object, or a new name when editing."),
     shape: { type: "string", enum: ["Cube", "UvSphere", "IcoSphere", "Cylinder", "Cone", "Torus", "Plane", "Circle", "Grid", "Wedge", "CornerWedge", "Pyramid", "Tube", "Capsule", "Stairs", "Arch", "Gear", "Path"], description: "For add." },
@@ -214,9 +219,9 @@ export const TOOLS = [
     name: "python",
     title: "Model with Python",
     description:
-      "The best way to build. Blender's Python inside Real: bpy, bmesh, mathutils, math, plus two modules that save most of the typing:\n" + KIT +
+      "The best way to build. Blender's Python inside Real: bpy, bmesh, mathutils, math, plus real, which saves most of the typing.\n" + MAKE +
       "\nimport real: shaping tools, each gives a Blender object. mat(hex, metallic, roughness, glow, alpha, texture=, repeat=), box(name, size, at, mat, bevel), plate(name, outline, thickness, axis, at, mat), lathe(name, [[r, h]...], mat, at, axis), sweep(name, path, radius or profile, mat), loft(name, sections, mat, mirror), sheet(name, f(u, v), nu, nv, thickness, mat), body(name, guide lines, mat) for cars and hulls, sculpt(name, shapes, mat) for living things, copies(name, object, places), on(object) for panels, seams, bolts and letters on a surface, join, mirror, around, lighting(time_of_day=, baseplate=). " +
-      "For arguments open skills with python first, unless the kit is enough.\n" +
+      "For arguments open skills with python first, unless real.make is enough.\n" +
       "One script per model. The reply has a small picture and mistakes. To change something send edit with only the bits to replace, never the whole script again.",
     inputSchema: { type: "object", properties: { code: str("The whole script."), edit: { type: "array", minItems: 1, maxItems: 60, items: { type: "object", required: ["find", "replace"], additionalProperties: false, properties: { find: str("Text that is in the last script exactly once."), replace: str("What takes its place. To add parts, find a line and give it back with new lines after it.") } }, description: "Instead of code: changes to the last script." }, look: yes("Set false to skip the picture and check.") }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
@@ -359,7 +364,7 @@ export function ops(l: string[]): string {
   return out.join("\n\n");
 }
 /** The whole real module. Only for those who ask. */
-export const PYTHON = KIT + "\n\n" +
+export const PYTHON = MAKE + "\n\n" +
 "The best way to build anything detailed: Blender's Python, run inside Real. bpy, bmesh, mathutils and math work as in Blender: meshes, curves, text, materials with Principled BSDF, all usual modifiers and operators, booleans, keyframes. A whole car, house or machine of hundreds of parts fits in one script, and the user watches it grow part by part.\n" +
       "import real adds shaping tools that save most of the typing. They return ordinary Blender objects:\n" +
       "real.mat('#7a1020', metallic, roughness, glow, alpha). Give it, or a hex color, as material below.\n" +
@@ -381,7 +386,7 @@ export const PYTHON = KIT + "\n\n" +
 export const INSTRUCTIONS =
   "Real is a 3D modeling app on the user's device. Z is up, the front faces -Y, right is +X, the floor is z = 0. " +
   "The user pays for every word and picture, so work in few calls: plan silently, write one python script, look at the picture it answers with, fix real mistakes with one edit, then stop and say in a sentence or two what you made. Don't explain plans, don't repeat code in the chat, don't take extra pictures, and open a skill only when you don't know how. More rounds only if the user asks. " +
-  "Use the kit for everything it has, and your own shaping for the main thing the user asked for. " +
+  "Use real.make for everything it has, and your own shaping for the main thing the user asked for. " +
   "Quality comes from the right proportions, separate parts with gaps, trims, beveled edges and textures on large surfaces, not from stacked cubes. " +
-  "Fire, smoke and magic: the effect op. Living things: real.sculpt, then rig and act. Vehicles: real.body and kit.wheel, then the car op. " +
+  "Fire, smoke and magic: the effect op. Living things: real.sculpt, then rig and act. Vehicles: real.make for a normal car; for one of a kind, real.body with real.headlight, real.grille, real.arch, wheels and a cabin; then the car op. Keep surfaces clean: no dirt, rust or mud unless asked. " +
   "If the scene isn't empty and the user means something in it, call get_scene first. If they gave a reference, call see_reference first.";

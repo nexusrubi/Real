@@ -113,8 +113,12 @@ fn glb(sc: &Scene, it: &[Item], lamps: &[&Object], k: f32) -> Res<Vec<u8>> {
             let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
             for (fi, f) in i.m.faces.iter().enumerate() {
                 if (f.mat as usize).min(i.o.mats.len().max(1) - 1) != mi { continue; }
-                for t in i.m.triangulate_face(f) { for c in t {
-                    let (a, b, w) = (up(i.m.pos[f.v[c] as usize]), up(cn[fi][c]), f.uv[c]);
+                for t in i.m.triangulate_face(f) {
+                    // Slivers without any area show nothing, and strict readers refuse them.
+                    let q = t.map(|c| i.m.pos[f.v[c] as usize]); let flat = (q[1] - q[0]).cross(q[2] - q[0]).normalize_or_zero();
+                    if flat == Vec3::ZERO { continue; }
+                    for c in t {
+                    let (a, b, w) = (up(i.m.pos[f.v[c] as usize]), up(cn[fi][c].normalize_or(flat)), f.uv[c]);
                     let key = [a.x, a.y, a.z, b.x, b.y, b.z, w.x, w.y].map(f32::to_bits);
                     let next = map.len() as u32;
                     idx.push(*map.entry(key).or_insert_with(|| { p.extend(a.to_array()); n.extend(b.to_array()); u.extend([w.x, 1.0 - w.y]); lo = lo.min(a); hi = hi.max(a); next }));

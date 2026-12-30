@@ -11,8 +11,10 @@ use vm::{builtins::*, AsObject, PyObjectRef, PyResult, VirtualMachine};
 type R<T> = Result<T, String>;
 /// Seconds a script may take.
 const LONGEST: u64 = 60;
-const FILES: [(&str, &str); 8] = [("base", include_str!("py/base.py")), ("mathutils", include_str!("py/mathutils.py")), ("bmesh", include_str!("py/bmesh.py")), ("bpy", include_str!("py/bpy.py")), ("bpy_ops", include_str!("py/bpy_ops.py")), ("real", include_str!("py/real.py")), ("kit", include_str!("py/kit.py")), ("end", include_str!("py/end.py"))];
+const FILES: [(&str, &str); 8] = [("base", include_str!("py/base.py")), ("mathutils", include_str!("py/mathutils.py")), ("bmesh", include_str!("py/bmesh.py")), ("bpy", include_str!("py/bpy.py")), ("bpy_ops", include_str!("py/bpy_ops.py")), ("real", include_str!("py/real.py")), ("parts", include_str!("py/parts.py")), ("end", include_str!("py/end.py"))];
 
+/// Words in a script that call for the finished parts.
+const READY: [&str; 13] = ["make", "headlight", "taillight", "grille", "pocket", "arch", "seat", "cabin", "dashboard", "steering", "spread", "real.copy", "import *"];
 /// What a script left behind.
 pub struct Made { pub objects: Vec<Object>, pub gone: Vec<u64>, pub steps: Vec<Value>, pub said: String, pub active: Option<u64>, pub length: Option<u32>, pub sky: Option<crate::light::Sky>, /** The scene it started from. */ pub from: Vec<Object>, /** What the script looked up the measurements of. */ pub thing: Option<String> }
 
@@ -149,6 +151,19 @@ fn native(name: &str, mut a: Value) -> R<Value> {
             let g: Vec<Vec<Vec3>> = serde_json::from_value(a["grid"].take()).map_err(|_| "shape has to give back [x, y, z]")?;
             if g.iter().flatten().any(|p| !p.is_finite()) { return Err("shape gave back a point at an impossible place".into()); }
             keep(crate::skin::shell(&g, num(&a, "thickness", 0.02)))
+        }
+        // Many meshes as one, each moved into place, with its materials renumbered.
+        "gather" => {
+            let mut o = Mesh::default();
+            for p in a["parts"].as_array_mut().into_iter().flatten() {
+                let mut m = take(p, "mesh")?; let t: Vec<f32> = serde_json::from_value(p["m"].take()).map_err(bad)?; let at: Vec<u16> = serde_json::from_value(p["at"].take()).unwrap_or_default();
+                if t.len() != 16 || t.iter().any(|x| !x.is_finite()) { return Err("that is not a place for a mesh".into()); }
+                let t = glam::Mat4::from_cols_slice(&t).transpose(); m.transform(t);
+                if !at.is_empty() { for f in &mut m.faces { f.mat = at.get(f.mat as usize).copied().unwrap_or(0); } }
+                o.append(&m, 0);
+                if o.pos.len() > 2_000_000 { return Err("that mesh is too big".into()); }
+            }
+            keep(o)
         }
         "carve" => {
             let m = take(&mut a, "mesh")?;
@@ -383,8 +398,8 @@ fn work(code: &str, scene: Scene) -> R<Made> {
             #[cfg(test)] let src = src.as_str();
             base.globals.set_item(format!("SRC_{name}").as_str(), vm.ctx.new_str(src).into(), vm).map_err(|e| wrong(vm, e, ""))?;
         }
-        // Reading the kit takes a moment, so only scripts that name it wait for it.
-        base.globals.set_item("USE_KIT", vm.ctx.new_bool(code.contains("kit")).into(), vm).map_err(|e| wrong(vm, e, ""))?;
+        // Reading the finished parts takes a moment, so only scripts that name one wait for it.
+        base.globals.set_item("USE_PARTS", vm.ctx.new_bool(READY.iter().any(|w| code.contains(w))).into(), vm).map_err(|e| wrong(vm, e, ""))?;
         run("exec(compile(SRC_base, '<real base>', 'exec'), globals())", "<real>", &base).map_err(|e| wrong(vm, e, ""))?;
         let own = vm.new_scope_with_builtins();
         let _ = own.globals.set_item("__name__", vm.ctx.new_str("__main__").into(), vm);
@@ -494,6 +509,25 @@ pub fn adopt(s: &mut Scene, m: &Made) -> Vec<u64> {
 mod t {
     use super::*;
     use crate::{agent, editor::Editor};
+    /// The Add menu and every connected AI build finished things the same way.
+    #[test] fn a_build_can_make_finished_things() {
+        let mut e = Editor::new(Scene::default());
+        let a = json!({ "look": false, "steps": [{ "op": "add", "shape": "Cube", "name": "Plinth", "position": [3, 0, 0.5] }, { "op": "make", "thing": "wheel", "options": { "at": [0, 0, 0.35], "style": "offroad" } }, { "op": "make", "thing": "seat", "settings": { "at": [1.5, 0, 0] } }] });
+        let agent::Out::Later(rx) = agent::run(&mut e, "build", &a).unwrap() else { panic!("it held the app up") };
+        let agent::Made::Scene(m, _) = rx.recv().unwrap().unwrap().what else { panic!("no scene") };
+        let _ = agent::python_now(&mut e, &m, &json!({ "look": false })).unwrap();
+        for n in ["Wheel", "Seat", "Plinth"] { assert!(e.scene.objects.iter().any(|o| o.name == n), "{n} is missing: {:?}", e.scene.objects.iter().map(|o| &o.name).collect::<Vec<_>>()); }
+        assert!(go(&mut e, "import real\nreal.make('spaceship')").unwrap_err().contains("Real can make"));
+    }
+    /// All of the Add menu, which takes minutes: ONLY=name picks one.
+    #[test] #[ignore] fn all_of_the_menu_builds() {
+        let only = std::env::var("ONLY").ok();
+        for (n, _, what, _) in crate::cmds::MAKES.iter().filter(|m| only.as_ref().is_none_or(|o| o == m.0)) {
+            let mut e = Editor::new(Scene::default()); let t = std::time::Instant::now();
+            go(&mut e, &format!("import real\nreal.make({what})")).unwrap_or_else(|x| panic!("{n}: {x}"));
+            let c = crate::craft::check(&e, 8.0); println!("{n}: {:?} {} {}", t.elapsed(), c["triangles"], c["summary"]);
+        }
+    }
     fn go(e: &mut Editor, code: &str) -> R<String> {
         let m = run(code.into(), e.scene.resting()).recv().unwrap()?;
         agent::python_now(e, &m, &json!({ "look": false })).map(|d| d.text)
@@ -641,5 +675,6 @@ for x in (-.79, .79):
         }
         std::fs::write(format!("{out}/scene.json"), serde_json::to_vec(&e.scene).unwrap()).unwrap();
         e.scene.save(std::path::Path::new(&format!("{out}/scene.real"))).unwrap();
+        if let Ok(f) = std::env::var("GLB") { println!("line {}", crate::io::export(&e.scene, std::path::Path::new(&f), crate::io::Fmt::Glb, &Default::default()).unwrap()); }
     }
 }

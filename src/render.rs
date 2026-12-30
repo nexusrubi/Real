@@ -145,7 +145,10 @@ vec3 env(vec3 p, vec3 d, float r, float s){
   float a=max(dot(d,sund),0.); return c+sunc*(s*pow(a,mix(900.,4.,sqrt(r)))*mix(9.,.35,sqrt(r))+pow(a,10.)*.5*g*smoothstep(-.1,.1,d.z)); }
 void main(){
   vec3 V = ortho ? -fwd : normalize(eye-wp); vec3 N=normalize(wn); bool back=!gl_FrontFacing; if(back) N=-N;
-  vec4 base=color; if(has_tex) base*=texture(tex,vuv);
+  vec4 base=color; float ta=1., tr=0.;
+  if(has_tex){ vec4 q=texture(tex,vuv); base.rgb*=q.rgb; ta=q.a; float h=dot(q.rgb,vec3(.33)); tr=.5-h;
+    // The bright and dark of a picture stand a few millimeters apart, so light catches its grain.
+    vec3 sx=dFdx(wp), sy=dFdy(wp), r1=cross(sy,N), r2=cross(N,sx); float det=dot(sx,r1); vec3 g=sign(det)*(dFdx(h)*r1+dFdy(h)*r2)*.0025; float dl=abs(det); if(dl>1e-12){ g/=dl; g*=min(1.,.6/max(length(g),1e-4)); N=normalize(N-g); } }
   if(base.a<.05) discard;
   if(checker){ vec2 c=floor(vuv*8.); float k=mod(c.x+c.y,2.); vec2 q=fract(vuv); base.rgb=mix(vec3(.16),vec3(.78),k)*mix(vec3(1.),vec3(q.x*.7+.3,q.y*.7+.3,.75),.45); }
   vec3 c;
@@ -155,7 +158,7 @@ void main(){
     c=a*(amb(N)+sunc*k*s+lamps(wp,N)+ambu*.22*max(dot(N,V),0.)+mre.z)+sunc*s*.05*pow(max(dot(reflect(-V,N),sund),0.),24.);
     c=pow(c/(1.+max(c-.7,0.)*.5),vec3(1./2.2));
   } else {
-    vec3 a=pow(base.rgb,vec3(2.2)); float m=mre.x, r=clamp(mre.y,.04,1.); float nv=max(dot(N,V),1e-3);
+    vec3 a=pow(base.rgb,vec3(2.2)); float m=mre.x, r=clamp(mre.y*(1.+tr*.5),.04,1.); float nv=max(dot(N,V),1e-3);
     vec3 f0=mix(vec3(mix(.05,.04,smoothstep(.1,.5,r))),a,m); vec3 F=f0+(max(vec3((1.-r)*(.6+.4*m)),f0)-f0)*pow(1.-nv,5.);
     vec3 R=reflect(-V,N); float k=max(dot(N,sund),0.), q=k>0.?shade(wp,N):0.; vec3 s=env(wp,R,r,q);
     c=a*(1.-m)*(1.-F)*(amb(N)+sunc*k*q+lamps(wp,N)+ambu*.12*nv)+s*F*mix(1.,.75,r)+F*lamps(wp,R)*.5+a*mre.z*2.;
@@ -165,7 +168,7 @@ void main(){
   }
   c=mix(c,vec3(.10,.10,.11),vmk*.75);
   if(back) c*=.8;
-  o=vec4(c, base.a*alpha); o.rgb*=o.a;
+  o=vec4(c, base.a*alpha*ta); o.rgb*=o.a;
 }";
 const FLAT_V: &str = "layout(location=0) in vec3 p; uniform mat4 mvp; uniform float bias; void main(){ gl_Position=mvp*vec4(p,1.); gl_Position.z-=bias*gl_Position.w; }";
 const FLAT_F: &str = "uniform vec4 color; out vec4 o; void main(){ o=vec4(color.rgb*color.a,color.a); }";

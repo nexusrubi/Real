@@ -5,6 +5,7 @@ description: Furniture and whole rooms: bedrooms, kitchens, shops, offices.
 # Furniture and interiors
 
 Seat 0.45 high, table 0.75, worktop 0.9, wardrobe 2.0 to 2.3, bed 0.5, sofa 0.85 deep.
+0. In Real 1.1 or newer, start with real.make('room', (5.2, 4.4, 2.75)) and add sofa, table, chair, shelf, books, lamp and plant the same way, then shape what makes the room special yourself. Vehicle interiors: real.cabin(at, length, width, height, rows, color).
 1. Wood: separate boards with 1 mm gaps, 2 to 3 mm bevels, legs that taper, rails and joints under the top, grain along each board.
 2. Cushions: real.blob with power 4, or a loft that bulges, with piping as a sweep along the seam, a zip, buttons pulled in, and folds from a sheet with small waves. Never a plain box.
 3. Metal frames are sweeps with rounded corners and feet with rubber pads.
