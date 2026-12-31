@@ -147,15 +147,15 @@ def body(name, lines, material=None, along=8, across=6, creases=(), shape=None, 
             if shape: c[i] = [float(v) for v in shape(c[i])]
             if mid: c[i][0] = 0.0
     me = bpy.data.meshes.new(name); me._keep(_real.call('shell', {'grid': C, 'thickness': thickness})); o = bpy.data.objects.new(name, me); me.materials.append(mat(material)); me._angle = float(smooth); bpy.context.collection.objects.link(o); return o
-def ball(at, size, turn=(0, 0, 0), blend=None, mirror=False, how='Add'):
+def ball(at, size, turn=(0, 0, 0), blend=None, mirror=False, how='Add', color=None):
     """For sculpt: an egg. size is its full width, depth and height."""
-    return {'form': 'Ball', 'how': how, 'at': list(at), 'size': list(size), 'rotation': list(turn), 'mirror': mirror, **({} if blend is None else {'blend': blend})}
-def limb(at, to, start, end=None, blend=None, mirror=False, how='Add'):
+    return {'form': 'Ball', 'how': how, 'at': list(at), 'size': list(size), 'rotation': list(turn), 'mirror': mirror, **({} if blend is None else {'blend': blend}), **({} if color is None else {'color': color})}
+def limb(at, to, start, end=None, blend=None, mirror=False, how='Add', color=None):
     """For sculpt: a rounded cone from at to to, with a radius at each end."""
-    return {'form': 'Limb', 'how': how, 'at': list(at), 'to': list(to), 'radius': start, 'end_radius': start if end is None else end, 'mirror': mirror, **({} if blend is None else {'blend': blend})}
-def block(at, size, round=0.0, turn=(0, 0, 0), blend=None, mirror=False, how='Add'):
+    return {'form': 'Limb', 'how': how, 'at': list(at), 'to': list(to), 'radius': start, 'end_radius': start if end is None else end, 'mirror': mirror, **({} if blend is None else {'blend': blend}), **({} if color is None else {'color': color})}
+def block(at, size, round=0.0, turn=(0, 0, 0), blend=None, mirror=False, how='Add', color=None):
     """For sculpt: a box with rounded edges. With how='Keep' only what is inside it stays, with 'Cut' it is taken away."""
-    return {'form': 'Box', 'how': how, 'at': list(at), 'size': list(size), 'round': round, 'rotation': list(turn), 'mirror': mirror, **({} if blend is None else {'blend': blend})}
+    return {'form': 'Box', 'how': how, 'at': list(at), 'size': list(size), 'round': round, 'rotation': list(turn), 'mirror': mirror, **({} if blend is None else {'blend': blend}), **({} if color is None else {'color': color})}
 def grow(shapes, by):
     """The same shapes, thicker by this much all round (thinner if below 0): clothes over a body, armor, stripes that lie on a sleeve."""
     r = []
@@ -165,9 +165,12 @@ def grow(shapes, by):
         else: s['size'] = [max(.001, v + 2 * by) for v in s['size']]
         r.append(s)
     return r
-def sculpt(name, shapes, material=None, blend=0.03, detail=160, bumps=0.0, bump_size=0.5):
-    """Melts shapes into one smooth skin: bodies muscle by muscle, clothes, helmets, shoes. shapes are ball, limb and block, worked through in order. Gives an ordinary object, so on() can put letters and trims on it. detail: cells along its longest side, up to 480."""
-    me = bpy.data.meshes.new(name); me._keep(_real.call('sculpt', {'shapes': shapes, 'blend': blend, 'detail': detail, 'bumps': bumps, 'bump_size': bump_size})); o = bpy.data.objects.new(name, me); me.materials.append(mat(material)); me._angle = 180.0; bpy.context.collection.objects.link(o); return o
+def sculpt(name, shapes, material=None, blend=0.03, detail=160, bumps=0.0, bump_size=0.5, soft=None):
+    """Melts shapes into one smooth skin: bodies muscle by muscle, clothes, helmets, shoes. shapes are ball, limb and block, worked through in order. Gives an ordinary object, so on() can put letters and trims on it. detail: cells along its longest side, up to 480. Shapes with a color of their own, or how='Paint' to color only what is inside them, run into the material's color over the distance soft."""
+    b = mat(material); c = b.node_tree.nodes['Principled BSDF'].inputs; base = '#%02x%02x%02x' % tuple(int(round(max(0, min(1, x)) ** (1 / 2.2) * 255)) for x in list(c['Base Color'].default_value)[:3])
+    r = _real.call('sculpt', {'shapes': shapes, 'blend': blend, 'detail': detail, 'bumps': bumps, 'bump_size': bump_size, 'base': base, 'soft': soft}); pic = r.pop('pic', None) if isinstance(r, dict) else None
+    if pic is not None: material = mat('#ffffff', c['Metallic'].default_value, c['Roughness'].default_value, picture=Picture({'n': pic, 'aspect': 1.0, 'color': (1, 1, 1)}), name=name, _own=True)
+    me = bpy.data.meshes.new(name); me._keep(r); o = bpy.data.objects.new(name, me); me.materials.append(mat(material)); me._angle = 180.0; bpy.context.collection.objects.link(o); return o
 def _inset(outline, d):
     n = len(outline); a = sum(outline[i][0] * outline[(i + 1) % n][1] - outline[(i + 1) % n][0] * outline[i][1] for i in range(n)); k = d if a > 0 else -d; o = []
     for i in range(n):

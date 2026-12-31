@@ -220,9 +220,12 @@ fn native(name: &str, mut a: Value) -> R<Value> {
         "sculpt" => {
             let l: Vec<crate::forge::Blob> = serde_json::from_value(a["shapes"].take()).map_err(|e| format!("shapes: {e}"))?;
             if l.is_empty() || l.len() > 400 { return Err("give between 1 and 400 shapes".into()); }
-            let (mut m, _) = crate::forge::sculpt(&l.into_iter().map(|b| crate::forge::Blob { color: None, ..b }).collect::<Vec<_>>(), num(&a, "blend", 0.03).clamp(0.0, 100.0), num(&a, "detail", 120.0) as u32, num(&a, "bumps", 0.0), num(&a, "bump_size", 0.5).max(0.001), 1, &crate::forge::Coat::default())?;
+            let coat = crate::forge::Coat { base: a["base"].as_str().unwrap_or("#CCCCCC").into(), soft: a["soft"].as_f64().map(|x| x as f32).filter(|x| (0.0..=1000.0).contains(x)), ..Default::default() };
+            let tint = l.iter().any(|b| b.color.is_some());
+            let (mut m, skin) = crate::forge::sculpt(&l, num(&a, "blend", 0.03).clamp(0.0, 100.0), num(&a, "detail", 120.0) as u32, num(&a, "bumps", 0.0), num(&a, "bump_size", 0.5).max(0.001), 1, &coat)?;
             m.faces.iter_mut().for_each(|f| f.smooth = true);
-            keep(m)
+            let pic = skin.filter(|_| tint).map(|b| DESK.with_borrow_mut(|d| { d.pics.push(Arc::new(crate::scene::Tex { name: "Coat".into(), bytes: b, id: crate::scene::new_id() })); d.pics.len() - 1 }));
+            let mut v = keep(m); if let Some(p) = pic { v["pic"] = json!(p); } v
         }
         "cutout" => {
             let c: crate::cutout::Cut = serde_json::from_value(a).map_err(bad)?;
