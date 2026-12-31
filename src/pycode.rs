@@ -10,7 +10,7 @@ static PASTED: Mutex<Option<String>> = Mutex::new(None);
 pub fn pasted(s: String) { *PASTED.lock().unwrap() = Some(s); }
 
 #[derive(Default)]
-pub struct Code { pub open: bool, text: String, read: bool, said: String, bad: bool, /** Whether the Add menu asked for it. */ making: bool, rx: Option<Receiver<Result<py::Made, String>>> }
+pub struct Code { pub open: bool, text: String, read: bool, said: String, bad: bool, /** Whether the Add menu asked for it. */ making: bool, pub(crate) rx: Option<Receiver<Result<py::Made, String>>> }
 
 pub const EXAMPLES: [(&str, &str); 3] = [("Spiral stairs", include_str!("py/stairs.py")), ("City block", include_str!("py/city.py")), ("Twisted tower", include_str!("py/tower.py"))];
 const WORDS: [&str; 24] = ["import", "from", "as", "def", "return", "for", "in", "while", "if", "elif", "else", "and", "or", "not", "with", "class", "try", "except", "lambda", "break", "continue", "pass", "True", "False"];

@@ -819,7 +819,7 @@ impl App {
             let p = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("live")));
             let who = buddy::name(&ed.buddy.who);
             let building = ed.live.on() && !ed.live.title.is_empty();
-            let g = p.layout_no_wrap(if building { format!("{who} builds  {}", ed.live.title) } else { format!("{who} is thinking") }, font(13.0), TEXT);
+            let g = p.layout_no_wrap(if building { if self.code.rx.is_some() { format!("Building  {}", ed.live.title) } else { format!("{who} builds  {}", ed.live.title) } } else { format!("{who} is thinking") }, font(13.0), TEXT);
             let n = p.layout_no_wrap(if ed.live.count > 0 { format!("{} parts", ed.live.count) } else { String::new() }, font(12.0), DIM);
             let q = Rect::from_center_size(pos2(r.center().x, r.top() + 30.0), vec2(g.size().x + n.size().x + 58.0, 32.0));
             p.add(cut(q, 9.0, BG, Stroke::new(1.0, LINE)));
