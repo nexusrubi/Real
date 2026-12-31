@@ -37,19 +37,21 @@ On a phone, projects save inside the app. Use Save As to put a copy somewhere el
 ## What it does
 
 - **Shapes:** 19 primitives plus 3D text, with settings you can still change after placing them
+- **Finished models:** cars, houses, trees and furniture in the Add menu, built from real parts with interiors, lights and wheels
 - **Edit mode:** extrude, inset, bevel, loop cut, straight-line knife, bridge, fill, merge, dissolve, spin, proportional editing, snapping, UV unwrapping
 - **Sculpt mode:** nine brushes, mirroring, masking, remeshing
 - **VFX studio:** twelve effects to start from, such as fire, explosions, magic and rain, each made of particle layers you can tune live, with play, pause and scrubbing
 - **AI skills:** 23 skills teach ChatGPT, Claude and Gemini how to do each job well, such as maps, cities, characters, animation, effects, lighting and film
-- **Python:** write or paste Blender-style scripts (bpy, bmesh, mathutils) and run them on a phone or a computer. AIs model with them too, and you watch every part appear while they build
+- **Python:** write or paste Blender-style scripts (bpy, bmesh, mathutils) and run them on a phone or a computer. AIs model with them too, and you watch every part appear, with a small robot showing where the AI is working
 - **Sound effects:** real recordings such as thunder, engines and footsteps, played in time with the animation and saved as WAV
 - **Video:** record the scene with its animation, effects and sounds as an MP4
 - **References:** pin pictures and videos in the studio to work from
 - **Driving:** make a model a car, press **Drive** and steer it with the joystick or WASD over a test track, with a real spring at every wheel and recorded engine sound. Export the car as GLB and LUAU to drive it in Roblox
 - **Animator:** a timeline with keyframes for every part, nine easings, parts that follow other parts, and joints to turn around. Move a part and it keys itself
+- **Video to animation:** pick a video of someone moving and a character copies the movement
 - **Lighting:** time of day, sun, shadows, lamps and spotlights, over a checkered baseplate
 - **Modifiers:** 18, including subdivision surface, mirror, array, boolean, solidify, decimate and remesh
-- **Materials:** color, metal, roughness, glow, opacity, your own textures and 26 ready-made ones
+- **Materials:** color, metal, roughness, glow, opacity, your own textures and 101 ready-made ones
 - **Import:** GLB, GLTF, FBX, OBJ, STL, RBXM, RBXMX
 - **Export:** GLB, FBX, OBJ, STL, RBXM, RBXMX
 
