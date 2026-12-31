@@ -262,6 +262,8 @@ impl Renderer {
                         // The strips of a coat's colors must not run together from afar.
                         if t.name == "Coat" { gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 3); }
                         for (k, v) in [(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR), (glow::TEXTURE_MAG_FILTER, glow::LINEAR), (glow::TEXTURE_WRAP_S, glow::REPEAT), (glow::TEXTURE_WRAP_T, glow::REPEAT)] { gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32); }
+                        // Keeps lettering sharp when a surface is seen at a slant.
+                        if gl.supported_extensions().iter().any(|e| e.ends_with("texture_filter_anisotropic")) { gl.tex_parameter_f32(glow::TEXTURE_2D, glow::TEXTURE_MAX_ANISOTROPY_EXT, gl.get_parameter_f32(glow::MAX_TEXTURE_MAX_ANISOTROPY_EXT).clamp(1.0, 8.0)); }
                         Some(id)
                     });
                 }
@@ -514,7 +516,11 @@ impl Renderer {
                             gl.uniform_1_i32(ut.as_ref(), t.is_some() as i32);
                             gl.uniform_4_f32(uc.as_ref(), mt.color[0], mt.color[1], mt.color[2], mt.color[3]);
                             gl.uniform_3_f32(um.as_ref(), mt.metallic, mt.roughness, mt.emission);
+                            // Stickers lie flat on another surface and always win over it.
+                            let flat = mt.tex.as_ref().is_some_and(|t| t.name.starts_with("From "));
+                            if flat { gl.enable(glow::POLYGON_OFFSET_FILL); gl.polygon_offset(-2.0, -8.0); }
                             gl.draw_arrays(glow::TRIANGLES, b.1, b.2);
+                            if flat { gl.disable(glow::POLYGON_OFFSET_FILL); }
                         }
                     }
                 }

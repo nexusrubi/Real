@@ -22,10 +22,11 @@ Flat color on a wall, floor, roof or ground looks unfinished. Give every large s
    worn paint: a dark base, soft Noise at 3, light Scratch at 8 with cover 0.4 and sharp 0.9, Speckle at 9 with cover 0.03 for chips.
    decals (Real 1.1 or newer): base '#00000000' is see-through, so only the layers show. fit=True lays one picture over the whole object.
    Keep things clean: no dirt, rust or mud unless the user asks for it.
-9. Big ground shows its repeats. Break it up with tufts, stones, patches, paths and a second material.
-10. A texture never replaces shape. Bricks can be a picture, but sills, corner stones, frames, seams and gaps are modeled.
-11. Leave textures off for glass, chrome, car paint and anything smaller than a hand.
-12. Look from close up and from far away. From close up the size must be right, from far away no pattern may repeat in sight.
+9. From the user's picture (Real 1.1.1 or newer): see_reference with area to find it, real.picture(area=(left, top, right, bottom)) to cut it out, then real.on(body).sticker(p, at, width, side) for words and logos, real.mat(picture=p) for a poster, screen or painting, real.mat(picture=real.picture(area, tile=True), repeat=.6) for cloth, camouflage or stone. Take surfaces from an evenly lit, straight-on place.
+10. Big ground shows its repeats. Break it up with tufts, stones, patches, paths and a second material.
+11. A texture never replaces shape. Bricks can be a picture, but sills, corner stones, frames, seams and gaps are modeled.
+12. Leave textures off for glass, chrome, car paint and anything smaller than a hand.
+13. Look from close up and from far away. From close up the size must be right, from far away no pattern may repeat in sight.
 
 ## Example
 

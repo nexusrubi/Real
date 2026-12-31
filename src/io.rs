@@ -4,6 +4,8 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 pub type Res<T> = Result<T, String>;
+/// If parts of a picture can be seen through.
+fn holes(b: &[u8]) -> bool { b.starts_with(b"\x89PNG") && image::load_from_memory(b).is_ok_and(|i| i.color().has_alpha() && i.to_rgba8().pixels().any(|p| p[3] < 128)) }
 fn es<E: std::fmt::Display>(e: E) -> String { e.to_string() }
 fn up(p: Vec3) -> Vec3 { Vec3::new(p.x, p.z, -p.y) }
 /// Y-up to Z-up.
@@ -89,7 +91,7 @@ fn glb(sc: &Scene, it: &[Item], lamps: &[&Object], k: f32) -> Res<Vec<u8>> {
             let c = m.color.map(|x| x.max(0.0));
             let lin = |x: f32| x.powf(2.2);
             let mut j = json!({"name":m.name,"pbrMetallicRoughness":{"baseColorFactor":[lin(c[0]),lin(c[1]),lin(c[2]),c[3]],"metallicFactor":m.metallic,"roughnessFactor":m.roughness}});
-            if c[3] < 0.999 { j["alphaMode"] = json!("BLEND"); }
+            if c[3] < 0.999 { j["alphaMode"] = json!("BLEND"); } else if m.tex.as_ref().is_some_and(|t| holes(&t.bytes)) { j["alphaMode"] = json!("MASK"); j["alphaCutoff"] = json!(0.5); }
             if m.emission > 0.0 { let e = m.emission.min(1.0); j["emissiveFactor"] = json!([lin(c[0]) * e, lin(c[1]) * e, lin(c[2]) * e]); }
             if let Some(t) = &m.tex {
                 let ti = match texmap.get(&t.id) { Some(x) => *x, None => {

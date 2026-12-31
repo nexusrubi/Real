@@ -133,10 +133,10 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
             if let (Some(a), Some(b)) = (vec3(args, "from")?, vec3(args, "at")?) {
                 if a.distance(b) < 1e-3 { return Err("from and at are the same place".into()); }
                 craft::aim(&mut e, a, b);
-                l.push(crate::soft::picture(&e.frame(), 960, 600)); names.push("your own view");
+                l.push(crate::soft::picture(&e.frame(), 1200, 750)); names.push("your own view");
             } else {
                 let want: Vec<&str> = match args["views"].as_array() { Some(v) if !v.is_empty() => v.iter().filter_map(Value::as_str).take(9).collect(), _ => vec!["corner", "front", "right", "back corner", "back", "top"] };
-                let (w, h) = if want.len() == 1 { (960, 600) } else if want.len() < 5 { (560, 420) } else { (480, 360) };
+                let (w, h) = if want.len() == 1 { (1200, 750) } else if want.len() < 5 { (560, 420) } else { (480, 360) };
                 for v in want {
                     let v = craft::VIEWS.iter().find(|x| x.0 == v).ok_or_else(|| format!("There is no view called {v}. There are: {}", craft::VIEWS.map(|v| v.0).join(", ")))?;
                     e.cam.view(v.1, v.2); craft::settle(&mut e); craft::frame(&mut e, only);
@@ -145,7 +145,7 @@ pub fn run(ed: &mut Editor, tool: &str, args: &Value) -> R<Out> {
                 }
             }
             let across = if l.len() < 5 { l.len().min(2) } else { 3 };
-            Ok(Done { text: format!("Pictures in reading order, {across} to a row: {}. The user's own view didn't move.", names.join(", ")), image: Some(jpeg_of(&craft::sheet(&l, across), 1000)?), what: Made::Text })
+            Ok(Done { text: format!("Pictures in reading order, {across} to a row: {}. The user's own view didn't move.", names.join(", ")), image: Some(jpeg_of(&craft::sheet(&l, across), 1200)?), what: Made::Text })
             })))
         }
         "library" => Ok(Out::Text(library(args["kind"].as_str().unwrap_or("all"), args["name"].as_str())?)),
@@ -194,17 +194,28 @@ pub fn python_now(ed: &mut Editor, m: &crate::py::Made, args: &Value) -> R<Done>
     ed.say(if args["by"] == "user" { "Script finished" } else { "AI changed the scene" });
     Ok(match glance(ed, args, t)? { Out::Look(rx) => Done { text: String::new(), image: None, what: Made::Look(rx) }, Out::Text(text) => Done { text, image: None, what: Made::Text }, _ => unreachable!() })
 }
-/// What was just made, seen from two sides and checked, so an AI needn't ask for either.
+/// A picture fitted into a frame of that size.
+fn boxed(t: &crate::scene::Tex, w: u32, h: u32) -> Option<egui::ColorImage> {
+    let i = image::load_from_memory(&t.bytes).ok()?.resize(w, h, image::imageops::FilterType::Triangle).to_rgb8(); let mut o = image::RgbImage::from_pixel(w, h, image::Rgb([24; 3]));
+    image::imageops::overlay(&mut o, &i, ((w - i.width()) / 2) as i64, ((h - i.height()) / 2) as i64); Some(egui::ColorImage::from_rgb([w as usize, h as usize], &o))
+}
+/// What was just made, seen from several sides and checked, so an AI needn't ask for either.
 fn glance(ed: &mut Editor, args: &Value, t: String) -> R<Out> {
     if args["look"] == false || ed.scene.objects.is_empty() { return Ok(Out::Text(t)); }
     let mut e = craft::double(ed, if ed.scene.objects.iter().any(|o| o.fx.is_some()) { Some(0.6) } else { None });
+    let beside = ed.scene.refs.last().filter(|r| r.frames.len() == 1).map(|r| r.frames[0].clone());
     Ok(Out::Look(later(move || {
-    let l: Vec<_> = [craft::VIEWS[4], craft::VIEWS[1]].iter().map(|v| { e.cam.view(v.1, if v.0 == "corner" { 0.32 } else { v.2 }); craft::settle(&mut e); craft::frame(&mut e, None); craft::fit(&mut e, None, 1.2, &[v.1]); crate::soft::picture_at(&e.frame(), 430, 360, false) }).collect();
+    // Next to the reference, if there is one, so the difference is plain to see.
+    let mut l: Vec<egui::ColorImage> = beside.iter().filter_map(|t| boxed(t, 560, 420)).collect(); let refs = !l.is_empty();
+    for v in if refs { &["corner", "right", "back corner"][..] } else { &["corner", "right", "front", "back corner"] } {
+        let v = craft::VIEWS.iter().find(|x| x.0 == *v).unwrap(); e.cam.view(v.1, if v.0 == "corner" { 0.32 } else { v.2 }); craft::settle(&mut e); craft::frame(&mut e, None); craft::fit(&mut e, None, 1.333, &[v.1]); l.push(crate::soft::picture_at(&e.frame(), 560, 420, false));
+    }
     let c = craft::check(&e, 1.5);
     let mut bad: Vec<String> = c["floating"].as_array().into_iter().flatten().take(8).map(|f| format!("{} floats{}", f["objects"].as_array().map(|o| o.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default(), if f["gap"].is_number() { format!(", {} from {}", f["gap"], f["nearest"].as_str().unwrap_or("")) } else { String::new() })).collect();
     bad.extend(c["problems"].as_array().into_iter().flatten().take(8).map(|p| format!("{} {}", p["object"].as_str().unwrap_or(""), p["problem"].as_str().unwrap_or(""))));
     let bad = if bad.is_empty() { "No floating parts or holes.".into() } else { format!("Check: {}.", bad.join("; ")) };
-    Ok(Done { text: format!("{t}\n{bad}\nThe picture shows the whole scene now from the corner and the right."), image: Some(jpeg_of(&craft::sheet(&l, 2), 870)?), what: Made::Text })
+    let seen = if refs { "The picture: top left the reference, then the scene now from the corner, the right and the back corner. Name what differs most from the reference in shape, proportions, color and markings, and fix that next." } else { "The picture shows the whole scene now from the corner, the right, the front and the back corner. Look for wrong proportions, flat or boxy areas and missing parts, and fix the worst." };
+    Ok(Done { text: format!("{t}\n{bad}\n{seen}"), image: Some(jpeg_of(&craft::sheet(&l, 2), 1124)?), what: Made::Text })
     })))
 }
 fn perform(ed: &mut Editor, l: &[Value], word: &str) -> R<String> {
@@ -429,10 +440,10 @@ pub fn mix(s: &Scene, from: f32, secs: f32, anim: bool) -> Option<Vec<f32>> {
 pub fn reference(name: String, b: Vec<u8>) -> R<Ref> {
     if b.len() > 60_000_000 { return Err("that file is too big".into()); }
     let film = b.get(4..8).is_some_and(|x| [&b"ftyp"[..], b"moov", b"wide", b"mdat", b"free"].contains(&x)) && b.get(8..12) != Some(b"avif") && b.get(8..12) != Some(b"heic");
-    let pack = |i: &image::RgbImage| -> R<Arc<Tex>> { let mut o = vec![]; image::codecs::jpeg::JpegEncoder::new_with_quality(&mut o, 84).encode_image(i).map_err(|e| e.to_string())?; Ok(Arc::new(Tex { name: name.clone(), bytes: o, id: new_id() })) };
+    let pack = |i: &image::RgbImage| -> R<Arc<Tex>> { let mut o = vec![]; image::codecs::jpeg::JpegEncoder::new_with_quality(&mut o, 90).encode_image(i).map_err(|e| e.to_string())?; Ok(Arc::new(Tex { name: name.clone(), bytes: o, id: new_id() })) };
     if !film {
         let i = image::load_from_memory(&b).map_err(|_| "that isn't a picture or video Real can open. PNG, JPEG, WebP, BMP, MP4 and MOV work")?;
-        let i = if i.width().max(i.height()) > 1600 { i.resize(1600, 1600, image::imageops::FilterType::Triangle) } else { i };
+        let i = if i.width().max(i.height()) > 2600 { i.resize(2600, 2600, image::imageops::FilterType::Triangle) } else { i };
         return Ok(Ref { frames: vec![pack(&i.to_rgb8())?], name, every: 0.0 });
     }
     let p = crate::files::scratch(&format!("reference-{}.mp4", new_id())).ok_or("there is nowhere to keep that video")?;
@@ -445,7 +456,7 @@ pub fn reference(name: String, b: Vec<u8>) -> R<Ref> {
 /// What an AI is shown of a reference.
 pub fn show(r: &Ref, from: f32, to: Option<f32>) -> R<(String, String)> {
     let im = |t: &Tex| image::load_from_memory(&t.bytes).map(|i| { let i = i.to_rgb8(); egui::ColorImage::from_rgb([i.width() as usize, i.height() as usize], &i) }).map_err(|e| e.to_string());
-    if r.frames.len() == 1 { return Ok((format!("The reference picture {}. Match its proportions, silhouette, colors and materials, then compare your own pictures with it.", r.name), jpeg_of(&im(&r.frames[0])?, 1400)?)); }
+    if r.frames.len() == 1 { return Ok((format!("The reference picture {}. Match its proportions, silhouette, colors and materials. Words, logos, plates and stickers on it needn't be modeled: look closer with area=[left, top, right, bottom] from 0 to 1, then cut them out with real.picture and lay them on with real.on(body).sticker.", r.name), jpeg_of(&im(&r.frames[0])?, 1400)?)); }
     let all = r.frames.len() as f32 * r.every;
     let to = to.unwrap_or(all).min(all);
     if from >= to { return Err(format!("that video is {all:.1} seconds long")); }
@@ -455,12 +466,38 @@ pub fn show(r: &Ref, from: f32, to: Option<f32>) -> R<(String, String)> {
     let across = if l[0].size[0] > l[0].size[1] { 3 } else { 4 };
     Ok((format!("{n} moments from the reference video {} ({all:.1} seconds long), in order, {across} to a row, at {} seconds. Ask for a shorter stretch with start and end to see its motion closely.", r.name, at.iter().map(|t| format!("{t:.2}")).collect::<Vec<_>>().join(", ")), jpeg_of(&craft::sheet(&l, across), 1600)?))
 }
+/// A part of a reference up close, with lines that say where things are, so they can be cut out exactly.
+fn close(r: &Ref, a: &Value, time: f32) -> R<Out> {
+    let t = crate::cutout::frame(std::slice::from_ref(&r), None, time)?;
+    let i = image::load_from_memory(&t.bytes).map_err(|e| e.to_string())?.to_rgb8(); let (w, h) = (i.width() as f32, i.height() as f32);
+    let [x0, y0, x1, y1]: [f32; 4] = if a["area"].is_null() { [0.0, 0.0, 1.0, 1.0] } else { serde_json::from_value(a["area"].clone()).map_err(|_| "area is [left, top, right, bottom], each from 0 to 1")? };
+    let (x0, y0, x1, y1) = (x0.clamp(0.0, 1.0), y0.clamp(0.0, 1.0), x1.clamp(0.0, 1.0), y1.clamp(0.0, 1.0));
+    if (x1 - x0) * w < 4.0 || (y1 - y0) * h < 4.0 { return Err("area is [left, top, right, bottom], each from 0 to 1, with 0, 0 at the top left".into()); }
+    let c = image::imageops::crop_imm(&i, (x0 * w) as u32, (y0 * h) as u32, ((x1 - x0) * w) as u32, ((y1 - y0) * h) as u32).to_image();
+    let k = 1200.0 / c.width().max(c.height()) as f32; let (cw, ch) = (((c.width() as f32 * k) as u32).max(1), ((c.height() as f32 * k) as u32).max(1));
+    let mut c = image::imageops::resize(&c, cw, ch, image::imageops::FilterType::CatmullRom);
+    let mut said = String::new();
+    if a["grid"] != false {
+        for (from, to, up) in [(x0, x1, false), (y0, y1, true)] {
+            let step = [0.005, 0.01, 0.02, 0.05, 0.1].into_iter().find(|s| (to - from) / s <= 10.5).unwrap_or(0.1); let mut l = vec![]; let mut n = (from / step).ceil();
+            while n * step < to - step * 0.05 {
+                let v = n * step; let at = ((v - from) / (to - from) * if up { ch } else { cw } as f32) as u32; l.push(format!("{}", (v * 1000.0).round() / 1000.0));
+                for q in 0..if up { cw } else { ch } { let (x, y) = if up { (q, at) } else { (at, q) }; if x < cw && y < ch { let p = c.get_pixel_mut(x, y); let b = if q / 6 % 2 == 0 { 255.0 } else { 0.0 }; p.0 = p.0.map(|v| (v as f32 * 0.45 + b * 0.55) as u8); } }
+                n += 1.0;
+            }
+            said += &format!(" The {} lines are at {}.", if up { "level" } else { "upright" }, if l.is_empty() { "none".into() } else { l.join(", ") });
+        }
+    }
+    let e = egui::ColorImage::from_rgb([cw as usize, ch as usize], &c);
+    Ok(Out::Pic(format!("{}, from {x0:.3}, {y0:.3} to {x1:.3}, {y1:.3} of the whole picture, which is {w:.0} x {h:.0} dots.{said} Use these places for real.picture(area=...) and real.picture_color(x, y). They count from the top left.", r.name), jpeg_of(&e, 1200)?))
+}
 fn see(ed: &mut Editor, a: &Value) -> R<Out> {
     let names = ed.scene.refs.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
     let i = match a["name"].as_str() { Some(n) => ed.scene.refs.iter().position(|r| r.name.eq_ignore_ascii_case(n)), None => ed.scene.refs.len().checked_sub(1) };
     let i = i.ok_or_else(|| if names.is_empty() { "There are no references yet. Use add_reference, or ask the user to add one under View".to_string() } else { format!("There is no reference by that name. There are: {names}") })?;
     if a["remove"] == true { ed.push("Remove Reference"); let r = ed.scene.refs.remove(i); return Ok(Out::Text(format!("Removed {}.", r.name))); }
     let f = |k: &str| a[k].as_f64().map(|x| x as f32).filter(|x| *x >= 0.0);
+    if !a["area"].is_null() || a["grid"] == true { return close(&ed.scene.refs[i], a, f("start").unwrap_or(0.0)); }
     let (t, p) = show(&ed.scene.refs[i], f("start").unwrap_or(0.0), f("end"))?;
     Ok(Out::Pic(t, p))
 }

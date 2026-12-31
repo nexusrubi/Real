@@ -67,7 +67,7 @@ const paint = {
 
 /** One line makes a finished thing. Kept short: every connected AI pays for this on each message. */
 const MAKE =
-  "Finished, detailed things are built in (Real 1.1 or newer; in an older app shape them yourself): real.make(thing, at, turn, ...) in python, or a make step in build. at is (x, y) or (x, y, z), turn in degrees, fronts face -Y. " +
+  "Ready-made things for around the main one (Real 1.1 or newer): real.make(thing, at, turn, ...) in python, or a make step in build. at is (x, y) or (x, y, z), turn in degrees, fronts face -Y. " +
   "Cars with doors, lamps, glass and a full interior: make('sedan|coupe|sports|hatch|suv|offroad|pickup|van', at, turn, color=, rim=, inside=, black_roof=) gives {'body', 'wheels'}. wheel(at, radius, width, turn, rim=, style='sport|offroad'), cabin(at, length, width, height, rows, color, sport=), seat, dashboard, steering_wheel. " +
   "house(at, turn, width, depth, floors, wall='brick|stone|plaster|wood|concrete', roof='#hex', porch, chimneys), shop(at, turn, width, floors, wall, style=0-2, escape, tank), street(length, at, turn, lanes), street_lamp, bench, hydrant, bin, fence(points, height, 'iron|wood|picket'), hedge(a, b), " +
   "tree(at, height, 'oak|birch|pine|palm|dead', 'green|dark|autumn|blossom', seed), rock(at, size, seed, moss=), grass((x0, y0, x1, y1), ground, count, height, keep, flowers=), terrain(size, ground, texture), path(points, width, ground), " +
@@ -220,16 +220,16 @@ export const TOOLS = [
     title: "Model with Python",
     description:
       "The best way to build. Blender's Python inside Real: bpy, bmesh, mathutils, math, plus real, which saves most of the typing.\n" + MAKE +
-      "\nimport real: shaping tools, each gives a Blender object. mat(hex, metallic, roughness, glow, alpha, texture=, repeat=), box(name, size, at, mat, bevel), plate(name, outline, thickness, axis, at, mat), lathe(name, [[r, h]...], mat, at, axis), sweep(name, path, radius or profile, mat), loft(name, sections, mat, mirror), sheet(name, f(u, v), nu, nv, thickness, mat), body(name, guide lines, mat) for cars and hulls, sculpt(name, shapes, mat) for living things, copies(name, object, places), on(object) for panels, seams, bolts and letters on a surface, join, mirror, around, lighting(time_of_day=, baseplate=). " +
-      "For arguments open skills with python first, unless real.make is enough.\n" +
-      "One script per model. The reply has a small picture and mistakes. To change something send edit with only the bits to replace, never the whole script again.",
+      "\nimport real: shaping tools, each gives a Blender object. mat(hex, metallic, roughness, glow, alpha, texture=, repeat=), box(name, size, at, mat, bevel), plate(name, outline, thickness, axis, at, mat), lathe(name, [[r, h]...], mat, at, axis), sweep(name, path, radius or profile, mat), loft(name, sections, mat, mirror), sheet(name, f(u, v), nu, nv, thickness, mat), body(name, guide lines, mat) for cars and hulls, sculpt(name, shapes, mat) for living things, copies(name, object, places), picture(area) cuts a logo, words or a surface out of the reference, on(object) for panels, seams, bolts, letters and stickers of such pictures on a surface, join, mirror, around, lighting(time_of_day=, baseplate=). " +
+      "Open skills with python first: it has every argument.\n" +
+      "One script per model. The reply shows it from several sides, next to the reference, and lists mistakes. To change something send edit with only the bits to replace, never the whole script again.",
     inputSchema: { type: "object", properties: { code: str("The whole script."), edit: { type: "array", minItems: 1, maxItems: 60, items: { type: "object", required: ["find", "replace"], additionalProperties: false, properties: { find: str("Text that is in the last script exactly once."), replace: str("What takes its place. To add parts, find a line and give it back with new lines after it.") } }, description: "Instead of code: changes to the last script." }, look: yes("Set false to skip the picture and check.") }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   },
   {
     name: "skills",
     title: "Open a skill",
-    description: `Short guides on how professionals work: ${[...SKILLS.keys()].join(", ")}. Also python, the full reference of the real module. Open one, or two for a big job, and only when you need it. With ops you get the fields of build steps instead.`,
+    description: `Short guides on how professionals work: ${[...SKILLS.keys()].join(", ")}. Also python, the full reference of the real module. Open the one or two that fit before building anything detailed. With ops you get the fields of build steps instead.`,
     inputSchema: { type: "object", properties: { names: { type: "array", minItems: 1, maxItems: 3, items: { type: "string" }, description: "Leave it out for the list." }, ops: { type: "array", maxItems: 6, items: { type: "string" }, description: "Build ops, such as effect or rig." }, example: yes("Also a long worked example in code, about 4000 tokens.") }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
@@ -324,8 +324,8 @@ export const TOOLS = [
   {
     name: "see_reference",
     title: "See a reference",
-    description: "Look at a picture or video pinned in the studio, by you or by the user. A video comes as a sheet of moments; give start and end to look closely at one movement.",
-    inputSchema: { type: "object", properties: { name: str("The newest one by default."), start: num("Seconds."), end: num("Seconds."), remove: yes("Unpin it.") }, additionalProperties: false },
+    description: "Look at a picture or video pinned in the studio, by you or by the user. With area you see a part of it large, with lines at known places, to read small things and to cut them out. A video comes as a sheet of moments; give start and end to look closely at one movement.",
+    inputSchema: { type: "object", properties: { name: str("The newest one by default."), area: { type: "array", items: { type: "number" }, minItems: 4, maxItems: 4, description: "Left, top, right, bottom, 0 to 1 from the top left." }, start: num("Seconds."), end: num("Seconds."), remove: yes("Unpin it.") }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
@@ -380,13 +380,19 @@ export const PYTHON = MAKE + "\n\n" +
       "real.cut(object, outline or object, axis, (from, to), at, material): a clean hole.\n" +
       "s = real.on(body, ...) lays details onto a finished, curved surface: s.panel(outline, side, lift, sink, material, name) for lamps, windows, badges and hatches, s.seam(points, side, width, material) for door gaps, s.trim(points, side, radius, material) for raised strips, s.bolts(points, side, size, material), s.letters(text, at, side, size, material), s.at(u, v, side). side is '-Y' for the front with [x, z] points, '+X' or '-X' with [y, z], '+Z' with [x, y].\n" +
       "real.box(name, size, at, material, bevel, turn), real.blob(name, size, at, material, power) for cushions, real.mirror(objects) for the other side, real.around(object, count, center, axis), real.join(name, objects), real.follow([(y, width), ...], y) for smooth widths and heights along a body, real.proportions('pickup')['size'] for real measurements.\n" +
-      "The reply has a picture, sizes, mistakes, what print wrote, and, once real.proportions was used, what differs from the real thing. To fix or add something, don't send the script again: give edit with the bits to replace in the last one, and it runs again in place of what it made. It has no files, network or packages, and stops after a minute.";
+      "The reply has a picture, sizes, mistakes, what print wrote, and, once real.proportions was used, what differs from the real thing. To fix or add something, don't send the script again: give edit with the bits to replace in the last one, and it runs again in place of what it made. It has no files, network or packages, and stops after a minute.\n" +
+      "From a reference picture, from Real 1.1.1: p = real.picture(area=(left, top, right, bottom), ref=None, corners=None, clear='auto', ink=None, tile=False). Places go from 0 to 1 from the picture's top left; find them with see_reference and area, which draws lines at known places. Leave a little plain background around the logo or words. clear='auto' takes the background away, 'around' keeps holes filled, for badges, '#hex' takes one color away, None keeps the rectangle, for plates and posters. ink='#ffffff' makes plain lettering one clean color. corners=[top left, top right, bottom right, bottom left] straightens what is seen at an angle, with aspect for its true width through height. p.aspect and p.color tell about it.\n" +
+      "s.sticker(p, at, width, side, turn=0, around=None, roughness=.45) lays it flat onto the surface s = real.on(...), curves and all, the right way round on every side. at is its middle as for panels. Take s from all the parts it runs across, such as body and doors. real.mat(picture=p) puts it over a whole object, and real.mat(picture=real.picture(area, tile=True), repeat=.6) covers one with a pattern such as camouflage or cloth. real.picture_color(x, y) is the color of a spot, for paint.";
 
-// Every word here is sent again with every message of every chat, so it stays short.
+// Every word here is sent again with every message of every chat, so nothing is said twice. But it decides how well AIs build: a version that only asked for few calls made them build much worse.
 export const INSTRUCTIONS =
-  "Real is a 3D modeling app on the user's device. Z is up, the front faces -Y, right is +X, the floor is z = 0. " +
-  "The user pays for every word and picture, so work in few calls: plan silently, write one python script, look at the picture it answers with, fix real mistakes with one edit, then stop and say in a sentence or two what you made. Don't explain plans, don't repeat code in the chat, don't take extra pictures, and open a skill only when you don't know how. More rounds only if the user asks. " +
-  "Use real.make for everything it has, and your own shaping for the main thing the user asked for. " +
-  "Quality comes from the right proportions, separate parts with gaps, trims, beveled edges and textures on large surfaces, not from stacked cubes. " +
-  "Fire, smoke and magic: the effect op. Living things: real.sculpt, then rig and act. Vehicles: real.make for a normal car; for one of a kind, real.body with real.headlight, real.grille, real.arch, wheels and a cabin; then the car op. Keep surfaces clean: no dirt, rust or mud unless asked. " +
-  "If the scene isn't empty and the user means something in it, call get_scene first. If they gave a reference, call see_reference first.";
+  "Real is a 3D modeling app on the user's device. Z is up, the front faces -Y, right is +X, the floor is z = 0. Users want models that look professional and like the real thing. Quality comes first; save words, not detail: think silently, don't repeat code in the chat, send large scripts and then small edits.\n" +
+  "How to build:\n" +
+  "1. If there is a reference (see_reference), study it: count, measure and compare lengths in it. Read off its angles, where things start and end, its colors with real.picture_color. A photo wins over what you remember. If the scene isn't empty and the user means something in it, call get_scene.\n" +
+  "2. For anything detailed open the skill that fits and python with the skills tool once, and get proportions for a real thing. Put its measurements as constants at the top of the script.\n" +
+  "3. Shape the main thing yourself, in one seamless body with the right outline from the side, front and top: real.body or loft for vehicles and hulls, real.sculpt of 25 to 80 shapes for living things, then rig and act. real.make is for things around it, or when the user asks for just any car or tree. Never pass a ready-made one off as what they asked for, and never stack cubes, spheres and cylinders.\n" +
+  "4. Build from the inside out: what carries it, what moves it, what people use, then the skin, then what is fixed to it. Split doors, lids and windows out of the skin so gaps are real. Give lamps, grilles and vents depth. Bevel edges, give sheets thickness. 100 to 400 parts for a vehicle, machine or building.\n" +
+  "5. Every large surface gets its own material with the right roughness, and a texture where the real one has grain. Keep it clean: no dirt, rust or mud unless asked.\n" +
+  "6. Words, logos, plates, stickers and patterns come from the reference itself (Real 1.1.1 or newer; ask the user to update an older one): see_reference with area to find them, real.picture to cut them out, real.on(body).sticker to lay them on, real.mat(picture=...) for a surface. Without a reference, use letters. A picture that is only in the chat can't be cut: ask the user to add it in Real under View, Add reference.\n" +
+  "7. Every reply shows it from several sides, next to the reference. Compare honestly, name the three worst differences, outline and proportions before details, and fix them with edit. Do at least two such rounds on anything detailed, with one look_around close up on the part people look at most, and stop when nothing big is wrong. A simple thing needs one.\n" +
+  "Fire, smoke and magic: the effect op, never meshes. A vehicle gets the car op when it is done. End with a sentence or two on what you made and what isn't right yet.";

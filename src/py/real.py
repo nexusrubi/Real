@@ -8,6 +8,20 @@ def _plain(v):
     if isinstance(v, (str, int, float, bool)) or v is None: return v
     if isinstance(v, dict): return {k: _plain(x) for k, x in v.items()}
     return [_plain(x) for x in v]
+class Picture:
+    """A piece of a reference picture. aspect is its width through its height, color its middle color as hex."""
+    def __init__(self, r): self.n, self.aspect, self.color = r['n'], r['aspect'], '#%02x%02x%02x' % tuple(int(round(c * 255)) for c in r['color'])
+def picture(area=None, ref=None, corners=None, clear='auto', ink=None, keep=0.5, aspect=None, tile=False, time=None):
+    """Cuts words, a logo, a sticker or a surface out of a reference picture the user gave, to put on the model with real.on(o).sticker(...) or real.mat(picture=...).
+    area: (left, top, right, bottom) from 0 to 1, 0, 0 is the picture's top left. Leave a little plain background all around. corners: the four corners instead (top left, top right, bottom right, bottom left), to straighten something seen at an angle, with aspect for its real width through height.
+    clear: 'auto' takes the background away, holes in letters too. 'around' only outside, for a badge with the background's color inside. '#hex' takes that color away. None keeps the whole rectangle.
+    ink: one clean color for all of it, best for plain lettering. keep: more than 0.5 keeps thinner, paler parts. tile: a bit of surface that repeats without seams, for real.mat(picture=p, repeat=0.6)."""
+    r = _real.call('cutout', {'ref': ref, 'time': time, 'area': None if area is None else [float(x) for x in area], 'corners': None if corners is None else [[float(x) for x in c] for c in corners], 'clear': 'none' if clear in (None, False) or tile and clear == 'auto' else 'auto' if clear is True else clear, 'ink': ink, 'keep': float(keep), 'aspect': aspect, 'tile': bool(tile)})
+    if r['note']: print('Picture: ' + r['note'])
+    return Picture(r)
+def picture_color(x, y, ref=None, size=0.02):
+    """The color of a spot in the reference as hex, to match its paint. Take it from an evenly lit place."""
+    return _real.call('refcolor', {'x': float(x), 'y': float(y), 'ref': ref, 'size': float(size)})
 def step(op, **k): _steps.append({'op': op, **{a: _plain(b) for a, b in k.items()}})
 def proportions(thing):
     """Real measurements in meters of a car, person, animal, chair or house."""
@@ -18,12 +32,16 @@ def _hex(c):
     if isinstance(c, str): c = c.lstrip('#'); c = [int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)]; return tuple(x / 12.92 if x <= .04045 else ((x + .055) / 1.055) ** 2.4 for x in c)
     return tuple(c)[:3]
 _FINISH = {'Marble': (0, .15), 'Tiles': (0, .2), 'Water': (0, .08), 'Brushed metal': (1, .35), 'Rusty metal': (.5, .7), 'Metal plates': (.8, .45), 'Leather': (0, .55), 'Scales': (0, .45), 'Wood': (0, .6), 'Planks': (0, .7), 'Plaster': (0, 0.95), 'Stucco': (0, 0.97), 'Siding': (0, 0.7), 'White brick': (0, 0.85), 'Concrete blocks': (0, 0.93), 'Sandstone': (0, 0.92), 'Limestone': (0, 0.9), 'Granite': (0, 0.35), 'Terrazzo': (0, 0.25), 'Slate': (0, 0.75), 'Pavement': (0, 0.93), 'Herringbone brick': (0, 0.9), 'Hexagon tiles': (0, 0.2), 'Mosaic': (0, 0.25), 'Checker tiles': (0, 0.15), 'Subway tiles': (0, 0.12), 'Parquet': (0, 0.45), 'Dark wood': (0, 0.5), 'Old planks': (0, 0.95), 'Painted wood': (0, 0.7), 'Plywood': (0, 0.7), 'Bamboo': (0, 0.45), 'Wicker': (0, 0.8), 'Thatch': (0, 0.98), 'Cork': (0, 0.95), 'Birch': (0, 0.8), 'Hedge': (0, 0.95), 'Clover': (0, 0.95), 'Autumn leaves': (0, 0.95), 'Moss': (0, 0.98), 'Mossy rock': (0, 0.95), 'Mud': (0, 0.4), 'Gravel': (0, 0.95), 'Cracked earth': (0, 0.97), 'Ice': (0, 0.08), 'Obsidian': (0, 0.08), 'Crystal': (0, 0.08), 'Coral': (0, 0.85), 'Gold': (1, 0.25), 'Copper': (1, 0.4), 'Steel': (1, 0.4), 'Diamond plate': (1, 0.35), 'Corrugated metal': (0.8, 0.5), 'Grate': (0.9, 0.45), 'Chain mail': (1, 0.35), 'Carbon fiber': (0.2, 0.25), 'Sci-fi panels': (0.5, 0.4), 'Circuit': (0.1, 0.5), 'Hazard stripes': (0.1, 0.6), 'Rubber': (0, 0.9), 'Solar panel': (0.4, 0.12), 'Windows': (0.2, 0.3), 'Linen': (0, 0.95), 'Denim': (0, 0.95), 'Knit': (0, 0.98), 'Carpet': (0, 0.99), 'Plaid': (0, 0.95), 'Wallpaper': (0, 0.9), 'Quilted leather': (0, 0.45), 'Paper': (0, 0.95), 'Cardboard': (0, 0.95), 'Skin': (0, 0.55), 'Snake skin': (0, 0.4), 'Crocodile': (0, 0.45), 'Zebra': (0, 0.9), 'Tiger': (0, 0.92), 'Leopard': (0, 0.92), 'Giraffe': (0, 0.92), 'Cow': (0, 0.92), 'Feathers': (0, 0.9), 'Honeycomb': (0, 0.3), 'Night sky': (0, 0.9), 'Clouds': (0, 0.95), 'Slime': (0, 0.1), 'Magma rock': (0, 0.9)}
-def mat(color=None, metallic=None, roughness=None, glow=0.0, alpha=1.0, name=None, texture=None, repeat=None, base=None, layers=None, along=None, vary=False, fit=False):
+def mat(color=None, metallic=None, roughness=None, glow=0.0, alpha=1.0, name=None, texture=None, repeat=None, base=None, layers=None, along=None, vary=False, fit=False, picture=None, _own=False):
     """A material. color is a hex string or linear rgb. The same values give the same material.
-    texture is a preset such as 'Brick', layers are paint layers of your own over it or over base. repeat is the real size of one repeat, along is the axis its rows or grain stand up along, vary gives each loose piece another part of it, fit lays one picture over the whole object. color then tints it."""
+    picture is a piece of a reference from real.picture, laid once over the object, or every repeat meters. texture is a preset such as 'Brick', layers are paint layers of your own over it or over base. repeat is the real size of one repeat, along is the axis its rows or grain stand up along, vary gives each loose piece another part of it, fit lays one picture over the whole object. color then tints it."""
     if hasattr(color, 'node_tree'): return color
     t = None
-    if texture or layers or base:
+    if picture is not None:
+        if not isinstance(picture, Picture): raise TypeError("picture comes from real.picture(area=(left, top, right, bottom))")
+        t = {'preset': None, 'pic': picture.n, 'repeat': repeat, 'along': None if along is None else 'XYZ'.index(along[-1].upper()), 'vary': bool(vary), 'fit': repeat is None, 'own': _own}
+        if color is None: color = '#ffffff'
+    elif texture or layers or base:
         t = {'preset': texture, 'paint': [dict(l) for l in layers or ()], 'base': base, 'repeat': repeat, 'along': None if along is None else 'XYZ'.index(along[-1].upper()), 'vary': bool(vary), 'fit': bool(fit)}
         f = _FINISH.get(texture, (0, .9)); metallic = f[0] if metallic is None else metallic; roughness = f[1] if roughness is None else roughness
         if color is None: color = '#ffffff'
@@ -310,6 +328,23 @@ class Surface:
         for a, b in n:
             if (b, a) not in n: bm.faces.new((A[a], B[a], B[b], A[b]))
         return _new(name, bm, material, bevel)
+    def sticker(self, picture, at, width=None, side='-Y', height=None, turn=0.0, lift=None, name='Sticker', around=None, metallic=0.0, roughness=0.45, color=None, glow=0.0):
+        """Lays a picture from real.picture flat onto the surface, following its curves, the right way round from every side. at: its middle, [x, z] from the front or back, [y, z] from the sides, [x, y] from above. width in meters, the height follows. turn: degrees, counterclockwise as seen."""
+        s = self
+        if not isinstance(picture, Picture): picture = globals()['picture'](**picture) if isinstance(picture, dict) else picture
+        if width is None and height is None: raise ValueError('give the width of the sticker in meters')
+        w = width if width is not None else height * picture.aspect; h = height if height is not None else w / picture.aspect; d = 57.29578 / max(.05, (s.hi.x - s.lo.x) / 2) if around else 1.0
+        flip = -1 if not around and (side in ('-X', '+Y', '-Z')) else 1; nu, nv = (max(2, min(40, int(x / max(w, h) * 40))) for x in (w, h)); a = math.radians(turn); c, q = math.cos(a), math.sin(a); P = []
+        for j in range(nv + 1):
+            for i in range(nu + 1): x, y = (i / nu - .5) * w, (j / nv - .5) * h; x, y = x * c - y * q, x * q + y * c; P.append((at[0] + x * flip * d, at[1] + y))
+        l = (max(.0012, (s.hi - s.lo).length * .0003) if lift is None else lift); H = s.hits(P, side, around); bm = bmesh.new(); V = [bm.verts.new(p + n * l) for p, n in H]; uv = bm.loops.layers.uv.new('UVMap'); k = nu + 1
+        for j in range(nv):
+            for i in range(nu):
+                g = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]; f = bm.faces.new([V[b * k + e] for e, b in (g if flip > 0 else g[::-1])]); f.smooth = True
+                for o, (e, b) in zip(f.loops, g if flip > 0 else g[::-1]): o[uv].uv = (.001 + .998 * e / nu, .001 + .998 * b / nv)
+        bm.normal_update(); m = sum((f.normal.dot(H[0][1]) for f in bm.faces), 0.0)
+        if m < 0: bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+        me = bpy.data.meshes.new(name); bm.to_mesh(me); bm.free(); o = bpy.data.objects.new(name, me); bpy.context.collection.objects.link(o); me.materials.append(mat(color, metallic, roughness, glow, picture=picture, name=name, _own=True)); return o
     def seam(self, points, side='-Y', width=0.005, material=None, name='Seam', closed=False, around=None, lift=0.0008, step=0.04):
         """A thin gap line along the surface: doors, hoods, hatches, plates of armor, planks."""
         s = self; p = _fine([tuple(q) for q in points], step * (57 if around else 1), closed); h = s.hits(p, side, around); bm = bmesh.new(); L, R = [], []; n = len(h)

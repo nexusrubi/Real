@@ -4,7 +4,7 @@ description: Cars, trucks, bikes and anything with wheels, detailed inside and o
 ---
 # Vehicles
 
-0. In Real 1.1 or newer a normal car is one line: real.make('suv', (0, 0), color='#2f4a3a', inside='#6b4a34'). It has doors, glass, lamps, brakes and a full interior, and gives back {'body', 'wheels'}. For a car of your own, shape the skin yourself and use the same pieces: real.headlight, real.taillight, real.grille, real.pocket, real.arch, real.make('wheel', style='offroad') and real.cabin. Never lay a flat light shape onto the nose.
+0. If the user names a model or gives a picture, shape that one yourself. Only for just any car is one line enough: real.make('suv', (0, 0), color='#2f4a3a', inside='#6b4a34'). In a car of your own use the same pieces (Real 1.1 or newer): real.headlight, real.taillight, real.grille, real.pocket, real.arch, real.make('wheel', style='offroad') and real.cabin. Never lay a flat light shape onto the nose.
 
 1. Proportions decide everything. Take length, width, height, wheelbase, track, tire size, overhangs, hood height, beltline and where the windshield starts from proportions, and write them as constants at the top. Place the wheels first and hang the body on them. The usual mistakes: hood too long, cabin too far back, wheels too small, body too high off the ground, windows too tall. Compare before detailing.
 2. Inside out. Ladder frame or floor pan with pressed ribs, axles or control arms, springs and dampers, drive shaft, exhaust with muffler. Engine: block, heads, covers, intake runners, headers, pulleys with a belt, hoses, radiator, fan, battery, tanks, washer bottle, cables. Cabin: floor, seats with separate bolsters and headrests, dash, vents, screen, wheel with spokes, console, belts, mirror.
@@ -15,6 +15,9 @@ description: Cars, trucks, bikes and anything with wheels, detailed inside and o
 7. Wheels: tire by lathe with a bulging wall and grooves, tread blocks set around it, rim as a deep barrel with a lip, spokes with real depth, nuts, drilled disc and caliper behind them.
 8. Test it. Use the car op with the body, four wheels, and the hood and doors as opens, then drive over bumps and look: tires must not cut the arches at full travel, so leave 6 to 9 cm above them.
 9. Paint about 0.4 metallic and 0.15 rough, glass nearly black and 0.03 rough, tires 0.9 rough. Too much chrome looks like a toy.
+
+10. Working from a picture: for each view write down, as parts of the whole length or height, where the hood ends, the roof starts and ends, the wheels stand, the glass starts, and how far each panel leans. Turn those into constants. Vehicles that aren't normal cars, such as armored or home-built ones, have flat plates, their own angles and few curves: never round them into a car shape, and count their wheels, plates, lamps and windows.
+11. Lettering, logos, plates, striped tape and camouflage come off the picture with real.picture, laid on with s.sticker. Never model them as raised shapes.
 
 ## Example
 

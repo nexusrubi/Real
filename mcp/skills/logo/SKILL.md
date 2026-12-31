@@ -4,6 +4,7 @@ description: 3D text, logos, icons, signs, trophies and title animations.
 ---
 # Logos, text and signs
 
+0. If the user's logo is in a reference picture, don't redraw it to put it on something: real.picture cuts it out and real.on(object).sticker lays it on (Real 1.1.1 or newer). Model it only when they want it as a 3D object.
 1. If there is a picture, add it as a reference and look at it closely. Trace its outline as points: corners exactly, curves with a point every 10 to 15 degrees. Keep the angles, the gaps and the line weights.
 2. outline makes solid shapes, and real.plate also has holes. Letters come from text, or draw your own for a brand.
 3. Depth is 0.15 to 0.3 of a letter's height. A bevel of 2 to 4 percent catches the light: without one, edges disappear.

@@ -45,7 +45,7 @@ On a phone, projects save inside the app. Use Save As to put a copy somewhere el
 - **Python:** write or paste Blender-style scripts (bpy, bmesh, mathutils) and run them on a phone or a computer. AIs model with them too, and you watch every part appear, with a small robot showing where the AI is working
 - **Sound effects:** real recordings such as thunder, engines and footsteps, played in time with the animation and saved as WAV
 - **Video:** record the scene with its animation, effects and sounds as an MP4
-- **References:** pin pictures and videos in the studio to work from
+- **References:** pin pictures and videos in the studio to work from. AIs can cut words, logos, stickers and patterns out of them and lay them on the model
 - **Driving:** make a model a car, press **Drive** and steer it with the joystick or WASD over a test track, with a real spring at every wheel and recorded engine sound. Export the car as GLB and LUAU to drive it in Roblox
 - **Animator:** a timeline with keyframes for every part, nine easings, parts that follow other parts, and joints to turn around. Move a part and it keys itself
 - **Video to animation:** pick a video of someone moving and a character copies the movement

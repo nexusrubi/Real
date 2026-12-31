@@ -61,7 +61,7 @@ Then ask for something, such as "build a small house in Real and check how it lo
 | `screenshot` | A picture of the 3D view, at any moment of an animation or effect |
 | `find_sounds`, `sound` | Finds real recordings, layers them into a sound effect and puts it into the animation |
 | `record_video` | Films the scene with sound, for you to save, and shows the AI moments from it |
-| `add_reference`, `see_reference` | Pins a picture or video in the studio and looks at it. Files from the internet are fetched by the Worker, not by your device |
+| `add_reference`, `see_reference` | Pins a picture or video in the studio and looks at it. Scripts can cut logos, words and patterns out of it with `real.picture` and lay them on a model. Files from the internet are fetched by the Worker, not by your device |
 | `library` | Lists the ready-made textures, sounds, effects and motions |
 | `undo`, `redo` | Steps back and forward |
 

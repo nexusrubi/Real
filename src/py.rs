@@ -19,7 +19,7 @@ const READY: [&str; 13] = ["make", "headlight", "taillight", "grille", "pocket",
 pub struct Made { pub objects: Vec<Object>, pub gone: Vec<u64>, pub steps: Vec<Value>, pub said: String, pub active: Option<u64>, pub length: Option<u32>, pub sky: Option<crate::light::Sky>, /** The scene it started from. */ pub from: Vec<Object>, /** What the script looked up the measurements of. */ pub thing: Option<String> }
 
 #[derive(Default)]
-struct Desk { thing: Option<String>, scene: Scene, said: String, out: Option<Value>, skins: Vec<Skin>, /** Meshes scripts only hold a number of, so big ones needn't go back and forth. */ kept: Vec<Arc<Mesh>>, surfs: Vec<crate::skin::Surf> }
+struct Desk { thing: Option<String>, scene: Scene, said: String, out: Option<Value>, skins: Vec<Skin>, /** Meshes scripts only hold a number of, so big ones needn't go back and forth. */ kept: Vec<Arc<Mesh>>, surfs: Vec<crate::skin::Surf>, /** Pictures cut out of references. */ pics: Vec<Arc<crate::scene::Tex>> }
 /// Triangles of a shape, the way their face looks and its number, kept for shooting many rays at it.
 type Skin = Vec<([Vec3; 3], Vec3, usize)>;
 thread_local! { static DESK: RefCell<Desk> = RefCell::default(); }
@@ -224,6 +224,11 @@ fn native(name: &str, mut a: Value) -> R<Value> {
             m.faces.iter_mut().for_each(|f| f.smooth = true);
             keep(m)
         }
+        "cutout" => {
+            let c: crate::cutout::Cut = serde_json::from_value(a).map_err(bad)?;
+            DESK.with_borrow_mut(|d| { let p = crate::cutout::cut(&d.scene.refs, &c)?; d.pics.push(Arc::new(p.tex)); Ok::<_, String>(json!({ "n": d.pics.len() - 1, "aspect": p.aspect, "color": p.color, "note": p.note })) })?
+        }
+        "refcolor" => DESK.with_borrow(|d| crate::cutout::color(&d.scene.refs, a["ref"].as_str(), num(&a, "x", 0.5), num(&a, "y", 0.5), num(&a, "size", 0.02)).map(Value::String))?,
         "proportions" => { let v = crate::proportions::get(a.as_str().unwrap_or(""))?; DESK.with_borrow_mut(|d| if d.thing.is_none() { d.thing = v["thing"].as_str().map(String::from); }); v }
         "live" => json!(crate::live::ON.load(std::sync::atomic::Ordering::Relaxed)),
         "move" => { crate::live::place(a["key"].as_u64().unwrap_or(0), vec(&a, "at"), vec(&a, "rot"), vec(&a, "scale")); Value::Null }
@@ -460,6 +465,7 @@ fn collect(mut out: Value, d: Desk, from: Vec<Object>, sky: crate::light::Sky) -
             if o.mesh.faces.iter().any(|f| f.mat > top) { Arc::make_mut(&mut o.mesh).faces.iter_mut().for_each(|f| f.mat = f.mat.min(top)); }
             for (i, w) in wants.iter().enumerate() {
                 let Some(w) = w else { continue };
+                if let Some(p) = w.pic { o.prim = None; o.mats[i].tex = Some(d.pics.get(p).cloned().ok_or("a picture is gone")?); continue; }
                 let t = w.texture().map_err(|e| format!("{}: {e}. Nothing was changed.", l.name))?;
                 let x = crate::tex::shared(w.preset.as_deref().unwrap_or("Custom"), &t, drawn.iter().cloned());
                 if !drawn.iter().any(|d| d.id == x.id) { drawn.push(x.clone()); }
@@ -470,7 +476,7 @@ fn collect(mut out: Value, d: Desk, from: Vec<Object>, sky: crate::light::Sky) -
                 let key = Arc::as_ptr(&o.mesh) as usize;
                 o.mesh = match laid.iter().find(|(p, k, w, _)| *p == key && *k == o.scale && *w == wants) { Some(m) => m.3.clone(), None => {
                     let was = o.mesh.clone(); let mut m = (*was).clone();
-                    for (i, w) in wants.iter().enumerate() { if let Some(w) = w { w.lay(&mut m, i as u16, o.scale, w.texture()?.size); } }
+                    for (i, w) in wants.iter().enumerate() { if let Some(w) = w { if !w.own { w.lay(&mut m, i as u16, o.scale, w.texture()?.size); } } }
                     let m = Arc::new(m); laid.push((key, o.scale, wants.clone(), m.clone())); held.push(was); m
                 } };
             }
@@ -645,6 +651,30 @@ for x in (-.79, .79):
             image::imageops::thumbnail(&p, 1280, 720).save(format!("{}/{f:04}.jpg", g("OUT"))).unwrap();
         }
     }
+    #[test]
+    fn stickers_come_off_a_reference() {
+        let i = image::RgbImage::from_fn(300, 200, |x, y| if (100..200).contains(&x) && (75..125).contains(&y) { image::Rgb(if x < 150 { [220, 30, 30] } else { [250, 250, 250] }) } else { image::Rgb([40, 60, 50]) });
+        let mut b = vec![]; image::DynamicImage::ImageRgb8(i).write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+        let mut e = Editor::new(Scene::default());
+        assert!(go(&mut e, "import real\nreal.picture((0, 0, 1, 1))").unwrap_err().contains("Add reference"));
+        e.scene.refs.push(agent::reference("Sign".into(), b).unwrap().into());
+        let s = go(&mut e, "import real\nb = real.box('Body', (2, 4, 2), (0, 0, 1), real.picture_color(.1, .1))\ns = real.on(b); p = real.picture((.2, .2, .8, .8))\nfor d in ('-X', '+X', '-Y', '+Y', '+Z'): s.sticker(p, (0, 1) if d[1] != 'Z' else (0, 0), 1, d, name='S' + d)\nreal.box('Wall', (1, 1, 1), (4, 0, .5), real.mat(picture=real.picture((.4, .4, .6, .6), tile=True), repeat=.5))\nprint(round(p.aspect, 1))").unwrap();
+        assert!(s.contains("\n2.0"), "{s}");
+        // Seen from outside, red is on the left of every one, and up is up.
+        for (d, out) in [("-X", Vec3::NEG_X), ("+X", Vec3::X), ("-Y", Vec3::NEG_Y), ("+Y", Vec3::Y), ("+Z", Vec3::Z)] {
+            let o = e.scene.objects.iter().find(|o| o.name == format!("S{d}")).unwrap(); assert!(o.mats[0].tex.as_ref().unwrap().bytes.starts_with(b"\x89PNG"));
+            let up = if out == Vec3::Z { Vec3::Y } else { Vec3::Z }; let right = up.cross(out);
+            for f in &o.mesh.faces { assert!(o.mesh.face_normal(f).dot(out) > 0.9, "{d} faces out"); for (v, u) in f.v.iter().zip(&f.uv) { let p = o.pos + o.mesh.pos[*v as usize] - if out == Vec3::Z { Vec3::ZERO } else { Vec3::Z }; assert!((p.dot(right) + 0.5 - u.x).abs() < 0.02 && (p.dot(up) * 2.0 + 0.5 - u.y).abs() < 0.04, "{d}: {p} {u}"); } }
+        }
+        assert!(e.scene.objects.iter().find(|o| o.name == "Wall").unwrap().mats[0].tex.is_some());
+        // The answer shows the reference beside the model.
+        let m = run("import real\nreal.box('Pole', (.2, .2, 3), (2, 0, 1.5))".into(), e.scene.resting()).recv().unwrap().unwrap();
+        let agent::Made::Look(rx) = agent::python_now(&mut e, &m, &json!({})).unwrap().what else { panic!() };
+        let d = rx.recv().unwrap().unwrap(); assert!(d.text.contains("top left the reference"));
+        let i = { use base64::Engine; image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(d.image.unwrap()).unwrap()).unwrap().to_rgb8() };
+        assert!(i.width() > 1000 && i.get_pixel(230, 210)[0] > 180 && i.get_pixel(230, 210)[1] < 90);
+        if let Ok(f) = std::env::var("KEEP") { i.save(f).unwrap(); }
+    }
     /// Runs a script from a file and keeps pictures of what it made: SCRIPT=x.py OUT=dir.
     #[test]
     #[ignore = "a tool, not a check"]
@@ -653,6 +683,8 @@ for x in (-.79, .79):
         let mut e = Editor::new(Scene::default());
         let out = std::env::var("OUT").unwrap();
         for f in std::env::var("BRING").unwrap_or_default().split(',').filter(|f| !f.is_empty()) { for o in crate::io::import(std::path::Path::new(f)).unwrap() { println!("Brought {} at {:?} {:?}", o.name, o.pos, o.mesh.bounds()); e.scene.objects.push(o); } }
+        for f in std::env::var("REF").unwrap_or_default().split(',').filter(|f| !f.is_empty()) { let (n, f) = f.split_once('=').unwrap(); e.scene.refs.push(agent::reference(n.into(), std::fs::read(f).unwrap()).unwrap().into()); }
+        for (n, a) in std::env::var("SEE").unwrap_or_default().split(';').filter(|f| !f.is_empty()).enumerate() { match agent::run(&mut e, "see_reference", &serde_json::from_str(a).unwrap()).unwrap() { agent::Out::Pic(s, i) => { println!("line {s}"); std::fs::write(format!("{out}/see{n}.jpg"), base64::engine::general_purpose::STANDARD.decode(i).unwrap()).unwrap() } _ => {} } }
         for f in std::env::var("SCRIPT").unwrap().split(',') {
             let t = std::time::Instant::now();
             match go(&mut e, &std::fs::read_to_string(f).unwrap()) { Ok(s) => println!("{f} in {:.1?}:\n{s}", t.elapsed()), Err(s) => { println!("{f} FAILED in {:.1?}:\n{s}", t.elapsed()); return; } }

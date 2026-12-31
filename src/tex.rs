@@ -321,7 +321,7 @@ pub fn shared(label: &str, t: &Texture, have: impl Iterator<Item = std::sync::Ar
 /// A texture asked for on one material of a mesh.
 #[derive(Clone, PartialEq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Want { pub preset: Option<String>, #[serde(default)] pub paint: Vec<Layer>, pub base: Option<String>, pub repeat: Option<f32>, /** The direction boards, grain and rows of brick run up along. */ pub along: Option<usize>, /** One picture over the whole object, from its bottom left corner to its top right one. */ #[serde(default)] pub fit: bool, /** Every loose piece gets a part of the picture of its own. */ #[serde(default)] pub vary: bool }
+pub struct Want { pub preset: Option<String>, #[serde(default)] pub paint: Vec<Layer>, pub base: Option<String>, pub repeat: Option<f32>, /** The direction boards, grain and rows of brick run up along. */ pub along: Option<usize>, /** One picture over the whole object, from its bottom left corner to its top right one. */ #[serde(default)] pub fit: bool, /** Every loose piece gets a part of the picture of its own. */ #[serde(default)] pub vary: bool, /** A picture cut out of a reference, instead of a drawn one. */ #[serde(default)] pub pic: Option<usize>, /** The shape already says where the picture goes. */ #[serde(default)] pub own: bool }
 impl Want {
     pub fn texture(&self) -> Result<Texture, String> {
         let mut t = match &self.preset { Some(p) => preset(p).ok_or_else(|| format!("there is no texture called \"{p}\". There are: {}", PRESETS.join(", ")))?, None => Texture::default() };
